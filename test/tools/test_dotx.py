@@ -550,6 +550,19 @@ class HardeningTest(Template):
                 self.styles(*styles)
                 self.assertRefused(f"word/styles.xml: {message}")
 
+    def test_a_style_id_held_twice(self):
+        # Even where neither style names a token, as either could be read for the id.
+        self.write(
+            "src/word__styles.xml",
+            PARTS["word__styles.xml"].replace(
+                "</w:styles>",
+                '<w:style w:type="paragraph" w:styleId="Subtitle"/></w:styles>',
+            ),
+        )
+        self.assertRefused(
+            "word/styles.xml: Subtitle: styleId is held by more than one style"
+        )
+
     def test_a_token_that_is_missing_looping_or_of_the_wrong_kind(self):
         self.write(
             "design/tokens.css",

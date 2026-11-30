@@ -731,13 +731,19 @@ def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
 
     Each is worked out from the token and the size it applies to, ``token_size``'s. A
     size is looked up only for a style that names such a token or takes one through its
-    basedOn chain, and a style that takes one at another size is refused. A
+    basedOn chain, and a style that takes one at another size is refused, as is a
+    styleId held by more than one style, since sizes are looked up by id. A
     self-closed ``w:spacing`` is written in one layout whatever its white space or
     quotes, and any other form keeps its own, with only the token replaced.
     """
     source = styles.encode()
     root = ET.fromstring(source)
-    by_id = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
+    by_id = {}
+    for style in root.iter(W + "style"):
+        style_id = style.get(W + "styleId")
+        if style_id is not None and style_id in by_id:
+            raise BuildError(f"{style_id}: styleId is held by more than one style")
+        by_id[style_id] = style
     tracked = {}
     pieces = []
     position = 0

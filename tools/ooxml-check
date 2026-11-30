@@ -18,6 +18,7 @@ error.
 """
 
 import argparse
+import collections
 import io
 import os
 import pathlib
@@ -306,6 +307,12 @@ def style_problems(template):
         styles = directory + "styles.xml"
         definitions = template.definitions(styles)
         by_id = {s.get(f"{W}styleId"): s for s in definitions.iter(f"{W}style")}
+        held = collections.Counter(
+            s.get(f"{W}styleId") for s in definitions.iter(f"{W}style")
+        )
+        for name, count in held.items():
+            if name is not None and count > 1:
+                yield styles, f"{name}: styleId is held by {count} styles"
         for style in definitions.iter(f"{W}style"):
             name = style.get(f"{W}styleId")
             own = style_type(style)
