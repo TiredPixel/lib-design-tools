@@ -487,6 +487,24 @@ class HardeningTest(Template):
                 self.styles(*styles)
                 self.assertRefused(f"word/styles.xml: {message}")
 
+    def test_tracking_outside_a_styles_run_properties(self):
+        tracked = '<w:spacing w:val="{--wide}"/>'
+        for inner in (
+            f'<w:pPr>{tracked}</w:pPr><w:rPr><w:sz w:val="40"/></w:rPr>',
+            (
+                '<w:rPr><w:sz w:val="40"/><w:rPrChange w:id="1" w:author="A">'
+                f"<w:rPr>{tracked}</w:rPr></w:rPrChange></w:rPr>"
+            ),
+        ):
+            with self.subTest(inner=inner):
+                self.styles(
+                    f'<w:style w:type="paragraph" w:styleId="Normal">{inner}</w:style>'
+                )
+                self.assertRefused(
+                    "word/styles.xml: Normal: {--wide} is in a w:spacing outside the "
+                    "w:rPr of a style or its w:tblStylePr"
+                )
+
     def test_a_token_that_is_missing_looping_or_of_the_wrong_kind(self):
         self.write(
             "design/tokens.css",

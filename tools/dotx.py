@@ -513,13 +513,17 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
     """Each w:spacing tag in a w:style whose only attribute is a ``{--name}`` w:val.
 
     As the (start, end, style id, token name) of each, found by parsing, so a tag or
-    style id written in any form XML allows is read as what it is.
+    style id written in any form XML allows is read as what it is. One outside the w:rPr
+    of a style or of its w:tblStylePr is refused.
     """
     found = []
     open_styles = []
+    open_elements = []
     parser = expat.ParserCreate(namespace_separator="}")
 
     def start_element(name: str, attributes: dict[str, str]) -> None:
+        grandparent, parent = ([None, None] + open_elements)[-2:]
+        open_elements.append(name)
         if name == f"{W[1:]}style":
             open_styles.append(attributes.get(f"{W[1:]}styleId"))
         elif name == f"{W[1:]}spacing" and open_styles and open_styles[-1] is not None:
@@ -529,9 +533,22 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
                 end = _START_TAG.match(source, begin).end()
                 # One written with a character reference is no placeholder.
                 if token.group(0).encode() in source[begin:end]:
+                    # Only the w:spacing in the run properties of a style or of its
+                    # conditional formatting is the style's character spacing: a
+                    # paragraph's takes no w:val, so twips written there would be
+                    # invalid, and a w:rPrChange's records formatting since changed.
+                    if parent != f"{W[1:]}rPr" or grandparent not in (
+                        f"{W[1:]}style",
+                        f"{W[1:]}tblStylePr",
+                    ):
+                        raise BuildError(
+                            f"{open_styles[-1]}: {token.group(0)} is in a w:spacing "
+                            "outside the w:rPr of a style or its w:tblStylePr"
+                        )
                     found.append((begin, end, open_styles[-1], token.group(1)))
 
     def end_element(name: str) -> None:
+        open_elements.pop()
         if name == f"{W[1:]}style":
             open_styles.pop()
 
