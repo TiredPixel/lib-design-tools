@@ -470,14 +470,12 @@ def tracking_em(name: str, declared: dict[str, list]) -> float:
     raise BuildError(f"{owner} is {written(nodes)!r}, not a length in em")
 
 
-def style_size(styles: ET.Element, style_id: str) -> int:
-    """Style ``style_id``'s font size in half-points.
+def ancestors(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
+    """Style ``style_id`` and each style along its basedOn chain, nearest first.
 
-    A style without its own size takes it through its basedOn chain, ending at the
-    document defaults. A chain that names no style, loops back or ends with no size is
-    refused, since no size can be worked out from it.
+    A chain that names no style or loops back is refused once it is reached, since no
+    property can be worked out from it.
     """
-    by_id = {s.get(W + "styleId"): s for s in styles.iter(W + "style")}
     reached = []
     name = style_id
     while True:
@@ -489,18 +487,33 @@ def style_size(styles: ET.Element, style_id: str) -> int:
         if name in reached:
             raise BuildError(f"its basedOn chain loops back to {name}")
         reached.append(name)
-        size = style.find(f"{W}rPr/{W}sz")
+        yield style
         based = style.find(W + "basedOn")
-        if size is None and based is None:
-            size = styles.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}sz")
-            if size is None:
-                raise BuildError(
-                    "no size is set by it, a style it is based on or the document "
-                    "defaults"
-                )
-        if size is not None:
-            break
+        if based is None:
+            return
         name = based.get(W + "val")
+
+
+def reachable(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
+    """Style ``style_id`` and each style along its basedOn chain, nearest first.
+
+    Unlike ``ancestors``, it ends quietly where the chain names no style or loops back,
+    since a style inherits nothing from beyond the break, which ooxml-check reports.
+    """
+    reached = set()
+    name = style_id
+    while name is not None and name not in reached and name in by_id:
+        reached.add(name)
+        style = by_id[name]
+        yield style
+        based = style.find(W + "basedOn")
+        if based is None:
+            return
+        name = based.get(W + "val")
+
+
+def half_points(size: ET.Element) -> int:
+    """The half-points a w:sz sets."""
     try:
         return int(size.get(W + "val"))
     except (TypeError, ValueError) as error:
@@ -509,12 +522,101 @@ def style_size(styles: ET.Element, style_id: str) -> int:
         ) from error
 
 
-def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
+def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) -> int:
+    """Style ``style_id``'s font size in half-points.
+
+    A style without its own size takes it through its basedOn chain, ending at the
+    document defaults. A chain that ends with no size is refused, as is one
+    ``ancestors`` refuses.
+    """
+    for style in ancestors(by_id, style_id):
+        size = style.find(f"{W}rPr/{W}sz")
+        if size is not None:
+            return half_points(size)
+    size = styles.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}sz")
+    if size is None:
+        raise BuildError(
+            "no size is set by it, a style it is based on or the document defaults"
+        )
+    return half_points(size)
+
+
+def conditional_formatting(
+    by_id: dict[str, ET.Element], style_id: str
+) -> tuple[dict[str, int], set[str]]:
+    """Table style ``style_id``'s conditional formatting, along its basedOn chain.
+
+    As the size in half-points each type, such as firstRow, takes from the nearest
+    w:tblStylePr of that type setting one, and each type that some w:tblStylePr of it
+    along the chain gives a character spacing. A type is inherited along the chain on
+    its own, as Word and ooxml-check read it, and the chain ends at a break, as
+    ``reachable`` reads it.
+    """
+    sizes = {}
+    spaced = set()
+    for style in reachable(by_id, style_id):
+        for conditional in style.iterfind(W + "tblStylePr"):
+            kind = conditional.get(W + "type")
+            if kind is None:
+                raise BuildError("a w:tblStylePr has no w:type")
+            size = conditional.find(f"{W}rPr/{W}sz")
+            if size is not None and kind not in sizes:
+                sizes[kind] = half_points(size)
+            if conditional.find(f"{W}rPr/{W}spacing") is not None:
+                spaced.add(kind)
+    return sizes, spaced
+
+
+def token_size(
+    styles: ET.Element,
+    by_id: dict[str, ET.Element],
+    style_id: str,
+    condition: str | None,
+    token: str,
+) -> int:
+    """The size in half-points the spacing ``token`` is worked out from.
+
+    In a table style's conditional formatting of type ``condition`` it is that type's
+    size, else the style's. A size is refused where a cell the token reaches could take
+    another from the table styles: where another type, which can share a cell with
+    ``condition``, sets a different size, or, for a token in the style's own run
+    properties, where a type sets a different size and no spacing of its own. Erring
+    strict, any two types are taken as able to share a cell.
+    """
+    if condition is None and by_id[style_id].get(W + "type") != "table":
+        return style_size(styles, by_id, style_id)
+    sizes, spaced = conditional_formatting(by_id, style_id)
+    if condition is None:
+        whole = style_size(styles, by_id, style_id)
+        for kind, size in sizes.items():
+            if size != whole and kind not in spaced:
+                raise BuildError(
+                    f"{token} is worked out for sz {whole}, but its {kind} formatting "
+                    "sets another size and no spacing of its own"
+                )
+        return whole
+    if condition in sizes:
+        size = sizes[condition]
+    else:
+        size = style_size(styles, by_id, style_id)
+    for kind, other in sizes.items():
+        if kind != condition and other != size:
+            raise BuildError(
+                f"{token} in its {condition} formatting is worked out for sz {size}, "
+                f"but its {kind} formatting, which can share a cell with it, sets sz "
+                f"{other}"
+            )
+    return size
+
+
+def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
     """Each w:spacing tag in a w:style whose only attribute is a ``{--name}`` w:val.
 
-    As the (start, end, style id, token name) of each, found by parsing, so a tag or
-    style id written in any form XML allows is read as what it is. One outside the w:rPr
-    of a style or of its w:tblStylePr is refused.
+    As the (start, end, style id, conditional formatting type, token name) of each,
+    found by parsing, so a tag or style id written in any form XML allows is read as
+    what it is. The type is that of the w:tblStylePr holding the tag's w:rPr, if one
+    does, else None. One outside the w:rPr of a style or of its w:tblStylePr is
+    refused.
     """
     found = []
     open_styles = []
@@ -522,8 +624,10 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
     parser = expat.ParserCreate(namespace_separator="}")
 
     def start_element(name: str, attributes: dict[str, str]) -> None:
-        grandparent, parent = ([None, None] + open_elements)[-2:]
-        open_elements.append(name)
+        (grandparent, grandparent_attributes), (parent, _) = (
+            [(None, {}), (None, {})] + open_elements
+        )[-2:]
+        open_elements.append((name, attributes))
         if name == f"{W[1:]}style":
             open_styles.append(attributes.get(f"{W[1:]}styleId"))
         elif name == f"{W[1:]}spacing" and open_styles and open_styles[-1] is not None:
@@ -545,7 +649,17 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
                             f"{open_styles[-1]}: {token.group(0)} is in a w:spacing "
                             "outside the w:rPr of a style or its w:tblStylePr"
                         )
-                    found.append((begin, end, open_styles[-1], token.group(1)))
+                    condition = None
+                    if grandparent == f"{W[1:]}tblStylePr":
+                        condition = grandparent_attributes.get(f"{W[1:]}type")
+                        if condition is None:
+                            raise BuildError(
+                                f"{open_styles[-1]}: {token.group(0)} is in a "
+                                "w:tblStylePr with no w:type"
+                            )
+                    found.append(
+                        (begin, end, open_styles[-1], condition, token.group(1))
+                    )
 
     def end_element(name: str) -> None:
         open_elements.pop()
@@ -561,22 +675,23 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str]]:
 def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
     """styles.xml with each ``{--name}`` character spacing in twips.
 
-    Each is worked out from the token and the size of the style it sits in, a size
-    looked up only for a style that names such a token. A self-closed ``w:spacing`` is
-    written in one layout whatever its white space or quotes, and any other form keeps
-    its own, with only the token replaced.
+    Each is worked out from the token and the size it applies to, ``token_size``'s, a
+    size looked up only for a style that names such a token. A self-closed
+    ``w:spacing`` is written in one layout whatever its white space or quotes, and any
+    other form keeps its own, with only the token replaced.
     """
     source = styles.encode()
     root = ET.fromstring(source)
+    by_id = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
     pieces = []
     position = 0
-    for begin, end, style_id, name in spacing_tags(source):
+    for begin, end, style_id, condition, name in spacing_tags(source):
         tag = source[begin:end].decode()
         try:
-            half_points = style_size(root, style_id)
+            size = token_size(root, by_id, style_id, condition, f"{{{name}}}")
             em = tracking_em(name, declared)
             try:
-                twips = round(em * half_points * 10)
+                twips = round(em * size * 10)
             except (OverflowError, ValueError) as error:
                 raise BuildError(f"{name}: {error}") from error
         except BuildError as error:

@@ -804,6 +804,159 @@ class HardeningTest(Template):
                 self.assertRefused(message, *ARGUMENTS, "--logo", "logo.svg")
 
 
+class TableStyleTest(Template):
+    """Tracking in a table style's conditional formatting, of 0.05em."""
+
+    def tables(self, *styles):
+        """styles.xml holding table STYLES, each written as (id, basedOn, inner)."""
+        written = "".join(
+            f'<w:style w:type="table" w:styleId="{style_id}">'
+            + (f'<w:basedOn w:val="{based}"/>' if based else "")
+            + f"{inner}</w:style>"
+            for style_id, based, inner in styles
+        )
+        self.write(
+            "src/word__styles.xml",
+            f"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr>"
+            '<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
+            f"{written}</w:styles>",
+        )
+
+    @staticmethod
+    def conditional(kind, inner):
+        return f'<w:tblStylePr w:type="{kind}"><w:rPr>{inner}</w:rPr></w:tblStylePr>'
+
+    TRACKED = '<w:spacing w:val="{--wide}"/>'
+
+    def test_a_type_takes_its_own_size_else_its_bases_else_the_style(self):
+        self.tables(
+            (
+                "Grid",
+                "",
+                f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>'
+                + self.conditional("firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'),
+            ),
+            ("Table", "Grid", self.conditional("firstRow", self.TRACKED)),
+            (
+                "Plain",
+                "",
+                '<w:rPr><w:sz w:val="30"/></w:rPr>'
+                + self.conditional("band1Horz", self.TRACKED),
+            ),
+        )
+        styles = self.part(self.built(), "word/styles.xml")
+        # Grid's and Table's first rows at sz 16, Grid's body at sz 24, Plain's bands
+        # at its own sz 30.
+        self.assertEqual(styles.count('<w:spacing w:val="8"/>'), 2)
+        self.assertEqual(styles.count('<w:spacing w:val="12"/>'), 1)
+        self.assertEqual(styles.count('<w:spacing w:val="15"/>'), 1)
+        self.assertNotIn("{--wide}", styles)
+
+    def test_a_cell_that_could_take_another_size(self):
+        body = '<w:rPr><w:sz w:val="24"/></w:rPr>'
+        for styles, message in (
+            (
+                (
+                    (
+                        "Grid",
+                        "",
+                        body
+                        + self.conditional(
+                            "firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'
+                        )
+                        + self.conditional("firstCol", '<w:sz w:val="18"/>'),
+                    ),
+                ),
+                (
+                    "Grid: {--wide} in its firstRow formatting is worked out for sz "
+                    "16, but its firstCol formatting, which can share a cell with it, "
+                    "sets sz 18"
+                ),
+            ),
+            (
+                (
+                    ("Base", "", self.conditional("wholeTable", '<w:sz w:val="18"/>')),
+                    ("Grid", "Base", body + self.conditional("firstRow", self.TRACKED)),
+                ),
+                (
+                    "Grid: {--wide} in its firstRow formatting is worked out for sz "
+                    "24, but its wholeTable formatting, which can share a cell with "
+                    "it, sets sz 18"
+                ),
+            ),
+            (
+                (
+                    (
+                        "Grid",
+                        "",
+                        f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>'
+                        + self.conditional("firstRow", '<w:sz w:val="16"/>'),
+                    ),
+                ),
+                (
+                    "Grid: {--wide} is worked out for sz 24, but its firstRow "
+                    "formatting sets another size and no spacing of its own"
+                ),
+            ),
+        ):
+            with self.subTest(message=message):
+                self.tables(*styles)
+                self.assertRefused(f"word/styles.xml: {message}")
+
+    def test_a_table_style_whose_chain_breaks_or_loops(self):
+        inner = f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>' + self.conditional(
+            "firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'
+        )
+        for styles in (
+            (("Grid", "Gone", inner),),
+            (("Grid", "Loop", inner), ("Loop", "Grid", "")),
+        ):
+            with self.subTest(styles=styles):
+                self.tables(*styles)
+                styles = self.part(self.built(), "word/styles.xml")
+                self.assertIn('<w:spacing w:val="12"/>', styles)
+                self.assertIn('<w:spacing w:val="8"/>', styles)
+
+    def test_a_token_in_a_change_record(self):
+        self.tables(
+            (
+                "Grid",
+                "",
+                self.conditional(
+                    "firstRow",
+                    '<w:sz w:val="16"/><w:rPrChange w:id="1" w:author="A">'
+                    f"<w:rPr>{self.TRACKED}</w:rPr></w:rPrChange>",
+                ),
+            ),
+        )
+        self.assertRefused(
+            "word/styles.xml: Grid: {--wide} is in a w:spacing outside the w:rPr of a "
+            "style or its w:tblStylePr"
+        )
+
+    def test_a_type_that_is_missing_or_not_a_size(self):
+        for inner, message in (
+            (
+                f"<w:tblStylePr><w:rPr>{self.TRACKED}</w:rPr></w:tblStylePr>",
+                "Grid: {--wide} is in a w:tblStylePr with no w:type",
+            ),
+            (
+                (
+                    f"<w:rPr>{self.TRACKED}</w:rPr>"
+                    '<w:tblStylePr><w:rPr><w:sz w:val="16"/></w:rPr></w:tblStylePr>'
+                ),
+                "Grid: a w:tblStylePr has no w:type",
+            ),
+            (
+                self.conditional("firstRow", f'{self.TRACKED}<w:sz w:val="big"/>'),
+                "Grid: w:sz 'big' is not a size in half-points",
+            ),
+        ):
+            with self.subTest(message=message):
+                self.tables(("Grid", "", inner))
+                self.assertRefused(f"word/styles.xml: {message}")
+
+
 class RunnerTest(Template):
     def setUp(self):
         super().setUp()
