@@ -479,6 +479,16 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             arguments=("--fonts", self.fonts()),
         )
 
+    def test_a_style_id_held_twice(self):
+        styles = STYLES.replace(
+            "</w:styles>", '<w:style w:type="paragraph" w:styleId="Normal"/></w:styles>'
+        )
+        self.assertProblems(
+            self.package(**{"word/styles.xml": styles}),
+            "word/styles.xml: Normal: styleId is held by 2 styles",
+            arguments=("--fonts", self.fonts()),
+        )
+
     def test_a_list_without_an_abstract_or_a_value(self):
         for numbering, problem in (
             (
