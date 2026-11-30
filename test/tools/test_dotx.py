@@ -505,6 +505,51 @@ class HardeningTest(Template):
                     "w:rPr of a style or its w:tblStylePr"
                 )
 
+    def test_a_style_inheriting_tracking(self):
+        def style(style_id, based="", inner=""):
+            return (
+                f'<w:style w:type="paragraph" w:styleId="{style_id}">'
+                + (f'<w:basedOn w:val="{based}"/>' if based else "")
+                + f"<w:rPr>{inner}</w:rPr></w:style>"
+            )
+
+        title = style("Title", inner='<w:spacing w:val="{--wide}"/><w:sz w:val="40"/>')
+        # Taking Title's size, setting the same one, setting spacing of its own, or
+        # based on no style at all, each builds.
+        self.styles(
+            title,
+            style("Same", "Title"),
+            style("Restated", "Title", '<w:sz w:val="40"/>'),
+            style("Own", "Title", '<w:spacing w:val="3"/><w:sz w:val="30"/>'),
+            style("Orphan", "Gone", '<w:sz w:val="30"/>'),
+        )
+        self.assertIn(
+            '<w:spacing w:val="20"/>', self.part(self.built(), "word/styles.xml")
+        )
+        for styles, message in (
+            (
+                (title, style("Small", "Title", '<w:sz w:val="30"/>')),
+                (
+                    "Small: it takes {--wide} from Title, worked out for sz 40, but "
+                    "has sz 30, so needs the token itself"
+                ),
+            ),
+            (
+                (
+                    title,
+                    style("Middle", "Title"),
+                    style("Small", "Middle", '<w:sz w:val="30"/>'),
+                ),
+                (
+                    "Small: it takes {--wide} from Title, worked out for sz 40, but "
+                    "has sz 30, so needs the token itself"
+                ),
+            ),
+        ):
+            with self.subTest(message=message):
+                self.styles(*styles)
+                self.assertRefused(f"word/styles.xml: {message}")
+
     def test_a_token_that_is_missing_looping_or_of_the_wrong_kind(self):
         self.write(
             "design/tokens.css",
@@ -933,6 +978,38 @@ class TableStyleTest(Template):
             "word/styles.xml: Grid: {--wide} is in a w:spacing outside the w:rPr of a "
             "style or its w:tblStylePr"
         )
+
+    def test_a_derived_table_style_with_another_size(self):
+        grid = (
+            "Grid",
+            "",
+            '<w:rPr><w:sz w:val="24"/></w:rPr>'
+            + self.conditional("firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'),
+        )
+        self.tables(grid, ("Table", "Grid", ""))
+        self.assertIn(
+            '<w:spacing w:val="8"/>', self.part(self.built(), "word/styles.xml")
+        )
+        for derived, message in (
+            (
+                self.conditional("firstRow", '<w:sz w:val="18"/>'),
+                (
+                    "Table: it takes {--wide} from Grid's firstRow formatting, worked "
+                    "out for sz 16, but has sz 18, so needs the token itself"
+                ),
+            ),
+            (
+                self.conditional("firstCol", '<w:sz w:val="18"/>'),
+                (
+                    "Table: {--wide} in its firstRow formatting is worked out for sz "
+                    "16, but its firstCol formatting, which can share a cell with it, "
+                    "sets sz 18"
+                ),
+            ),
+        ):
+            with self.subTest(message=message):
+                self.tables(grid, ("Table", "Grid", derived))
+                self.assertRefused(f"word/styles.xml: {message}")
 
     def test_a_type_that_is_missing_or_not_a_size(self):
         for inner, message in (

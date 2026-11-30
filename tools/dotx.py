@@ -672,23 +672,80 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
     return found
 
 
+def spacing_source(
+    by_id: dict[str, ET.Element], style_id: str, condition: str | None
+) -> str | None:
+    """The style whose character spacing style ``style_id`` takes.
+
+    For its conditional formatting of type ``condition``, or its own run properties
+    where that is None: the nearest style along its basedOn chain, as ``reachable``
+    reads it, setting one there. None where no style does.
+    """
+    for style in reachable(by_id, style_id):
+        if condition is None:
+            holders = [style]
+        else:
+            holders = [
+                conditional
+                for conditional in style.iterfind(W + "tblStylePr")
+                if conditional.get(W + "type") == condition
+            ]
+        if any(h.find(f"{W}rPr/{W}spacing") is not None for h in holders):
+            return style.get(W + "styleId")
+    return None
+
+
+def check_inherited_tracking(
+    styles: ET.Element,
+    by_id: dict[str, ET.Element],
+    tracked: dict[tuple[str, str | None], tuple[str, int]],
+) -> None:
+    """Refuse a style that inherits tracking worked out for another size.
+
+    ``tracked`` maps each (style id, conditional formatting type) naming a spacing token
+    to the token and the size it was worked out from. Word inherits the twips along the
+    basedOn chain as they are, so a style taking them from a tracked style, with no
+    spacing of its own, must have the size they were worked out from, by
+    ``token_size``'s reckoning for it.
+    """
+    for derived in by_id:
+        if derived is None:
+            continue
+        for (base, condition), (token, size) in tracked.items():
+            if derived == base or spacing_source(by_id, derived, condition) != base:
+                continue
+            where = base if condition is None else f"{base}'s {condition} formatting"
+            try:
+                own = token_size(styles, by_id, derived, condition, token)
+                if own != size:
+                    raise BuildError(
+                        f"it takes {token} from {where}, worked out for sz {size}, "
+                        f"but has sz {own}, so needs the token itself"
+                    )
+            except BuildError as error:
+                raise BuildError(f"{derived}: {error}") from error
+
+
 def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
     """styles.xml with each ``{--name}`` character spacing in twips.
 
-    Each is worked out from the token and the size it applies to, ``token_size``'s, a
-    size looked up only for a style that names such a token. A self-closed
-    ``w:spacing`` is written in one layout whatever its white space or quotes, and any
-    other form keeps its own, with only the token replaced.
+    Each is worked out from the token and the size it applies to, ``token_size``'s. A
+    size is looked up only for a style that names such a token or takes one through its
+    basedOn chain, and a style that takes one at another size is refused. A
+    self-closed ``w:spacing`` is written in one layout whatever its white space or
+    quotes, and any other form keeps its own, with only the token replaced.
     """
     source = styles.encode()
     root = ET.fromstring(source)
     by_id = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
+    tracked = {}
     pieces = []
     position = 0
     for begin, end, style_id, condition, name in spacing_tags(source):
         tag = source[begin:end].decode()
         try:
             size = token_size(root, by_id, style_id, condition, f"{{{name}}}")
+            tracked[style_id, condition] = (f"{{{name}}}", size)
             em = tracking_em(name, declared)
             try:
                 twips = round(em * size * 10)
@@ -703,6 +760,7 @@ def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
             else tag.replace(f"{{{name}}}", str(twips)).encode()
         )
         position = end
+    check_inherited_tracking(root, by_id, tracked)
     pieces.append(source[position:])
     return b"".join(pieces).decode()
 
