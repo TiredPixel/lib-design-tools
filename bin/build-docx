@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# Renders the Markdown documents bin/settings' docx_args describes into DOCX,
+# from the root of the repository, in the image, or with a NAME only the
+# document of that name, writing them to stdout as a tar. --version and --date
+# are tools/docx-render's, which stamp each cover, an empty one leaving it out,
+# as for a draft. The tar holds only the documents, once every one is rendered,
+# so a run that fails writes none.
+#
+# --extract, on the host, reads such a tar from stdin and puts its documents in
+# DIR, made where missing. It owns the *.docx files at the top of DIR: those
+# there are all replaced by the tar's set, so a renamed or removed document
+# leaves no stale file behind, while any other file, a *.docx under a
+# subdirectory included, is left. The whole set therefore comes from a render
+# given no NAME, as make docx runs it; a NAME render's tar leaves DIR holding
+# that one document. The set is unpacked into a staging directory first and
+# moved in only once it has wholly unpacked and no document of it meets a
+# directory of its name in DIR, so an archive cut short, one that is no tar or
+# such a clash leaves the old set in place. The staging directory,
+# .build-docx.new, is in DIR rather than in tmp/ or beside DIR: there it is on
+# the documents' filesystem, so each moves in by a rename, and in the one place
+# this mode must be able to write anyway. It is removed whether the run succeeds
+# or fails, and one a run killed outright left is removed by the next. A DIR
+# that is a link to a directory is followed, the link left as it is.
+set -Eeuo pipefail
+shopt -s inherit_errexit failglob
+
+prog=${0##*/}
+
+usage() {
+    echo "Usage: $prog --version VERSION --date DATE [NAME] > TAR" >&2
+    echo "       $prog --extract DIR < TAR" >&2
+    exit 2
+}
+
+# The tar's end-of-archive marker, two zero blocks, is the last thing a
+# complete one holds; tar itself passes a stream that stops just after a
+# member, which no member's own last blocks can pass for, since a header is
+# never all zeros and a DOCX ends in its zip directory's closing record.
+complete() {
+    [ "$(wc -c <"$1")" -ge 1024 ] &&
+        [ "$(tail -c 1024 -- "$1" | tr -d '\0' | wc -c)" -eq 0 ]
+}
+
+# Whether directory $1 holds a set of documents: at least one entry, and each a
+# regular *.docx file, so nothing else, such as a subdirectory or a link, is
+# ever moved into DIR.
+documents() {
+    [ -n "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)" ] &&
+        [ -z "$(find "$1" -mindepth 1 -maxdepth 1 \
+            ! \( -type f -name '*.docx' \) -print -quit)" ]
+}
+
+if [ "${1-}" = --extract ]; then
+    if [ $# -ne 2 ] || [ -z "$2" ]; then usage; fi
+    dest=$2
+    # find, below, would read a DIR opening with a dash as a predicate.
+    case $dest in -*) dest=./$dest ;; esac
+    new=$dest/.build-docx.new
+    mkdir -p -- "$dest"
+    if [ -e "$new" ] || [ -L "$new" ]; then
+        echo "$prog: removing $new" >&2
+        rm -rf -- "$new"
+    fi
+    mkdir -- "$new" "$new/set"
+    trap 'rm -rf -- "$new"' EXIT
+    cat >"$new/tar"
+    if ! complete "$new/tar" ||
+        ! tar -x --no-same-owner -f "$new/tar" -C "$new/set" ||
+        ! documents "$new/set"; then
+        echo "$prog: no complete set of documents on stdin;" \
+            "$dest is left as it was" >&2
+        exit 1
+    fi
+    # dotglob, so a name opening with a dot is moved too. A document that would
+    # meet a directory of its name is refused before anything is deleted, since
+    # mv cannot replace one; a link of that name, even to a directory, is
+    # replaced by the rename itself, so is no clash.
+    shopt -s dotglob
+    for f in "$new/set"/*; do
+        if [ -d "$dest/${f##*/}" ] && [ ! -L "$dest/${f##*/}" ]; then
+            echo "$prog: $dest/${f##*/} is a directory;" \
+                "$dest is left as it was" >&2
+            exit 1
+        fi
+    done
+    # find's -H follows a DIR that is a link to a directory. Each document is
+    # moved by its own name with -T, so it never lands inside a directory.
+    find -H "$dest" -mindepth 1 -maxdepth 1 -type f -name '*.docx' -delete
+    for f in "$new/set"/*; do
+        mv -fT -- "$f" "$dest/${f##*/}"
+    done
+    echo "$prog: unpacked into $dest" >&2
+    exit 0
+fi
+
+# Unset until given, so a repeat is refused even after an empty value, and so a
+# variable of the same name in the environment counts for nothing; prefixed, so
+# that bin/settings, sourced below, sets none of them. Any other option is
+# refused here, where docx-render would print its own usage, which names
+# arguments this runner's caller never gives. A bad value, such as a --date
+# that is no YYYY-MM-DD date, is left to docx-render, which prints its own
+# usage and what is wrong, and exits 2.
+unset docx_version docx_date docx_name
+while [ $# -gt 0 ]; do
+    case $1 in
+    --version)
+        if [ $# -lt 2 ] || [ -n "${docx_version+set}" ]; then usage; fi
+        docx_version=$2
+        shift 2
+        ;;
+    --date)
+        if [ $# -lt 2 ] || [ -n "${docx_date+set}" ]; then usage; fi
+        docx_date=$2
+        shift 2
+        ;;
+    -*) usage ;;
+    *)
+        if [ -n "${docx_name+set}" ]; then usage; fi
+        docx_name=$1
+        shift
+        ;;
+    esac
+done
+if [ -z "${docx_version+set}" ] || [ -z "${docx_date+set}" ]; then usage; fi
+
+dir=$(dirname "$(dirname "$(readlink -f "$0")")")
+# shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
+source "$dir/lib/shell-common/runner/core"
+
+docx=()
+collect docx docx_args
+
+# The tar alone goes to stdout.
+exec 3>&1 1>&2
+
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+
+# shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
+"$tools/docx-render" "${docx[@]}" --version "$docx_version" --date "$docx_date" \
+    --out "$out" ${docx_name+"$docx_name"}
+
+# Each document by name rather than the directory itself, whose own entry would
+# give the directory it is unpacked into this one's mode.
+cd -- "$out"
+find . -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z |
+    tar --null -T - -cf - >&3

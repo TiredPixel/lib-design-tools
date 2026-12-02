@@ -71,3 +71,29 @@ dotx:
 	mv tmp/dotx.partial '$(DOTX)'
 .PHONY: dotx
 endif
+
+ifdef DOCX
+# The version and date the documents are stamped with, read on the host, since
+# the image's copy of the tree holds no .git: lib/shell-common's version of the
+# commit, which needs a tag in reach, and the commit's date rather than the
+# render's, so one version always carries one date however often it is
+# rendered.
+DOCX_VERSION ?= $(shell $(DESIGN_TOOLS)/lib/shell-common/project/version)
+DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
+# A version or date that cannot be read, as with no tag in reach or no .git,
+# stops the render rather than stamp the documents with none; bin/build-docx
+# renders an unstamped draft only when run directly. Built first, since run
+# --build writes its progress to stdout. Through stdout as a tar, since the test
+# service mounts nothing, rather than copied out of a container kept for it,
+# which would need finding and removing by hand; and through a partial file,
+# unpacked only once the run succeeds, so a run cut short writes no document.
+# bin/build-docx --extract, on the host, puts the set in place of DOCX's, as its
+# header gives.
+docx:
+	[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }
+	docker compose --profile test build tooling_test
+	mkdir -p tmp
+	docker compose --profile test run --rm -T tooling_test bin/build-docx --version '$(DOCX_VERSION)' --date '$(DOCX_DATE)' > tmp/docx.partial
+	$(DESIGN_TOOLS)/bin/build-docx --extract '$(DOCX)' < tmp/docx.partial && rm tmp/docx.partial
+.PHONY: docx
+endif

@@ -58,6 +58,7 @@ RUN apt-get update \
         jq \
         kcov \
         npm \
+        pandoc \
         python3 \
         python3-pytest \
         python3-pytest-cov \
