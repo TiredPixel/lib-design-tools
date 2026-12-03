@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""A pandoc JSON filter leaving every code block's text plain, as the template sets it.
+
+pandoc's DOCX writer highlights a code block whose classes name a language it knows,
+giving each token a character style of its own, KeywordTok and the like, coloured as
+pandoc chooses, so code would not look as the template's Source Code style sets it. Each
+CodeBlock loses its classes, so pandoc highlights none, while its identifier and
+attributes stay. pandoc 3.1.11 writes those token styles into styles.xml all the same,
+where no run then names them, and tools/docx-finish leaves them out. A filter rather
+than a pandoc option, since the option has changed across releases, pandoc 3.1.11
+knowing only --no-highlight and later releases deprecating it for
+--syntax-highlighting=none, so no one option serves every pandoc the image may carry.
+tools/docx-render runs it for every document, whatever its flags, unlike
+tools/docx-styles, which runs only where asked. pandoc hands it the output format as an
+argument, which it ignores, since docx-render runs it for the DOCX writer alone.
+"""
+
+import json
+import sys
+
+
+def plain(node):
+    """Return `node` with each CodeBlock in it stripped of its classes.
+
+    A dict is an element only where its "t" is a string, since metadata maps are keyed
+    by the document's own names.
+    """
+    if isinstance(node, list):
+        return [plain(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    node = {key: plain(value) for key, value in node.items()}
+    if node.get("t") == "CodeBlock":
+        (identifier, _, attributes), code = node["c"]
+        node["c"] = [[identifier, [], attributes], code]
+    return node
+
+
+def main():
+    json.dump(plain(json.load(sys.stdin)), sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

@@ -38,6 +38,10 @@ md_files() {
     printf '%s\0' README.md
 }
 
+md_links_files() {
+    printf '%s\0' README.md
+}
+
 dotenv_files() {
     printf '%s\0' .env.example
 }

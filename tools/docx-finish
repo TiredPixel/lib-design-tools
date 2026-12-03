@@ -1,0 +1,1947 @@
+#!/usr/bin/env python3
+"""Finishes a DOCX pandoc rendered against a Word template with what pandoc cannot.
+
+Pandoc's --reference-doc takes the template's styles, numbering, headers and footers but
+not its body, which is a letterhead and has no place in a document. This puts the
+template's cover in place of pandoc's plain title block, takes the inline code style off
+code blocks, leaves out the styles pandoc writes for highlighting code that nothing uses
+and, each where its flag asks, starts each chapter on a new page, numbers the headings,
+shows the title in the running header and puts lists in the template's list styles.
+Pandoc's title block is everything in the body before its first content control, the
+table of contents', so the document must be rendered with --toc.
+
+A template lacking what a step needs stops the run, as does one holding what the step
+cannot carry into the document, since every document is finished from the same few
+parts and a silent miss would drop it from all of them at once and read as design.
+
+The cover is the body of the one building block in the template's glossary,
+word/glossary/document.xml, in the cover-page gallery, <w:gallery w:val="coverPg"/>,
+kept whole and in order. It must:
+
+- end on a paragraph holding the cover's section break, a w:sectPr, and name no header
+  or footer, since the glossary's relationship ids mean nothing in the document. Pages
+  count from the cover, as page 1, through the body's section, which pandoc keeps from
+  the template; the cover's section has no header or footer, so it shows no number;
+- hold a content control bound by its w:dataBinding to the document's dc:title, which
+  --title, never blank, fills, and may hold others bound to its cp:category and
+  dc:subject, which --category and --subtitle fill, as tools/docx-render's metadata
+  sets them, so Word fills them in too; a control bound to anything else, or to
+  nothing, stops the run. The first text run in each control takes its value and any
+  others are emptied, so a viewer that does not refresh the binding shows it, and the
+  control drops its placeholder state, w:showingPlcHdr and the PlaceholderText run
+  style. A control with no text run stops the run, and one given an empty value is
+  left out with its paragraph, except where that paragraph ends a table cell or text
+  box, which must end on one, so it stays, keeping only its w:pPr. A paragraph left
+  out so may hold neither the text run another control given a value fills nor the
+  cover's section break, since leaving it out would lose them, so the run stops;
+- hold at most one paragraph styled Meta, the version line, holding no content
+  control, which keeps its w:pPr and has its runs replaced by the literal text
+  "Version <version> · <d MMM yyyy>", either half left out where it is not given. A
+  copy Word keeps of a text box for readers without its shapes, under an mc:Fallback,
+  is not counted again, and is filled the same;
+- name other parts only as images, by r:embed, each resolved through
+  word/glossary/_rels/document.xml.rels and its content type read from the template's
+  [Content_Types].xml. Each image is copied into the document as
+  word/media/cover-<n>.<ext>, under a part name and a relationship id it does not yet
+  use. Each distinct id among a drawing's, w:drawing's, docPr and cNvPr ids becomes
+  one no drawing in the document, its headers, footers, notes and comments included,
+  uses, and each bookmark's w:id one no bookmark there uses;
+- hold no footnote, endnote or comment reference, since its id would name the
+  document's note or comment of that id.
+
+Each namespace prefix the cover uses that the document's root does not declare is
+declared there, as the template's glossary binds it, and listed in the root's
+mc:Ignorable where the glossary lists it in its own.
+
+--new-page-chapters moves every Heading1 paragraph pandoc writes to Heading1NewPage, the
+chapter style that starts a page, which the template must hold.
+
+--number-headings needs an abstract list linked to the numbering style HeadingNumbers,
+<w:styleLink w:val="HeadingNumbers"/>, which a w:num uses and one of whose levels names
+Heading1 by w:pStyle. Each style its levels name, none of them numbered yet, takes that
+level's w:numPr; with --new-page-chapters, the level naming Heading1 names
+Heading1NewPage instead, since LibreOffice numbers no chapter otherwise.
+
+--header-title needs a header, at least one, holding a title field, DOCPROPERTY Title or
+Word's own TITLE, with a separator and an end, whose shown text, in each such field,
+the copy under a text box's mc:Fallback included, takes the document's title. Each
+author field in a header, DOCPROPERTY Author or AUTHOR, is filled the same with the
+author, which must then be given, since the header would otherwise show whatever the
+template stored there, its owner's name or nothing. A field is known by its code read
+as Word reads it, whatever its case and however its instruction is split across runs,
+and a simple field, w:fldSimple, is filled as one; a TITLE or AUTHOR field giving text
+of its own stops the run, since Word writes that text to the property on update.
+
+--author, never blank, sets the document's Author core property, docProps/core.xml's
+dc:creator, which pandoc writes empty where its metadata names no author, and which is
+made where the part lacks it. tools/docx-render gives pandoc no author, so the finisher
+alone sets the property. It needs no Author field anywhere, since the property is the
+document's whether a field shows it or not.
+
+Code blocks are finished whatever the flags. pandoc styles each run of a code block, a
+paragraph in Source Code, with Verbatim Char, its inline code style, which a template
+may make a twin of its own inline code, its size, spacing and shading then sitting over
+the code block's own. That run style, and only it, is taken off each run in a Source
+Code paragraph, inline code elsewhere keeping it. Each style is found by its name, as
+pandoc finds it, and a template lacking either needs nothing taken off. tools/docx-code
+keeps pandoc from highlighting code, so those runs carry no other style.
+
+The character styles pandoc writes for highlighting code are left out of styles.xml
+whatever the flags, as no run takes them once tools/docx-code has kept pandoc from
+highlighting, so they would only crowd Word's styles pane. pandoc 3.1.11 writes one for
+each of its highlighter's token types, KeywordTok, AlertTok and the rest, whether or not
+it highlights anything: the type's name as id and as name, based on VerbatimChar. A
+style is left out only where it is such a style, id, type, name and base all as pandoc
+writes them (TOKEN_STYLES), the template defines no style of its id and nothing in the
+document names it: no paragraph, run, table or list in any part, no setting, and no
+other style by its w:basedOn, w:link or w:next, one left out naming none. Any other
+stays, so a template may define a token style of its own and a document use one.
+
+--list-styles puts pandoc's lists, which it writes in its Compact style on numbering of
+its own, in the template's list styles and lists. The template must hold the paragraph
+styles ListBullet, ListBullet2 and ListNumber, by id, each in a list by its own w:numPr,
+whose numId names a w:num and whose level, its w:ilvl or 0, that w:num's abstract list
+defines. Bulleted items take ListBullet, or ListBullet2 nested, in a bulleted or a
+numbered item alike, and that style's list and level. ListNumber must number at its
+list's first level, and its abstract list hold a second: each numbered list takes a
+w:num of its own on that abstract list, with a w:startOverride at the first level of the
+number pandoc started it at, so each counts from its own start, its items in ListNumber,
+and a numbered list nested in it joins that w:num at the second level, numbered as the
+template's second level shows, such as "1.1.", its items in ListNumber2 where the
+template holds that style and in ListNumber otherwise. Every nested numbered list under
+one item shares that level, which restarts only after an item, so a nested numbered list
+must start where Word would number its first item: the first under an item where the
+template's second level starts, and one following another under the same item, past a
+later paragraph of it, one on from that list's last number, since Word counts on across
+them. A numbered list nested in a bulleted item, where the second level's "1.1." would
+show a first counter no bullet gives, is numbered as a top-level one is, on a w:num of
+its own from its own start, reading "1.", its items in ListNumber indented directly to
+the w:left and w:hanging of the w:ind the bullet list's second level sets, which it must
+set, so its text lines up with the nested bullets under the item's neighbours and its
+number stands where theirs stand. Only an item's own text, which pandoc writes in
+Compact or in no style, takes these styles: an item opening with a block in a style of
+its own, such as a code block in Source Code or a quote in Block Text, keeps that style,
+the paragraph taking only the list and level. An item's later paragraphs, such as a
+second paragraph or a code block, which pandoc indents through a list of blank bullets,
+are indented directly to the w:left of the w:ind the template's level for their item,
+the bullet list's for a numbered item nested in a bulleted one, sets, which it must set.
+pandoc's w:num each list paragraph named, and each abstract list only those used, are
+left out of numbering.xml; any others pandoc writes, such as its list of blank bullets
+where no item goes on past its first paragraph, are left, harmless as nothing names
+them. A list nested three deep and a list numbered other than decimal "1." each stop the
+run, since the template's lists can show neither.
+
+The words the finisher writes, "Version" and the month names, are English whatever the
+document's lang says, as is "Contents", the contents heading tools/docx-render gives
+pandoc.
+"""
+
+import argparse
+import contextlib
+import datetime
+import lzma
+import os
+import posixpath
+import re
+import warnings
+import xml.dom.minidom
+import zipfile
+import zlib
+from xml.parsers.expat import ExpatError
+
+import design_render
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+XMLNS = "http://www.w3.org/2000/xmlns/"
+XML = "http://www.w3.org/XML/1998/namespace"
+CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+DC = "http://purl.org/dc/elements/1.1/"
+IMAGE_REL = R + "/image"
+
+CONTENT_TYPES = "[Content_Types].xml"
+DOCUMENT = "word/document.xml"
+DOCUMENT_RELS = "word/_rels/document.xml.rels"
+STYLES = "word/styles.xml"
+NUMBERING = "word/numbering.xml"
+GLOSSARY = "word/glossary/document.xml"
+GLOSSARY_RELS = "word/glossary/_rels/document.xml.rels"
+# The parts beside the document's own that hold text, and so may hold drawings.
+STORY = re.compile(r"word/(?:header\d*|footer\d*|footnotes|endnotes|comments)\.xml")
+# Those of them, and the document, that hold pandoc's text, where the headers and
+# footers are the template's.
+PANDOC_STORY = re.compile(r"word/(?:document|footnotes|endnotes|comments)\.xml")
+
+# The core properties each value fills, as a control's binding names them: the
+# namespace and local name of the property under cp:coreProperties.
+BINDINGS = {
+    (CP, "category"): "category",
+    (DC, "title"): "title",
+    (DC, "subject"): "subject",
+}
+# The id Word gives the core properties part as a data store.
+CORE_STORE = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"
+XPATH = re.compile(
+    r"/([^\s/:\[\]]+):coreProperties(?:\[1\])?/([^\s/:\[\]]+):([^\s/:\[\]]+)(?:\[1\])?"
+)
+PREFIX_MAPPING = re.compile(r"xmlns:([^\s=]+)\s*=\s*(['\"])(.*?)\2")
+PLACEHOLDER_STYLE = "PlaceholderText"
+
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# The version line writes its date as "d MMM yyyy", and a fixed table rather than
+# strftime's %b keeps a Czech locale from writing "zář".
+MONTHS = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+]
+
+CHAPTER = "Heading1"
+CHAPTER_NEW_PAGE = "Heading1NewPage"
+HEADING_NUMBERS = "HeadingNumbers"
+
+# What precedes numPr in a pPr. Word refuses a document whose children are out of the
+# schema's order, so numPr goes after the last of these present.
+BEFORE_NUMPR = {
+    "pStyle",
+    "keepNext",
+    "keepLines",
+    "pageBreakBefore",
+    "framePr",
+    "widowControl",
+}
+# What follows pPr in a style, which pPr goes before where a style has none.
+AFTER_STYLE_PPR = {"rPr", "tblPr", "trPr", "tcPr", "tblStylePr"}
+# What holds paragraphs in a cover, so a content control that meets one of these before
+# a paragraph on the way up from it stands among paragraphs rather than in one.
+BLOCK_HOLDERS = {"docPartBody", "txbxContent", "tc"}
+# Those of them the schema requires a block in, which Word requires to end on a
+# paragraph.
+ENDS_ON_PARAGRAPH = {"txbxContent", "tc"}
+# What stands among paragraphs as a block of its own.
+BLOCKS = {"p", "tbl", "sdt", "customXml", "altChunk"}
+# What names a footnote, endnote or comment by its id.
+NOTE_REFERENCES = {
+    "footnoteReference",
+    "endnoteReference",
+    "commentReference",
+    "commentRangeStart",
+    "commentRangeEnd",
+}
+
+CORE = "docProps/core.xml"
+
+# The character styles pandoc 3.1.11's DOCX writer adds for highlighting code, whether
+# or not it highlights anything: one for each token type of skylighting, its
+# highlighter, KeywordTok through NormalTok, each with the type's name as its id and
+# name, based on TOKEN_BASE.
+TOKEN_STYLES = frozenset(
+    {
+        "KeywordTok",
+        "DataTypeTok",
+        "DecValTok",
+        "BaseNTok",
+        "FloatTok",
+        "ConstantTok",
+        "CharTok",
+        "SpecialCharTok",
+        "StringTok",
+        "VerbatimStringTok",
+        "SpecialStringTok",
+        "ImportTok",
+        "CommentTok",
+        "DocumentationTok",
+        "AnnotationTok",
+        "CommentVarTok",
+        "OtherTok",
+        "FunctionTok",
+        "VariableTok",
+        "ControlFlowTok",
+        "OperatorTok",
+        "BuiltInTok",
+        "ExtensionTok",
+        "PreprocessorTok",
+        "AttributeTok",
+        "RegionMarkerTok",
+        "InformationTok",
+        "WarningTok",
+        "AlertTok",
+        "ErrorTok",
+        "NormalTok",
+    }
+)
+TOKEN_BASE = "VerbatimChar"
+# The parts that may name a style: every XML part under word/, styles.xml itself
+# included, as a story, the numbering, the settings or a style names one.
+WORD_PART = re.compile(r"word/.+\.xml")
+# What names a style by its w:val: a paragraph, run or table; another style; a list or
+# list style; and the settings' styles for click-and-type and new tables.
+STYLE_REFERENCES = {
+    "pStyle",
+    "rStyle",
+    "tblStyle",
+    "basedOn",
+    "link",
+    "next",
+    "numStyleLink",
+    "styleLink",
+    "clickAndTypeStyle",
+    "defaultTableStyle",
+}
+
+
+# The header fields --header-title fills, each by the value of the same key, the
+# property a DOCPROPERTY field names or the name of Word's own field for it. Word reads
+# both whatever their case.
+HEADER_FIELDS = ("title", "author")
+DOCPROPERTY_FIELD = re.compile(
+    r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE
+)
+INFO_FIELD = re.compile(
+    r"\s*(TITLE|AUTHOR)(?![^\s\\])\s*(.*)", re.IGNORECASE | re.DOTALL
+)
+
+
+def fail(message):
+    raise SystemExit(f"docx-finish: {message}")
+
+
+def is_element(node, local, ns=W):
+    return (
+        node.nodeType == node.ELEMENT_NODE
+        and node.namespaceURI == ns
+        and node.localName == local
+    )
+
+
+def children(node, local, ns=W):
+    return [c for c in node.childNodes if is_element(c, local, ns)]
+
+
+def child(node, local, ns=W):
+    return next(iter(children(node, local, ns)), None)
+
+
+def walk(node):
+    """`node`, where it is an element, and every element under it, in document order."""
+    if node.nodeType == node.ELEMENT_NODE:
+        yield node
+    for c in node.childNodes:
+        yield from walk(c)
+
+
+def val(element):
+    return element.getAttributeNS(W, "val")
+
+
+def text(element):
+    return "".join(c.data for c in element.childNodes if c.nodeType == c.TEXT_NODE)
+
+
+def set_text(element, value):
+    for c in list(element.childNodes):
+        element.removeChild(c)
+    if value:
+        element.appendChild(element.ownerDocument.createTextNode(value))
+
+
+def make(like, local, ns=W):
+    """A new element `ns:local`, under the prefix `like`, an element, writes it with."""
+    name = local if like.prefix is None else f"{like.prefix}:{local}"
+    return like.ownerDocument.createElementNS(ns, name)
+
+
+def set_val(element, value):
+    """`element`'s w:val, which it has, set to `value` under the prefix it has."""
+    element.getAttributeNodeNS(W, "val").value = value
+
+
+def run(like, value):
+    """A run showing `value`, its spaces kept, in the namespace `like` writes."""
+    r = make(like, "r")
+    t = make(like, "t")
+    t.setAttributeNS(XML, "xml:space", "preserve")
+    set_text(t, value)
+    r.appendChild(t)
+    return r
+
+
+def read_zip(path):
+    """A package's part names, in order, and each part's bytes.
+
+    A name held twice stops the run, since only one of its entries could be read or
+    written back.
+    """
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            data = {n: z.read(n) for n in names}
+    # A file that cannot be read, or a bzip2 entry that is corrupt, which raises an
+    # OSError with no errno and so no strerror.
+    except OSError as e:
+        fail(f"{path}: {e.strerror or e}")
+    # A corrupt, encrypted or unsupported entry, one whose name is flagged as UTF-8 but
+    # is not, as well as a file no zip at all.
+    except (
+        zipfile.BadZipFile,
+        UnicodeDecodeError,
+        zlib.error,
+        lzma.LZMAError,
+        RuntimeError,
+        NotImplementedError,
+    ) as e:
+        fail(f"{path}: {e}")
+    if len(data) != len(names):
+        twice = next(n for n in names if names.count(n) > 1)
+        fail(f"{path} holds {twice} twice")
+    return names, data
+
+
+def part(data, name, path):
+    if name not in data:
+        fail(f"{path} has no {name}")
+    return data[name]
+
+
+def parse(data, name, path):
+    """A part of the package at `path`, parsed, its namespace prefixes as written."""
+    try:
+        return xml.dom.minidom.parseString(part(data, name, path))
+    except ExpatError as e:
+        fail(f"{path}: {name}: not well-formed: {e}")
+
+
+def serialise(doc, name):
+    """A rewritten part's bytes, parsed back first so a defect stops the run here."""
+    data = doc.toxml(encoding="UTF-8", standalone=True)
+    try:
+        xml.dom.minidom.parseString(data)
+    except ExpatError as e:
+        fail(f"{name} would not be well-formed: {e}")
+    return data
+
+
+def format_date(iso):
+    """`2026-09-24` as the version line writes it, `24 Sep 2026`; `` as nothing.
+
+    Anything but those two forms raises ValueError, as ISO 8601's others, such as
+    `20260924`, which datetime.date.fromisoformat takes, do.
+    """
+    if not iso:
+        return ""
+    if not DATE.fullmatch(iso):
+        raise ValueError(iso)
+    d = datetime.date.fromisoformat(iso)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
+
+
+def date_argument(value):
+    try:
+        format_date(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a YYYY-MM-DD date"
+        ) from None
+    return value
+
+
+def title_argument(value):
+    """The title, never blank, since the cover would then show none."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("the title is blank")
+    return value
+
+
+def author_argument(value):
+    """The author, never blank, since a blank one would blank the header's field."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("the author is blank")
+    return value
+
+
+def version_line(version, date):
+    return " · ".join(
+        x for x in (f"Version {version}" if version else "", format_date(date)) if x
+    )
+
+
+def cover_body(glossary):
+    """The body of the template's one cover-page building block.
+
+    Exactly one, because a second would leave the choice between them to whichever came
+    first.
+    """
+    found = [
+        doc_part
+        for doc_part in walk(glossary.documentElement)
+        if is_element(doc_part, "docPart")
+        and any(
+            val(gallery) == "coverPg"
+            for props in children(doc_part, "docPartPr")
+            for category in children(props, "category")
+            for gallery in children(category, "gallery")
+        )
+    ]
+    if len(found) != 1:
+        fail(f"template has {len(found)} cover pages, not 1")
+    body = child(found[0], "docPartBody")
+    if body is None:
+        fail("template's cover page has no body")
+    return body
+
+
+def binding(sdt):
+    """The value a content control is bound to: category, title or subject."""
+    props = child(sdt, "sdtPr")
+    bound = None if props is None else child(props, "dataBinding")
+    alias = None if props is None else child(props, "alias")
+    name = "a content control" if alias is None else f"the content control {val(alias)}"
+    if bound is None:
+        fail(f"template's cover holds {name}, bound to nothing docx-finish fills")
+    xpath = bound.getAttributeNS(W, "xpath")
+    store = bound.getAttributeNS(W, "storeItemID")
+    prefixes = {
+        m.group(1): m.group(3)
+        for m in PREFIX_MAPPING.finditer(bound.getAttributeNS(W, "prefixMappings"))
+    }
+    path = XPATH.fullmatch(xpath)
+    key = None
+    if path is not None and prefixes.get(path.group(1)) == CP:
+        key = BINDINGS.get((prefixes.get(path.group(2)), path.group(3)))
+    if key is None or (store and store.upper() != CORE_STORE):
+        fail(
+            f"template's cover holds {name}, bound to {xpath}, "
+            "which docx-finish does not fill"
+        )
+    return key
+
+
+def own_paragraph(sdt, top):
+    """The paragraph a content control stands in, or the control where it holds them."""
+    node = sdt.parentNode
+    while node is not top:
+        if is_element(node, "p"):
+            return node
+        if node.namespaceURI == W and node.localName in BLOCK_HOLDERS:
+            break
+        node = node.parentNode
+    return sdt
+
+
+def empty_in_place(gone):
+    """A paragraph for `gone`, a paragraph or a control holding them, without its text.
+
+    It keeps the paragraph's w:pPr, or the first held paragraph's, so the space it
+    leaves is the one the template gave it.
+    """
+    if is_element(gone, "p"):
+        for c in list(gone.childNodes):
+            if not is_element(c, "pPr"):
+                gone.removeChild(c)
+        return
+    p = make(gone, "p")
+    first = next((e for e in walk(gone) if is_element(e, "p")), None)
+    ppr = None if first is None else child(first, "pPr")
+    if ppr is not None:
+        p.appendChild(ppr.cloneNode(True))
+    gone.parentNode.replaceChild(p, gone)
+
+
+def leave_out(gone, top):
+    """`gone` removed, or emptied where a table cell or text box would end without it.
+
+    Removing the last paragraph of a cell or text box leaves one that is empty or ends
+    on something else, which the schema or Word refuses.
+    """
+    holder = gone.parentNode
+    while holder is not top and not (
+        holder.namespaceURI == W and holder.localName in ENDS_ON_PARAGRAPH
+    ):
+        holder = holder.parentNode
+    if holder is not top:
+        last = next(
+            (
+                c
+                for c in reversed(holder.childNodes)
+                if c.nodeType == c.ELEMENT_NODE
+                and c.namespaceURI == W
+                and c.localName in BLOCKS
+            ),
+            None,
+        )
+        if last is None or not is_element(last, "p") or last is gone:
+            empty_in_place(gone)
+            return
+    gone.parentNode.removeChild(gone)
+
+
+def within(node, top):
+    """Whether `node` is still under `top`, rather than taken out with an ancestor."""
+    while node is not None and node is not top:
+        node = node.parentNode
+    return node is top
+
+
+def fill_controls(body, values):
+    """Each bound control filled, or dropped with its paragraph where given no value.
+
+    Every control given no value goes, with its paragraph, before any is filled. A
+    paragraph that would go holding the section break or the text run a control given
+    a value fills, whether that control stands in the paragraph or around it, stops
+    the run, since leaving it out would lose them.
+    """
+    controls = []
+    for sdt in [e for e in walk(body) if is_element(e, "sdt")]:
+        key = binding(sdt)
+        content = child(sdt, "sdtContent")
+        texts = (
+            [] if content is None else [e for e in walk(content) if is_element(e, "t")]
+        )
+        if not texts:
+            fail(f"template's cover control bound to the {key} holds no text run")
+        controls.append((sdt, key, texts))
+    if "title" not in [key for _, key, _ in controls]:
+        fail("template's cover has no content control bound to the title")
+    kept = [(sdt, key, texts) for sdt, key, texts in controls if values[key]]
+    for sdt, key, _ in controls:
+        # Already gone where it shared its paragraph with an empty control before it.
+        if values[key] or not within(sdt, body):
+            continue
+        gone = own_paragraph(sdt, body)
+        held = set(walk(gone))
+        if any(is_element(e, "sectPr") for e in held):
+            fail(f"template's cover section break would go with its empty {key}")
+        for _, other, texts in kept:
+            if texts[0] in held:
+                fail(f"template's cover {other} would go with its empty {key}")
+        leave_out(gone, body)
+    for sdt, key, texts in kept:
+        set_text(texts[0], values[key])
+        for t in texts[1:]:
+            set_text(t, "")
+        props = child(sdt, "sdtPr")
+        for shown in children(props, "showingPlcHdr"):
+            props.removeChild(shown)
+        for style in [e for e in walk(sdt) if is_element(e, "rStyle")]:
+            if val(style) == PLACEHOLDER_STYLE:
+                rpr = style.parentNode
+                rpr.removeChild(style)
+                if not any(c.nodeType == c.ELEMENT_NODE for c in rpr.childNodes):
+                    rpr.parentNode.removeChild(rpr)
+
+
+def under_fallback(node, top):
+    """Whether `node` is in an mc:Fallback, a copy of content Word also writes anew."""
+    node = node.parentNode
+    while node is not top:
+        if is_element(node, "Fallback", MC):
+            return True
+        node = node.parentNode
+    return False
+
+
+def fill_version_line(body, line):
+    """The Meta paragraph's runs replaced by the version line, where the cover has one.
+
+    Literal text, since a template's own runs there may be fields, which Word shows as
+    the template stored them until they are updated, and a date field reads the moment
+    the file was created rather than the document's date.
+    """
+    metas = [
+        p
+        for p in walk(body)
+        if is_element(p, "p")
+        and any(
+            val(style) == "Meta"
+            for ppr in children(p, "pPr")
+            for style in children(ppr, "pStyle")
+        )
+    ]
+    counted = [p for p in metas if not under_fallback(p, body)]
+    if len(counted) > 1:
+        fail(f"template's cover has {len(counted)} Meta paragraphs, not at most 1")
+    for meta in metas:
+        if any(is_element(e, "sdt") for e in walk(meta)):
+            fail("template's cover Meta paragraph holds a content control")
+        for c in list(meta.childNodes):
+            if not is_element(c, "pPr"):
+                meta.removeChild(c)
+        meta.appendChild(run(meta, line))
+
+
+def check_relationships(body, glossary_rels):
+    """Stop on any relationship the cover names other than an image it embeds.
+
+    The ids are the glossary's, so each must be carried across under one of the
+    document's own, which docx-finish does only for an embedded image; any other would
+    point at whatever pandoc numbered the same, or at nothing.
+    """
+    for e in walk(body):
+        if is_element(e, "headerReference") or is_element(e, "footerReference"):
+            fail("template's cover section names a header or footer")
+    for e in walk(body):
+        for a in e.attributes.values():
+            if a.namespaceURI != R:
+                continue
+            if a.localName != "embed":
+                fail(
+                    f"template's cover names {a.value} by {a.name}, a relationship "
+                    "docx-finish cannot carry into the document"
+                )
+            rel = glossary_rels().get(a.value)
+            if rel is None:
+                fail(f"template's glossary has no relationship {a.value}")
+            if rel.getAttribute("Type") != IMAGE_REL:
+                fail(f"template's cover embeds {a.value}, which is not an image")
+            if rel.getAttribute("TargetMode") == "External":
+                fail(f"template's cover embeds {a.value}, which is outside it")
+
+
+def check_notes(body):
+    """Stop on a footnote, endnote or comment the cover names.
+
+    Each names by its id an entry in the glossary's notes or comments, which are not
+    carried into the document, so the id would name the document's of that id, or none.
+    """
+    for e in walk(body):
+        if e.namespaceURI == W and e.localName in NOTE_REFERENCES:
+            fail(
+                f"template's cover holds a {e.tagName}, which docx-finish cannot carry "
+                "into the document"
+            )
+
+
+def declarations(body):
+    """The namespaces the cover uses but does not declare, and those ignorable.
+
+    Each as its prefix and URI, as the glossary binds them, and the prefixes the
+    glossary lists in an mc:Ignorable around the cover.
+    """
+    needed = {}
+
+    def declared_within(element, prefix):
+        key = "xmlns" if prefix is None else prefix
+        node = element
+        while node is not body:
+            if node.hasAttributeNS(XMLNS, key):
+                return True
+            node = node.parentNode
+        return False
+
+    def in_scope(element, prefix):
+        key = "xmlns" if prefix is None else prefix
+        node = element
+        while node.nodeType == node.ELEMENT_NODE:
+            if node.hasAttributeNS(XMLNS, key):
+                return node.getAttributeNS(XMLNS, key)
+            node = node.parentNode
+        fail(f"template's cover names the undeclared prefix {prefix}")
+
+    def need(element, prefix, uri):
+        if declared_within(element, prefix):
+            return
+        if needed.setdefault(prefix, uri) != uri:
+            fail(f"template's cover binds the prefix {prefix} to two namespaces")
+
+    for e in [e for top in body.childNodes for e in walk(top)]:
+        if e.namespaceURI is not None:
+            need(e, e.prefix, e.namespaceURI)
+        named = []
+        for a in e.attributes.values():
+            if a.namespaceURI not in (None, XMLNS, XML):
+                need(e, a.prefix, a.namespaceURI)
+            if is_element(e, "Choice", MC) and a.name == "Requires":
+                named += a.value.split()
+            elif a.namespaceURI == MC:
+                named += [name.split(":")[0] for name in a.value.split()]
+        for prefix in named:
+            need(e, prefix, in_scope(e, prefix))
+
+    ignorable = set()
+    node = body
+    while node.nodeType == node.ELEMENT_NODE:
+        ignorable.update(node.getAttributeNS(MC, "Ignorable").split())
+        node = node.parentNode
+    return needed, ignorable
+
+
+def declare(root, needed, ignorable):
+    """Declare on the document's root each namespace the cover needs and it lacks."""
+    added = []
+    for prefix, uri in sorted(needed.items(), key=lambda item: item[0] or ""):
+        key = "xmlns" if prefix is None else prefix
+        if root.hasAttributeNS(XMLNS, key):
+            if root.getAttributeNS(XMLNS, key) != uri:
+                fail(f"the document and the template's cover bind {prefix} differently")
+            continue
+        root.setAttributeNS(
+            XMLNS, "xmlns" if prefix is None else f"xmlns:{prefix}", uri
+        )
+        added.append(prefix)
+    listed = [prefix for prefix in added if prefix in ignorable]
+    if not listed:
+        return
+    mc = next(
+        (
+            a.localName
+            for a in root.attributes.values()
+            if a.namespaceURI == XMLNS and a.prefix == "xmlns" and a.value == MC
+        ),
+        None,
+    )
+    if mc is None:
+        if root.hasAttributeNS(XMLNS, "mc"):
+            fail("the document binds mc to another namespace than markup compatibility")
+        mc = "mc"
+        root.setAttributeNS(XMLNS, "xmlns:mc", MC)
+    current = root.getAttributeNS(MC, "Ignorable").split()
+    root.setAttributeNS(MC, f"{mc}:Ignorable", " ".join(current + listed))
+
+
+def cover(tdata, template, values, line):
+    """The template's cover, filled in, and the namespaces it needs declared.
+
+    The cover is the glossary's docPartBody, its children to be moved into the document,
+    and the glossary's relationships are given as a function, read where the cover
+    names one.
+    """
+    if GLOSSARY not in tdata:
+        fail("template has no building blocks, so no cover")
+    glossary = parse(tdata, GLOSSARY, template)
+    body = cover_body(glossary)
+
+    last = next(
+        (c for c in reversed(body.childNodes) if c.nodeType == c.ELEMENT_NODE), None
+    )
+    if (
+        last is None
+        or not is_element(last, "p")
+        or not any(children(ppr, "sectPr") for ppr in children(last, "pPr"))
+    ):
+        fail("template's cover does not end on a paragraph holding its section break")
+
+    rels = {}
+
+    def glossary_rels():
+        if not rels:
+            doc = parse(tdata, GLOSSARY_RELS, template)
+            rels.update(
+                (rel.getAttribute("Id"), rel)
+                for rel in doc.documentElement.childNodes
+                if rel.nodeType == rel.ELEMENT_NODE and rel.localName == "Relationship"
+            )
+        return rels
+
+    check_relationships(body, glossary_rels)
+    check_notes(body)
+    fill_version_line(body, line)
+    fill_controls(body, values)
+    needed, ignorable = declarations(body)
+    return body, glossary_rels, needed, ignorable
+
+
+def content_type(types, name):
+    """The content type a package's [Content_Types].xml gives a part, or None."""
+    ext = posixpath.splitext(name)[1].removeprefix(".").lower()
+    by_ext = None
+    for e in types.documentElement.childNodes:
+        if e.nodeType != e.ELEMENT_NODE:
+            continue
+        if (
+            e.localName == "Override"
+            and e.getAttribute("PartName").lower() == ("/" + name).lower()
+        ):
+            return e.getAttribute("ContentType")
+        if e.localName == "Default" and e.getAttribute("Extension").lower() == ext:
+            by_ext = e.getAttribute("ContentType")
+    return by_ext
+
+
+def carry_images(body, glossary_rels, tdata, template, odata, names, path):
+    """Every image the cover embeds copied into the document under ids of its own."""
+    embeds = [
+        a for e in walk(body) for a in e.attributes.values() if a.namespaceURI == R
+    ]
+    if not embeds:
+        return
+    rels = parse(odata, DOCUMENT_RELS, path)
+    types = parse(odata, CONTENT_TYPES, path)
+    template_types = parse(tdata, CONTENT_TYPES, template)
+    rels_root = rels.documentElement
+    used = {
+        e.getAttribute("Id")
+        for e in rels_root.childNodes
+        if e.nodeType == e.ELEMENT_NODE
+    }
+    fresh = {}
+    media = {}
+    for a in embeds:
+        old = a.value
+        if old not in fresh:
+            target = glossary_rels()[old].getAttribute("Target")
+            source = (
+                target.removeprefix("/")
+                if target.startswith("/")
+                else posixpath.normpath(posixpath.join("word/glossary", target))
+            )
+            if source not in tdata:
+                fail(
+                    f"template's glossary relationship {old} targets {source}, "
+                    "which it lacks"
+                )
+            if source not in media:
+                ext = posixpath.splitext(source)[1]
+                # Part names match whatever their case.
+                held = {name.lower() for name in odata}
+                n = len(media) + 1
+                while f"word/media/cover-{n}{ext}".lower() in held:
+                    n += 1
+                media[source] = f"media/cover-{n}{ext}"
+                kind = content_type(template_types, source)
+                if kind is None:
+                    fail(f"template declares no content type for {source}")
+                add_part(
+                    odata, names, types, f"word/{media[source]}", tdata[source], kind
+                )
+            n = len(fresh) + 1
+            while f"rIdCover{n}" in used:
+                n += 1
+            fresh[old] = f"rIdCover{n}"
+            used.add(fresh[old])
+            rel = rels.createElementNS(rels_root.namespaceURI, "Relationship")
+            rel.setAttribute("Id", fresh[old])
+            rel.setAttribute("Type", IMAGE_REL)
+            rel.setAttribute("Target", media[source])
+            rels_root.appendChild(rel)
+        a.value = fresh[old]
+    odata[DOCUMENT_RELS] = serialise(rels, DOCUMENT_RELS)
+    odata[CONTENT_TYPES] = serialise(types, CONTENT_TYPES)
+
+
+def add_part(odata, names, types, name, data, kind):
+    """A part the document lacks added, its content type declared where not yet."""
+    names.append(name)
+    odata[name] = data
+    if content_type(types, name) == kind:
+        return
+    root = types.documentElement
+    ext = posixpath.splitext(name)[1].removeprefix(".")
+    declared = any(
+        e.nodeType == e.ELEMENT_NODE
+        and e.localName == "Default"
+        and e.getAttribute("Extension").lower() == ext.lower()
+        for e in root.childNodes
+    )
+    if ext and not declared:
+        entry = types.createElementNS(root.namespaceURI, "Default")
+        entry.setAttribute("Extension", ext)
+    else:
+        entry = types.createElementNS(root.namespaceURI, "Override")
+        entry.setAttribute("PartName", "/" + name)
+    entry.setAttribute("ContentType", kind)
+    root.appendChild(entry)
+
+
+def integer_id(value, what):
+    try:
+        return int(value)
+    except ValueError:
+        fail(f"{what} whose id is {value!r}")
+
+
+def is_drawing_id(e):
+    return e.localName in ("docPr", "cNvPr") and e.hasAttribute("id")
+
+
+def is_bookmark(e):
+    return is_element(e, "bookmarkStart") or is_element(e, "bookmarkEnd")
+
+
+def number_drawings(body, stories):
+    """Each id among the cover's drawings made one no drawing in the document uses.
+
+    Two drawings sharing an id is a document Word may repair or refuse. The id is on
+    each drawing's docPr and on the cNvPr of each picture or shape in it, a group
+    holding several, and is the document's across every part holding text, `stories`,
+    so a header's logo counts too. Within one drawing, each id the template gave is
+    given one new one, so a docPr and its picture's cNvPr that share an id still do.
+    """
+    used = {
+        integer_id(e.getAttribute("id"), "the document has a drawing")
+        for story in stories
+        for e in walk(story.documentElement)
+        if is_drawing_id(e)
+    }
+    next_id = max(used, default=0) + 1
+    fresh = {}
+    for e in [e for e in walk(body) if is_drawing_id(e)]:
+        drawing = e.parentNode
+        while drawing is not body and not is_element(drawing, "drawing"):
+            drawing = drawing.parentNode
+        # One under no drawing, which the schema allows nowhere, still takes an id of
+        # its own, since its id may still be one the document's drawings use.
+        key = (e if drawing is body else drawing, e.getAttribute("id"))
+        if key not in fresh:
+            fresh[key] = str(next_id)
+            next_id += 1
+        e.setAttribute("id", fresh[key])
+
+
+def number_bookmarks(body, stories):
+    """Each of the cover's bookmarks given an id no bookmark in the document uses.
+
+    The schema requires each bookmark's id to be unique, and a bookmark's end pairs
+    with its start by id, so one of the cover's sharing an id with the document's, such
+    as one pandoc gives a heading for the table of contents to link to, would leave
+    Word to pair them as it can.
+    """
+    used = {
+        integer_id(e.getAttributeNS(W, "id"), "the document has a bookmark")
+        for story in stories
+        for e in walk(story.documentElement)
+        if is_bookmark(e)
+    }
+    next_id = max(used, default=-1) + 1
+    fresh = {}
+    for e in [e for e in walk(body) if is_bookmark(e)]:
+        old = integer_id(e.getAttributeNS(W, "id"), "template's cover has a bookmark")
+        if old not in fresh:
+            fresh[old] = str(next_id)
+            next_id += 1
+        e.getAttributeNodeNS(W, "id").value = fresh[old]
+
+
+def put_cover(doc, body, path):
+    """Pandoc's title block, the body before its table of contents, made the cover."""
+    doc_body = child(doc.documentElement, "body")
+    toc = None if doc_body is None else child(doc_body, "sdt")
+    if toc is None:
+        fail(f"{path} has no table of contents, so no title block to replace")
+    while doc_body.firstChild is not toc:
+        doc_body.removeChild(doc_body.firstChild)
+    for node in list(body.childNodes):
+        doc_body.insertBefore(doc.importNode(node, True), toc)
+
+
+def style(styles, style_id):
+    """One style's element, or stop the build.
+
+    A finish step naming a style the template no longer carries would otherwise apply
+    nothing and say nothing.
+    """
+    found = next(
+        (
+            s
+            for s in children(styles.documentElement, "style")
+            if s.getAttributeNS(W, "styleId") == style_id
+        ),
+        None,
+    )
+    if found is None:
+        fail(f"template has no {style_id} style")
+    return found
+
+
+def restyle_chapters(doc, styles):
+    """Every top-level heading restyled to start a page.
+
+    The template keeps the page break in its own style so a letter can run on; a
+    document is chapters, and pandoc emits the plain one.
+    """
+    style(styles, CHAPTER_NEW_PAGE)
+    for e in walk(doc.documentElement):
+        if is_element(e, "pStyle") and val(e) == CHAPTER:
+            set_val(e, CHAPTER_NEW_PAGE)
+
+
+def tie_heading_numbers(styles, numbering, new_page):
+    """The heading styles tied into the template's heading numbers.
+
+    Numbering is opt-in in the template: its list names the heading style for each
+    level, but no heading style names the list, and the schema needs both halves. This
+    writes the second half for every style the list names.
+
+    Where chapters start a page, the list names the plain chapter style, which
+    `restyle_chapters` has replaced, so its level is moved to the new-page one first.
+    Leaving the list naming Heading1 is enough for Word, but LibreOffice then numbers no
+    chapter.
+    """
+    root = numbering.documentElement
+    abstract = next(
+        (
+            a
+            for a in children(root, "abstractNum")
+            if any(val(link) == HEADING_NUMBERS for link in children(a, "styleLink"))
+        ),
+        None,
+    )
+    if abstract is None:
+        fail(f"template has no {HEADING_NUMBERS} list")
+    abstract_id = abstract.getAttributeNS(W, "abstractNumId")
+    num = next(
+        (
+            n
+            for n in children(root, "num")
+            if any(val(a) == abstract_id for a in children(n, "abstractNumId"))
+        ),
+        None,
+    )
+    if num is None:
+        fail(f"no numbering instance uses {HEADING_NUMBERS}")
+    num_id = num.getAttributeNS(W, "numId")
+
+    # One level at a time: a level naming no style is passed over, not paired with the
+    # next level's.
+    levels = {}
+    chapters = False
+    for level in children(abstract, "lvl"):
+        named = child(level, "pStyle")
+        if named is None:
+            continue
+        if not level.hasAttributeNS(W, "ilvl"):
+            fail(f"{HEADING_NUMBERS} has a level with no w:ilvl")
+        if val(named) == CHAPTER:
+            chapters = True
+            if new_page:
+                set_val(named, CHAPTER_NEW_PAGE)
+        levels[val(named)] = level.getAttributeNS(W, "ilvl")
+    if not chapters:
+        fail(f"{HEADING_NUMBERS} does not number {CHAPTER}")
+
+    for style_id, ilvl in levels.items():
+        target = style(styles, style_id)
+        if any(is_element(e, "numPr") for e in walk(target)):
+            fail(f"{style_id} is already numbered")
+        numpr = make(target, "numPr")
+        # An attribute without a prefix is in no namespace, so each w:val takes the
+        # prefix the style's w:styleId has, which the style's own element lacks in a
+        # part taking WordprocessingML as its default namespace.
+        prefix = target.getAttributeNodeNS(W, "styleId").prefix
+        for local, value in (("ilvl", ilvl), ("numId", num_id)):
+            e = make(target, local)
+            e.setAttributeNS(W, f"{prefix}:val", value)
+            numpr.appendChild(e)
+        ppr = child(target, "pPr")
+        if ppr is not None:
+            after = None
+            for c in ppr.childNodes:
+                if c.nodeType != c.ELEMENT_NODE:
+                    continue
+                if c.namespaceURI != W or c.localName not in BEFORE_NUMPR:
+                    break
+                after = c
+            ppr.insertBefore(
+                numpr, ppr.firstChild if after is None else after.nextSibling
+            )
+        else:
+            ppr = make(target, "pPr")
+            ppr.appendChild(numpr)
+            later = next(
+                (
+                    c
+                    for c in target.childNodes
+                    if c.nodeType == c.ELEMENT_NODE and c.localName in AFTER_STYLE_PPR
+                ),
+                None,
+            )
+            target.insertBefore(ppr, later)
+
+
+def style_named(styles, kind, name):
+    """The id of the first style of type `kind` named `name`, or None.
+
+    pandoc finds the styles it writes by name and writes the id the template gives
+    that name, which a template Word saved in another language may give otherwise.
+    """
+    return next(
+        (
+            s.getAttributeNS(W, "styleId")
+            for s in children(styles.documentElement, "style")
+            if s.getAttributeNS(W, "type") == kind
+            and any(val(n) == name for n in children(s, "name"))
+        ),
+        None,
+    )
+
+
+def text_of(element):
+    """The text every w:t under `element` holds, joined."""
+    return "".join(text(t) for t in walk(element) if is_element(t, "t"))
+
+
+def paragraph_style(p):
+    """The id of the style a paragraph names, or None."""
+    ppr = child(p, "pPr")
+    named = None if ppr is None else child(ppr, "pStyle")
+    return None if named is None else val(named)
+
+
+def plain_code_blocks(stories, styles):
+    """Each code block's runs taken out of Verbatim Char, and the parts that changed.
+
+    pandoc styles every run of a code block's paragraphs, in the paragraph style Source
+    Code, with Verbatim Char, its inline code style, whose size, spacing and shading
+    would sit over the code block's own. That style alone is taken off them, a run
+    property left empty going with it; inline code elsewhere keeps it.
+    """
+    code = style_named(styles, "paragraph", "Source Code")
+    verbatim = style_named(styles, "character", "Verbatim Char")
+    changed = set()
+    if code is None or verbatim is None:
+        return changed
+    for name, story in stories:
+        for p in walk(story.documentElement):
+            if not is_element(p, "p") or paragraph_style(p) != code:
+                continue
+            for named in [e for e in walk(p) if is_element(e, "rStyle")]:
+                rpr = named.parentNode
+                if val(named) != verbatim or not is_element(rpr.parentNode, "r"):
+                    continue
+                rpr.removeChild(named)
+                if not any(c.nodeType == c.ELEMENT_NODE for c in rpr.childNodes):
+                    rpr.parentNode.removeChild(rpr)
+                changed.add(name)
+    return changed
+
+
+def style_ids(styles):
+    """The id of every style in a styles part."""
+    return {
+        s.getAttributeNS(W, "styleId")
+        for s in children(styles.documentElement, "style")
+    }
+
+
+def is_token_style(s, defined):
+    """Whether `s` is a style pandoc added for highlighting code.
+
+    One pandoc writes has a token type's name as its id and as its name and is a
+    character style based on TOKEN_BASE; one whose id is among `defined`, the
+    template's, is the template's own.
+    """
+    style_id = s.getAttributeNS(W, "styleId")
+    return (
+        style_id in TOKEN_STYLES
+        and style_id not in defined
+        and s.getAttributeNS(W, "type") == "character"
+        and [val(n) for n in children(s, "name")] == [style_id]
+        and [val(b) for b in children(s, "basedOn")] == [TOKEN_BASE]
+    )
+
+
+def owning_style(e):
+    """The style `e` stands in, or None outside every style."""
+    while e is not None and not is_element(e, "style"):
+        e = e.parentNode
+    return e
+
+
+def drop_token_styles(styles, defined, parts):
+    """pandoc's highlighting styles nothing names left out, and whether any was.
+
+    `defined` holds the ids of the template's styles, and `parts` every other part that
+    may name a style. What a style left out names counts for nothing, so a token style
+    that only another left out names goes too.
+    """
+    root = styles.documentElement
+    references = [
+        (val(e), owning_style(e))
+        for part in [styles, *parts]
+        for e in walk(part.documentElement)
+        if e.namespaceURI == W and e.localName in STYLE_REFERENCES
+    ]
+    gone = [s for s in children(root, "style") if is_token_style(s, defined)]
+    while True:
+        named = {name for name, owner in references if owner not in gone}
+        kept = [s for s in gone if s.getAttributeNS(W, "styleId") not in named]
+        if len(kept) == len(gone):
+            break
+        gone = kept
+    for s in gone:
+        root.removeChild(s)
+    return bool(gone)
+
+
+def as_int(element, local, what, default=None):
+    """`element`'s child `local`'s w:val as a number, or `default` where it has none.
+
+    Without a default, a missing child stops the run, as does a value no number.
+    """
+    found = child(element, local)
+    if found is None:
+        if default is None:
+            fail(f"{what} has no {local}")
+        return default
+    value = val(found)
+    if not re.fullmatch(r"[0-9]+", value):
+        fail(f"{what} has the {local} {value!r}, not a number")
+    return int(value)
+
+
+class Lists:
+    """numbering.xml's lists, each found by the numId a paragraph or style names."""
+
+    def __init__(self, numbering):
+        self.root = numbering.documentElement
+        self.nums = {
+            n.getAttributeNS(W, "numId"): n for n in children(self.root, "num")
+        }
+        self.abstracts = {
+            a.getAttributeNS(W, "abstractNumId"): a
+            for a in children(self.root, "abstractNum")
+        }
+
+    def abstract(self, num_id):
+        num = self.nums.get(num_id)
+        named = None if num is None else child(num, "abstractNumId")
+        return None if named is None else self.abstracts.get(val(named))
+
+    def level(self, num_id, ilvl):
+        """The w:lvl a list gives level `ilvl`, or None."""
+        abstract = self.abstract(num_id)
+        return next(
+            (
+                lvl
+                for lvl in ([] if abstract is None else children(abstract, "lvl"))
+                if lvl.getAttributeNS(W, "ilvl") == str(ilvl)
+            ),
+            None,
+        )
+
+    def start(self, num_id, ilvl, lvl):
+        """The number a list's level starts at, its w:num's override first."""
+        for override in children(self.nums[num_id], "lvlOverride"):
+            if override.getAttributeNS(W, "ilvl") == str(ilvl):
+                start = child(override, "startOverride")
+                if start is not None:
+                    return as_int(override, "startOverride", f"list {num_id}")
+        # The schema's default, where the level sets none.
+        return as_int(lvl, "start", f"list {num_id}", default=0)
+
+    def add(self, abstract_id, starts):
+        """A new w:num on the abstract list `abstract_id`, each level started anew.
+
+        `starts` gives each level's start, as a startOverride, so the list counts from
+        there rather than on from another list on the same abstract list.
+        """
+        num_id = str(max((int(n) for n in self.nums), default=0) + 1)
+        like = self.abstracts[abstract_id]
+        prefix = like.getAttributeNodeNS(W, "abstractNumId").prefix
+
+        def element(local, **attributes):
+            e = make(like, local)
+            for name, value in attributes.items():
+                e.setAttributeNS(W, f"{prefix}:{name}", value)
+            return e
+
+        num = element("num", numId=num_id)
+        num.appendChild(element("abstractNumId", val=abstract_id))
+        for ilvl, start in sorted(starts.items()):
+            override = element("lvlOverride", ilvl=str(ilvl))
+            override.appendChild(element("startOverride", val=str(start)))
+            num.appendChild(override)
+        # Before a numIdMacAtCleanup, the one element the schema puts after them.
+        self.root.insertBefore(num, child(self.root, "numIdMacAtCleanup"))
+        self.nums[num_id] = num
+        return num_id
+
+
+# The list styles each kind and level of pandoc's lists takes, by id; a template lacking
+# the second number style takes the first, at the second level.
+LIST_STYLES = {
+    ("bullet", 0): "ListBullet",
+    ("bullet", 1): "ListBullet2",
+    ("number", 0): "ListNumber",
+    ("number", 1): "ListNumber2",
+}
+# The styles a list item's own paragraph takes the list's style from: pandoc's Compact,
+# for a tight item's text, and the list styles themselves; a paragraph in no style, as
+# a loose item's text is, takes it too. Any other, such as Source Code or Block Text
+# where an item opens with a code block or a quote, is the block's own and is kept.
+ITEM_STYLES = {"Compact", *LIST_STYLES.values()}
+# What follows w:ind in a pPr, which an indent goes before.
+AFTER_IND = {
+    "contextualSpacing",
+    "mirrorIndents",
+    "suppressOverlap",
+    "jc",
+    "textDirection",
+    "textAlignment",
+    "textboxTightWrap",
+    "outlineLvl",
+    "divId",
+    "cnfStyle",
+    "rPr",
+    "sectPr",
+    "pPrChange",
+}
+
+
+def template_lists(styles, lists):
+    """Each kind and level's style and the template's list level it shows.
+
+    As a dict from LIST_STYLES' keys to (style id, numId, ilvl, w:lvl), the numId the
+    one the style's own numbering names, which for numbers is the abstract list each
+    numbered list takes a w:num of its own on. List Number must number at its list's
+    first level, and that list hold a second, which nested numbered lists take.
+    """
+    found = {}
+    for key, style_id in LIST_STYLES.items():
+        if key == ("number", 1):
+            continue
+        target = style(styles, style_id)
+        ppr = child(target, "pPr")
+        numpr = None if ppr is None else child(ppr, "numPr")
+        if numpr is None or child(numpr, "numId") is None:
+            fail(f"template's {style_id} style is in no list")
+        num_id = val(child(numpr, "numId"))
+        ilvl = as_int(numpr, "ilvl", f"template's {style_id} style", default=0)
+        lvl = lists.level(num_id, ilvl)
+        if lvl is None:
+            fail(
+                f"template's {style_id} style names list {num_id} level {ilvl}, "
+                "which its numbering lacks"
+            )
+        found[key] = (style_id, num_id, ilvl, lvl)
+    style_id, num_id, ilvl, _ = found["number", 0]
+    if ilvl != 0:
+        fail(f"template's {style_id} style numbers at level {ilvl}, not 0")
+    second = lists.level(num_id, 1)
+    if second is None:
+        fail(f"template's {style_id} list has no second level for nested lists")
+    second_style = (
+        "ListNumber2"
+        if any(
+            s.getAttributeNS(W, "styleId") == "ListNumber2"
+            for s in children(styles.documentElement, "style")
+        )
+        else style_id
+    )
+    found["number", 1] = (second_style, num_id, 1, second)
+    return found
+
+
+def list_kind(lvl, ilvl):
+    """What pandoc's list level is: bullet, number, continued, or None.
+
+    pandoc writes a list item's later paragraphs, such as its second paragraph or a code
+    block in it, in a list of its own whose bullet is blank, "continued" here, so they
+    stand indented under the item's text. Numbers are decimal and closed by a full
+    stop, as "1."; any other form is None.
+    """
+    kind = child(lvl, "numFmt")
+    kind = "decimal" if kind is None else val(kind)
+    shown = child(lvl, "lvlText")
+    shown = "" if shown is None else val(shown)
+    if kind == "bullet":
+        return "bullet" if shown.strip() else "continued"
+    if kind == "decimal" and shown == f"%{ilvl + 1}.":
+        return "number"
+    return None
+
+
+def set_style(p, style_id, prefix):
+    """The paragraph `p`, which has a pPr, given the paragraph style `style_id`."""
+    ppr = child(p, "pPr")
+    named = child(ppr, "pStyle")
+    if named is None:
+        named = make(ppr, "pStyle")
+        named.setAttributeNS(W, f"{prefix}:val", style_id)
+        ppr.insertBefore(named, ppr.firstChild)
+    else:
+        set_val(named, style_id)
+
+
+def indent(p, lvl, sides, prefix, missing):
+    """The paragraph `p` given each of the indents `sides` the list level `lvl` sets.
+
+    `sides` names w:ind's attributes, such as left, where the level sets its text, and
+    the level must set each, the run otherwise stopping with the message `missing`.
+    """
+    lvl_ppr = child(lvl, "pPr")
+    ind = None if lvl_ppr is None else child(lvl_ppr, "ind")
+    if ind is None or not all(ind.hasAttributeNS(W, side) for side in sides):
+        fail(missing)
+    ppr = child(p, "pPr")
+    own = child(ppr, "ind")
+    if own is None:
+        own = make(ppr, "ind")
+        later = next(
+            (
+                c
+                for c in ppr.childNodes
+                if c.nodeType == c.ELEMENT_NODE and c.localName in AFTER_IND
+            ),
+            None,
+        )
+        ppr.insertBefore(own, later)
+    for side in sides:
+        own.setAttributeNS(W, f"{prefix}:{side}", ind.getAttributeNS(W, side))
+
+
+def nested_number(item, num_id, start, nested, second_start):
+    """The nested numbered list and number Word shows a nested item in, as `nested`.
+
+    The item is in pandoc's list `num_id`, which starts at `start`; `nested` is the
+    last nested list and number under the same top-level item, or None. Every nested
+    list under one item shares its w:num's second level, which restarts at
+    `second_start` only after a top-level item, so Word counts on from one nested list
+    to the next across the item's later paragraphs. A list starting anywhere else,
+    which pandoc numbers from its own start, stops the run.
+    """
+    if nested is not None and nested[0] == num_id:
+        return num_id, nested[1] + 1
+    if nested is None and start != second_start:
+        fail(
+            f"{item} is in a nested numbered list starting at {start}, where the "
+            f"template's second level starts each at {second_start}"
+        )
+    if nested is not None and start != nested[1] + 1:
+        fail(
+            f"{item} is in a nested numbered list starting at {start}, where the "
+            "template's second level counts on from the nested list before it in its "
+            f"item, to {nested[1] + 1}"
+        )
+    return num_id, start
+
+
+def restyle_lists(stories, styles, numbering):
+    """pandoc's lists put in the template's list styles and lists; the parts changed.
+
+    As --list-styles gives it in the module's docstring. Each paragraph in a list names
+    its list by numId and its level by ilvl, and every numbered paragraph in `stories`
+    is in one of pandoc's lists, as the cover is not yet among them.
+    """
+    lists = Lists(numbering)
+    targets = template_lists(styles, lists)
+    number_abstract = val(child(lists.nums[targets["number", 0][1]], "abstractNumId"))
+    # pandoc's numbered list's numId -> the new w:num's.
+    fresh = {}
+    second = targets["number", 1]
+    second_start = as_int(second[3], "start", f"template's {second[0]}", default=0)
+    replaced = set()
+    changed = set()
+    for name, story in stories:
+        # Each level's last item: its kind, its template list level and the numId it
+        # now names.
+        items = {}
+        # The nested numbered list under the last top-level item, as pandoc's numId and
+        # the number Word last showed in it, or None before the item has one.
+        nested = None
+        for p in [e for e in walk(story.documentElement) if is_element(e, "p")]:
+            ppr = child(p, "pPr")
+            numpr = None if ppr is None else child(ppr, "numPr")
+            if numpr is None:
+                continue
+            what = f"{name}: a list item"
+            num_id = child(numpr, "numId")
+            if num_id is None or val(num_id) == "0":
+                continue
+            num_id = val(num_id)
+            ilvl = as_int(numpr, "ilvl", what)
+            prefix = child(numpr, "ilvl").getAttributeNodeNS(W, "val").prefix
+            lvl = lists.level(num_id, ilvl)
+            if lvl is None:
+                fail(f"{what} names list {num_id} level {ilvl}, which numbering lacks")
+            kind = list_kind(lvl, ilvl)
+            item = f"{name}: the list item {text_of(p)!r}"
+            replaced.add(num_id)
+            changed.add(name)
+            if kind == "continued":
+                if ilvl not in items:
+                    fail(f"{name}: the paragraph {text_of(p)!r} continues no list item")
+                last_kind, last_lvl, _ = items[ilvl]
+                ppr.removeChild(numpr)
+                indent(
+                    p,
+                    last_lvl,
+                    ("left",),
+                    prefix,
+                    f"template's {last_kind} list's level {ilvl} sets no indent for "
+                    "an item's later paragraphs",
+                )
+                continue
+            if kind is None:
+                shown = child(lvl, "lvlText")
+                shown = "" if shown is None else val(shown)
+                numbered = child(lvl, "numFmt")
+                numbered = "decimal" if numbered is None else val(numbered)
+                fail(
+                    f"{item} is numbered {numbered} as {shown!r}, which the "
+                    "template's lists cannot show"
+                )
+            if ilvl > 1:
+                fail(
+                    f"{item} is nested three deep, where the template's lists have two"
+                )
+            for deeper in [level for level in items if level > ilvl]:
+                del items[deeper]
+            if ilvl == 0:
+                nested = None
+            style_id, target, target_ilvl, target_lvl = targets[kind, ilvl]
+            parent_kind = parent_num = None
+            if ilvl == 1:
+                if 0 not in items:
+                    fail(f"{item} is nested in no list item")
+                parent_kind, _, parent_num = items[0]
+            if kind == "number" and parent_kind == "bullet":
+                # The template's second number level, "%1.%2.", would show a first
+                # counter no bullet gives, so the list counts on a w:num of its own at
+                # the first level, as a top-level one does. It stands where the bullet
+                # list's second level stands its bullets, its text in line with nested
+                # bullets under the item's neighbours, rather than at the second number
+                # level's indents, set for a label such as "1.1." under a numbered item
+                # and in line with nothing in a bulleted list.
+                style_id, _, target_ilvl, _ = targets["number", 0]
+                target_lvl = targets["bullet", 1][3]
+                indent(
+                    p,
+                    target_lvl,
+                    ("left", "hanging"),
+                    prefix,
+                    "template's bullet list's level 1 sets no left and hanging "
+                    "indent for a numbered list nested in a bulleted one",
+                )
+            if kind == "number":
+                start = lists.start(num_id, ilvl, lvl)
+                if parent_kind == "number":
+                    nested = nested_number(item, num_id, start, nested, second_start)
+                    target = parent_num
+                else:
+                    if num_id not in fresh:
+                        fresh[num_id] = lists.add(number_abstract, {0: start})
+                    target = fresh[num_id]
+            named = child(ppr, "pStyle")
+            if named is None or val(named) in ITEM_STYLES:
+                set_style(p, style_id, prefix)
+            set_val(child(numpr, "ilvl"), str(target_ilvl))
+            set_val(child(numpr, "numId"), target)
+            items[ilvl] = (kind, target_lvl, target)
+    # No paragraph names them now, and no style names a list pandoc made, but one the
+    # template's styles name is kept all the same.
+    named = {val(e) for e in walk(styles.documentElement) if is_element(e, "numId")}
+    dropped = set()
+    for num_id in replaced - named:
+        num = lists.nums.pop(num_id)
+        dropped.add(val(child(num, "abstractNumId")))
+        lists.root.removeChild(num)
+    used = {val(child(n, "abstractNumId")) for n in lists.nums.values()}
+    for abstract_id in dropped - used:
+        lists.root.removeChild(lists.abstracts.pop(abstract_id))
+    return changed
+
+
+def header_field(instruction):
+    """The header value a field's instruction shows, title or author, or None.
+
+    A TITLE or AUTHOR field given text of its own, rather than only switches, writes
+    that text to the property when Word updates it, so the value filled in would last
+    only until then, and the run stops.
+    """
+    by_property = DOCPROPERTY_FIELD.match(instruction)
+    if by_property is not None:
+        name = by_property.group(1)
+        name = (by_property.group(2) if name is None else name).lower()
+        return name if name in HEADER_FIELDS else None
+    info = INFO_FIELD.match(instruction)
+    if info is None:
+        return None
+    key = info.group(1).lower()
+    if info.group(2) and not info.group(2).startswith("\\"):
+        fail(f"the header's {key} field sets the {key} to {info.group(2).strip()}")
+    return key
+
+
+def complex_fields(nodes):
+    """Each field among `nodes` written as runs, outermost first where they nest.
+
+    Each as its instruction and the indices of its separator and its end, either None
+    where the field lacks it. The instruction is every w:instrText of the field's own
+    before its separator, joined, since Word splits one across runs where it has been
+    edited.
+    """
+    found = []
+    open_fields = []
+    for i, e in enumerate(nodes):
+        if is_element(e, "fldChar"):
+            kind = e.getAttributeNS(W, "fldCharType")
+            if kind == "begin":
+                field = {"instruction": [], "separate": None, "end": None}
+                found.append(field)
+                open_fields.append(field)
+            elif open_fields and kind == "separate":
+                if open_fields[-1]["separate"] is None:
+                    open_fields[-1]["separate"] = i
+            elif open_fields and kind == "end":
+                open_fields.pop()["end"] = i
+        elif (
+            is_element(e, "instrText")
+            and open_fields
+            and open_fields[-1]["separate"] is None
+        ):
+            open_fields[-1]["instruction"].append(text(e))
+    return [("".join(f["instruction"]), f["separate"], f["end"]) for f in found]
+
+
+def fill_header_title(header, title, author=None, name="the header"):
+    """The header's title and author fields filled, and which of the two it holds.
+
+    A template need not mark a field for refresh, so Word would show its stored text,
+    which may be empty. The field stays, so a refresh lands on the same text. Every text
+    run between its separator and its end is the result: the first takes the value, and
+    any others are emptied. Where the field stores no result, the value goes in as its
+    one run, plain. A simple field, w:fldSimple, is filled the same, its runs its
+    result. Each such field is filled, as the copy of a text box Word keeps under an
+    mc:Fallback holds one of its own. An author field where no author is given stops
+    the run, as it would show whatever the template stored, its owner's name or
+    nothing. `name` names the header in that message.
+    """
+    nodes = list(walk(header.documentElement))
+    values = {"title": title, "author": author}
+    fields = [
+        (key, sep, end)
+        for instruction, sep, end in complex_fields(nodes)
+        if (key := header_field(instruction)) is not None
+    ]
+    simple = [
+        (key, e)
+        for e in nodes
+        if is_element(e, "fldSimple")
+        and (key := header_field(e.getAttributeNS(W, "instr"))) is not None
+    ]
+    held = {key for key, *_ in fields + simple}
+    if "author" in held and author is None:
+        fail(f"{name} holds an Author field, which needs --author")
+    for key, sep, end in fields:
+        fill_field(nodes, sep, end, values[key], key)
+    for key, e in simple:
+        fill_simple_field(e, values[key])
+    return held
+
+
+def fill_simple_field(simple, value):
+    """A w:fldSimple's result, the runs it holds, made to show `value`."""
+    texts = [e for e in walk(simple) if is_element(e, "t")]
+    if texts:
+        set_text(texts[0], value)
+        for t in texts[1:]:
+            set_text(t, "")
+        return
+    simple.appendChild(run(simple, value))
+
+
+def fill_field(nodes, sep, end, value, what="title"):
+    """The `what` field given `value` to show, between `nodes[sep]` and `nodes[end]`.
+
+    Its separator and its end, either None where the field lacks it.
+    """
+    if end is None:
+        fail(f"the header's {what} field never ends")
+    if sep is None:
+        fail(f"the header's {what} field has no shown text")
+    result = nodes[sep + 1 : end]
+    texts = [e for e in result if is_element(e, "t")]
+    if texts:
+        set_text(texts[0], value)
+        for t in texts[1:]:
+            set_text(t, "")
+        return
+    # Nothing between the separator's run and the end's, but the end's run's formatting.
+    end_run = nodes[end].parentNode
+    rpr = child(end_run, "rPr")
+    allowed = {end_run, *([] if rpr is None else walk(rpr))}
+    if (
+        not is_element(end_run, "r")
+        or end_run is nodes[sep].parentNode
+        or any(e not in allowed for e in result)
+    ):
+        fail(f"the header's {what} field has no shown text")
+    end_run.parentNode.insertBefore(run(end_run, value), end_run)
+
+
+def set_author(core, author):
+    """The core properties' dc:creator set to `author`, made where pandoc wrote none.
+
+    Under the prefix the root binds to Dublin Core, which is declared there as dc where
+    it binds none. Two creators stop the run, as the schema allows one and either could
+    be the one a reader shows.
+    """
+    root = core.documentElement
+    if not is_element(root, "coreProperties", CP):
+        fail(f"{CORE} does not hold the core properties")
+    creators = children(root, "creator", DC)
+    if len(creators) > 1:
+        fail(f"{CORE} holds {len(creators)} dc:creator elements, not at most 1")
+    if creators:
+        set_text(creators[0], author)
+        return
+    prefix = next(
+        (
+            a.localName
+            for a in root.attributes.values()
+            if a.namespaceURI == XMLNS and a.prefix == "xmlns" and a.value == DC
+        ),
+        None,
+    )
+    if prefix is None:
+        if root.hasAttributeNS(XMLNS, "dc"):
+            fail(f"{CORE} binds dc to another namespace than Dublin Core")
+        prefix = "dc"
+        root.setAttributeNS(XMLNS, "xmlns:dc", DC)
+    creator = core.createElementNS(DC, f"{prefix}:creator")
+    set_text(creator, author)
+    root.appendChild(creator)
+
+
+def finish(
+    path,
+    template,
+    category,
+    title,
+    subtitle,
+    version,
+    date,
+    *,
+    number_headings=False,
+    new_page_chapters=False,
+    header_title=False,
+    list_styles=False,
+    author=None,
+):
+    line = version_line(version, date)
+    _, tdata = read_zip(template)
+    names, odata = read_zip(path)
+
+    values = {"category": category, "title": title, "subject": subtitle}
+    body, glossary_rels, needed, ignorable = cover(tdata, template, values, line)
+    carry_images(body, glossary_rels, tdata, template, odata, names, path)
+
+    doc = parse(odata, DOCUMENT, path)
+    stories = {DOCUMENT: doc} | {
+        name: parse(odata, name, path) for name in names if STORY.fullmatch(name)
+    }
+    # The parts holding the text pandoc writes, before the cover joins it.
+    written = [(n, story) for n, story in stories.items() if PANDOC_STORY.fullmatch(n)]
+    styles = parse(odata, STYLES, path)
+    changed = plain_code_blocks(written, styles)
+    if list_styles or number_headings:
+        numbering = parse(odata, NUMBERING, path)
+    if list_styles:
+        changed |= restyle_lists(written, styles, numbering)
+    number_drawings(body, stories.values())
+    number_bookmarks(body, stories.values())
+    put_cover(doc, body, path)
+    declare(doc.documentElement, needed, ignorable)
+
+    if new_page_chapters:
+        restyle_chapters(doc, styles)
+    for name in changed - {DOCUMENT}:
+        odata[name] = serialise(stories[name], name)
+    odata[DOCUMENT] = serialise(doc, DOCUMENT)
+    if number_headings:
+        tie_heading_numbers(styles, numbering, new_page_chapters)
+    if list_styles or number_headings:
+        odata[NUMBERING] = serialise(numbering, NUMBERING)
+
+    # At least one header names the title, or the template dropped it and the step would
+    # carry on filling nothing. A header holding only an author field is still filled.
+    if header_title:
+        filled = 0
+        for name in [n for n in names if re.fullmatch(r"word/header\d*\.xml", n)]:
+            header = parse(odata, name, path)
+            held = fill_header_title(header, title, author, name)
+            if held:
+                odata[name] = serialise(header, name)
+            if "title" in held:
+                filled += 1
+        if filled == 0:
+            fail("no header carries a title field")
+
+    if author is not None:
+        core = parse(odata, CORE, path)
+        set_author(core, author)
+        odata[CORE] = serialise(core, CORE)
+
+    # Last, so every other part is read as the run writes it. A template without
+    # styles.xml defines no style.
+    defined = style_ids(parse(tdata, STYLES, template)) if STYLES in tdata else set()
+    naming = [
+        parse(odata, n, path) for n in names if n != STYLES and WORD_PART.fullmatch(n)
+    ]
+    if drop_token_styles(styles, defined, naming) or number_headings:
+        odata[STYLES] = serialise(styles, STYLES)
+
+    # Written beside the input and moved over it, so a run that fails leaves the input
+    # as it was and nothing of the run's beside it. A file of that name the run cannot
+    # open for writing is left alone, as the run did not make it, and a failure to
+    # remove the one it opened is passed over, since the failure that took the run
+    # there is the one to report.
+    tmp = path + ".tmp"
+    opened = False
+    try:
+        with open(tmp, "wb") as f:
+            opened = True
+            with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+                for n in [CONTENT_TYPES] + [x for x in names if x != CONTENT_TYPES]:
+                    z.writestr(n, odata[n])
+        os.replace(tmp, path)
+    except BaseException as e:
+        if opened:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+        if isinstance(e, OSError):
+            fail(f"{path if opened else tmp}: {e.strerror or e}")
+        raise
+
+
+def main():
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    ap = argparse.ArgumentParser(
+        formatter_class=design_render.UsageFormatter,
+        prog="docx-finish",
+        description=__doc__.split("\n\n")[0],
+    )
+    ap.add_argument("--input", required=True)
+    ap.add_argument("--template", required=True)
+    ap.add_argument("--category", default="")
+    ap.add_argument("--title", required=True, type=title_argument)
+    ap.add_argument("--subtitle", default="")
+    ap.add_argument("--version", default="")
+    ap.add_argument("--date", default="", type=date_argument)
+    ap.add_argument("--number-headings", action="store_true")
+    ap.add_argument("--new-page-chapters", action="store_true")
+    ap.add_argument("--header-title", action="store_true")
+    ap.add_argument("--list-styles", action="store_true")
+    ap.add_argument("--author", type=author_argument)
+    a = ap.parse_args()
+
+    finish(
+        a.input,
+        a.template,
+        a.category,
+        a.title,
+        a.subtitle,
+        a.version,
+        a.date,
+        number_headings=a.number_headings,
+        new_page_chapters=a.new_page_chapters,
+        header_title=a.header_title,
+        list_styles=a.list_styles,
+        author=a.author,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,6 @@
 # lib-design-tools
 
-Tools for working on a design system, or on a design built on one: generating a palette's CSS and JSON, checking that pages load and render, colour maths and font checks for a design's own tests, a preview server, moving fonts to their latest releases or to the newest commit touching their folder, building and checking Word templates, and a container image to run them in. A repository takes the parts it wants as a submodule and calls them; nothing here checks, rewrites or tests a repository that has not asked for it.
+Tools for working on a design system, or on a design built on one: generating a palette's CSS and JSON, checking that pages load and render, colour maths and font checks for a design's own tests, a preview server, moving fonts to their latest releases or to the newest commit touching their folder, building and checking Word templates, rendering Markdown documents to DOCX against one, and a container image to run them in. A repository takes the parts it wants as a submodule and calls them; nothing here checks, rewrites or tests a repository that has not asked for it.
 
 ## Using the tools
 
@@ -13,6 +13,8 @@ Each command prints its usage with `--help`.
 - `tools/kcov-report` – a Cobertura report, such as kcov or c8 writes, printed as pytest-cov's term-missing report: a header, a line for each file, named relative to `ROOT` where it lies inside it, with its statements, misses, percentage covered and missing lines, and a `TOTAL` line. A statement is a line of a class's own, not the line a method is declared on, which c8's report also lists. A file it cannot read, that is not a Cobertura report it can read or that measures no file fails the run.
 - `tools/fonts-upgrade` – the font and licence files a fonts directory's `SHA256SUMS` lists, moved to each family's latest GitHub release, or to the newest commit touching its folder in a GitHub repository, as its `families.toml` describes the families, with `SHA256SUMS` and `RELEASES` rewritten once every file is downloaded and checked; it prints a line `OWNER/REPO OLD -> NEW` or `OWNER/REPO/PATH OLD -> NEW` for each release or commit that moved (*Laying out the repository*).
 - `tools/ooxml-check` – each Word template's parts checked against each other: content types, relationships, and the styles, lists and fonts each part names; `--pandoc` also checks the style ids pandoc's docx writer reads, and `--fonts DIR` that each style's face, in the template's styles and the glossary's, is one a TrueType file in `DIR` names, an East Asian face only where a style names one.
+- `tools/docx-render` – each Markdown document under the roots given rendered to DOCX by pandoc against a Word template, its code blocks left unhighlighted through `tools/docx-code`, a pandoc filter, and with `--character-styles` bold and italic in the template's character styles through `tools/docx-styles`, another, then finished by `tools/docx-finish` (*Rendering Markdown to DOCX*).
+- `tools/docx-finish` – a DOCX pandoc rendered against a Word template given the template's cover, its code blocks' text out of the inline code style, pandoc's highlighting styles that nothing uses left out and, each where its flag asks, each chapter on a new page, heading numbers, the title in the running header and its lists in the template's list styles; its docstring gives what the template must hold.
 
 Importable from a repository's own Python tests, with `tools/` on the path, as `bin/test` puts it:
 
@@ -30,7 +32,7 @@ A repository taking this one needs:
 - `git` with submodule support
 - GNU `make` 3.82 or later
 - `bash` 4.4 or later
-- for `make coverage`, `tar`, which unpacks its report on the host
+- for `make coverage` and `make docx`, `tar`, which unpacks their output on the host
 
 A repository takes this one at `lib/design-tools`, cloned recursively, since the runners use its own `lib/shell-common`:
 
@@ -68,7 +70,7 @@ repository = "example-type/sans-fonts"
 
 ### Linking the image
 
-The image builds three stages. `wheels` downloads the Python tools' locked wheels. `dev` is the formatting, linting and test toolchain, headless Chromium included, running as the unprivileged user `x`; it installs the Python and npm tools from the locks in `Dockerfile.lock/` through bind mounts and copies nothing in, so a repository linking the `Dockerfile` builds the same toolchain. `test` adds a copy of the repository's tree to it, submodules included, which every service runs on (*Linking the services*).
+The image builds three stages. `wheels` downloads the Python tools' locked wheels. `dev` is the formatting, linting and test toolchain, headless Chromium included, running as the unprivileged user `x`; it installs the Python and npm tools from the locks in `Dockerfile.lock/` through bind mounts and copies nothing in, so a repository linking the `Dockerfile` builds the same toolchain. It also carries pandoc, for `make docx` (*Rendering Markdown to DOCX*), and markdown-it-py, mdit-py-plugins and PyYAML, for lib-shell-common's `lint/markdown-links`, in every repository's image, whether that repository renders documents or not. `test` adds a copy of the repository's tree to it, submodules included, which every service runs on (*Linking the services*).
 
 A repository builds it through a `Dockerfile` and a `Dockerfile.lock` that link to this one's, since the build reads the locks from the repository's own context:
 
@@ -172,6 +174,10 @@ What `bin/build-dotx` reads:
 
 - `dotx_args` – `tools/dotx.py`'s arguments (*Building a Word template*).
 
+What `bin/build-docx` reads:
+
+- `docx_args` – `tools/docx-render`'s arguments but `--out`, `--version`, `--date` and the name, which `bin/build-docx` gives itself: the template, the roots, the author, the same in every document, and the flags (*Rendering Markdown to DOCX*).
+
 And `bin/preview`:
 
 - `preview_start`, a variable – the path `/` redirects to, the page the preview opens on.
@@ -205,7 +211,7 @@ preview_start=/preview/
 
 ### Running the make targets
 
-`common.mk` gives `build`, `coverage`, `format`, `lint`, `preview`, `test`, `upgrade`, `upgrade-pre`, `upgrade-post`, `upgrade-discard`, `upgrade-fonts` and, where a repository sets `DOTX` (*Building a Word template*), `dotx`, run through the services, and `workflows-approve`, run on the host (*Approving workflows*), and runs every recipe, the including `Makefile`'s own among them, in bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`. A repository's `Makefile` includes it, and sets after the include those of its upgrade variables that differ from their defaults: `UPGRADE_SUBMODULES`, the submodules `make upgrade` moves, `lib/design-tools` by default; `UPGRADE_STEPS`, the targets it runs between moving the pins and building, such as `upgrade-fonts`, none by default; and `UPGRADE_PIN_ARGS`, what `docker/upgrade` re-pins, the workflows by default:
+`common.mk` gives `build`, `coverage`, `format`, `lint`, `preview`, `test`, `upgrade`, `upgrade-pre`, `upgrade-post`, `upgrade-discard`, `upgrade-fonts`, where a repository sets `DOTX` (*Building a Word template*), `dotx`, and where it sets `DOCX` (*Rendering Markdown to DOCX*), `docx`, run through the services, and `workflows-approve`, run on the host (*Approving workflows*), and runs every recipe, the including `Makefile`'s own among them, in bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`. A repository's `Makefile` includes it, and sets after the include those of its upgrade variables that differ from their defaults: `UPGRADE_SUBMODULES`, the submodules `make upgrade` moves, `lib/design-tools` by default; `UPGRADE_STEPS`, the targets it runs between moving the pins and building, such as `upgrade-fonts`, none by default; and `UPGRADE_PIN_ARGS`, what `docker/upgrade` re-pins, the workflows by default:
 
 ```make
 include lib/design-tools/common.mk
@@ -296,6 +302,49 @@ A repository setting `DOTX = FILE` before including `common.mk` gets `make dotx`
 DOTX = Template.dotx
 
 include lib/design-tools/common.mk
+```
+
+### Rendering Markdown to DOCX
+
+`bin/build-docx` renders a repository's Markdown documents to DOCX against a Word template, in the image, writing them to stdout as a tar once every one is rendered; given a `NAME`, it renders only the document of that name. With `--extract DIR` it runs on the host instead, putting such a tar's documents from stdin in `DIR` in place of every `*.docx` file at its top, for `make docx`, which renders with no `NAME`, as its header gives. A repository links it and names in `docx_args` the template, `--template FILE`, each directory holding documents, `--root DIR`, repeatable, and any of `tools/docx-render`'s flags below:
+
+```sh
+ln -s ../lib/design-tools/bin/build-docx bin/build-docx
+```
+
+```bash
+docx_args() {
+    printf '%s\0' --template Template.dotx --root docs --author 'Example Ltd' \
+        --number-headings
+}
+```
+
+A document is `<root>/<name>.md`, in GitHub-flavoured Markdown, with a sidecar `<root>/<name>.yml` beside it and its images under `<root>/<name>/`, referenced as `<name>/FILE`. Every `<root>/*.md` is a document, so a root holds documents only: a `README.md` in one fails the run for want of its sidecar. The sidecar is a YAML mapping whose `title` and `lang` are required, and its `category` and `subtitle` optional, each taken as the text written, rather than as Markdown or as the number or boolean YAML would read it as, so `title: 1.10` is 1.10 (`tools/docx-render`); the name is the category, where there is one, and the title, with each space a hyphen, so `category: Example` and `title: User Guide` are `Example-User-Guide.md`. pandoc renders each with a table of contents two levels deep headed Contents, any warning failing the run, and `tools/docx-finish` puts in the template's whole cover, filling the content controls bound to the category, title and subject and the version line, and, each where its flag asks, starts each chapter on a new page (`--new-page-chapters`), numbers the headings (`--number-headings`), shows the title in the running header (`--header-title`) and puts the lists in the template's list styles and lists (`--list-styles`); its docstring gives what the template must hold for each. Under `--list-styles`, bulleted lists take List Bullet, nested List Bullet 2 under a bulleted or a numbered item alike, and each numbered list counts anew from its own start in List Number, a numbered list nested in another taking that list's second level, such as `1.1.`, which restarts only after an item, so Word counts on from one nested list to the next under the same item, and one nested in a bulleted item counting anew from its own start, as `1.`, indented as the nested bullets are, while an item opening with a code block, a quote or a heading keeps that block's style, taking only the list's number or bullet; a list nested three deep, a list whose numbers are not decimal closed by a full stop, such as `1)`, and a numbered list nested in a numbered item starting other than where Word counts it from, the second level's start, such as 1, for the first under its item and one on from the nested list before it there for any other, fail the run, since the template's lists cannot show them (`tools/docx-finish`). Whatever the flags, code blocks take only the template's Source Code style: pandoc highlights none, as `tools/docx-code` drops each block's language, and the finisher leaves out the token styles, KeywordTok and the rest, that pandoc writes into each document all the same, each the template does not define and nothing in the document names, and takes the inline code style, Verbatim Char, off their text, which inline code keeps (`tools/docx-finish`). `--author NAME`, given at most once and never blank, sets each document's Author property and, under `--header-title`, fills each Author field in the running header, a header holding one failing the run where no author is given (`tools/docx-finish`); it is set once in `docx_args`, since a house template's author is the same in every document. `--character-styles` renders bold and italic in the template's character styles `Strong` and `Emphasis` rather than as direct formatting, and fails where the template has no character style named `Strong`, or none named `Emphasis`, whatever its id (`tools/docx-render`); bold or italic inside or around a link or code stays direct formatting, since pandoc gives a run one character style, and where bold and italic meet the bold takes `Strong` and the italic stays direct (`tools/docx-styles`). The contents heading, Contents, and the version line's Version and month names are English whatever the sidecar's `lang` says. No two documents across the roots may share a name, a run that finds no document at all fails, and the run stops at the first document that fails, as one does whose image, or any image pandoc embeds, is a git-lfs pointer rather than the file. Each document is rendered and finished outside the output directory and moved into it only once finished, so a document that fails leaves the one before it in place.
+
+The tests here run the finisher on fixtures of their own, not on any repository's template, so a repository holding a template tests the finisher against it by a test in its own suite that renders a sample document through `bin/build-docx`, with the flags it needs in `docx_args`.
+
+`--version` and `--date`, `YYYY-MM-DD`, both required, stamp each cover's version line, as `Version 1.2 · 4 Sep 2026`; an empty `--version` renders an unstamped draft, its version left out of the line, and an empty `--date` leaves the date out. A draft is rendered directly as:
+
+```sh
+docker compose --profile test run --rm -T tooling_test bin/build-docx --version '' --date '' > docx.tar
+```
+
+A repository setting `DOCX = DIR` before including `common.mk` gets `make docx`, which renders every document and, once every one is rendered and the set has unpacked, replaces each `*.docx` file at the top of `DIR`, or of the directory it links to, with the new set, so the target owns those files, a document renamed or removed leaving none behind, and leaves any other file. It stamps them with the commit's version, as lib-shell-common's `project/version` prints it, which needs a tag in reach, and the commit's date, so one version always carries one date, and refuses to run where no version or date can be read; `DOCX_VERSION` and `DOCX_DATE` set either instead:
+
+```make
+DOCX = dist
+
+include lib/design-tools/common.mk
+```
+
+`make docx` renders from the image's copy of the tree, so it renders only documents the repository holds. A repository whose documents live elsewhere, such as in other checkouts, mounts them itself and runs `tools/docx-render` with `--out`, in `lib/design-tools` or through a link to it, since it resolves any link to find the `docx-finish`, `docx-code` and `docx-styles` beside it.
+
+A link pandoc renders to a missing file or heading is lost in silence, so a repository rendering documents names them in `md_links_files` as well, and `make lint` checks each local link and anchor in them as pandoc reads it, through lib-shell-common's `lint/markdown-links`:
+
+```bash
+md_links_files() {
+    files_sorted docs -type f -name '*.md'
+}
 ```
 
 ## Working on this repository

@@ -1,0 +1,433 @@
+#!/usr/bin/env bash
+#
+# Renders every Markdown document under each --root into --out as DOCX, against
+# the Word template --template, or with a NAME only the document of that name.
+# A document is <root>/<name>.md, with a <name>.yml sidecar beside it holding
+# its title and lang and, optionally, its category and subtitle, and its images
+# under <root>/<name>/; every <root>/*.md is a document. Each is rendered by
+# pandoc, then finished by tools/docx-finish, whose docstring gives what the
+# template must hold, both in a private build directory, and moved into --out
+# only once finished, so a run that fails leaves the document there before it
+# in place. --version and --date stamp each cover's version line, an empty
+# --version leaving the version out, as for a draft, and an empty --date the
+# date. --author, never blank where given, names each document's author, which
+# the finisher sets as its Author property and, under --header-title, shows in
+# each Author field of the running header, which a header holding one needs.
+# --author, --number-headings, --new-page-chapters, --header-title and
+# --list-styles are handed to the finisher, and --character-styles renders bold
+# and italic in the template's character styles Strong and Emphasis, through
+# tools/docx-styles. Every document's code blocks are left plain, as the
+# template's Source Code style sets them, through tools/docx-code, whatever the
+# flags. Each document it writes is reported by name. It runs the docx-finish,
+# docx-code and docx-styles beside it, wherever a link to it lies.
+set -Eeuo pipefail
+shopt -s inherit_errexit failglob
+
+prog=${0##*/}
+synopsis="Usage: $prog --template DOTX --out DIR --root DIR [--root DIR]... --version VERSION --date DATE [--author NAME] [--character-styles] [--number-headings] [--new-page-chapters] [--header-title] [--list-styles] [NAME]"
+
+usage() {
+    echo "$synopsis" >&2
+    exit 2
+}
+
+die() {
+    echo "$prog: $*" >&2
+    exit 1
+}
+
+roots=()
+finish_flags=()
+character_styles=
+# Unset until given, so a repeat is refused even after an empty value, and so a
+# variable of the same name in the environment counts for nothing.
+unset template out name version date author
+while [ $# -gt 0 ]; do
+    case $1 in
+    --template)
+        if [ $# -lt 2 ] || [ -n "${template+set}" ]; then usage; fi
+        template=$2
+        shift 2
+        ;;
+    --out)
+        if [ $# -lt 2 ] || [ -n "${out+set}" ]; then usage; fi
+        out=$2
+        shift 2
+        ;;
+    --root)
+        if [ $# -lt 2 ]; then usage; fi
+        roots+=("$2")
+        shift 2
+        ;;
+    --version)
+        if [ $# -lt 2 ] || [ -n "${version+set}" ]; then usage; fi
+        version=$2
+        shift 2
+        ;;
+    --date)
+        if [ $# -lt 2 ] || [ -n "${date+set}" ]; then usage; fi
+        date=$2
+        shift 2
+        ;;
+    --author)
+        if [ $# -lt 2 ] || [ -n "${author+set}" ]; then usage; fi
+        author=$2
+        shift 2
+        ;;
+    --character-styles)
+        character_styles=1
+        shift
+        ;;
+    --number-headings | --new-page-chapters | --header-title | --list-styles)
+        finish_flags+=("$1")
+        shift
+        ;;
+    --help | -h)
+        echo "$synopsis"
+        exit 0
+        ;;
+    -*) usage ;;
+    *)
+        if [ -n "${name+set}" ]; then usage; fi
+        name=$1
+        shift
+        ;;
+    esac
+done
+
+if [ -z "${template:-}" ] || [ -z "${out:-}" ] || [ ${#roots[@]} -eq 0 ] ||
+    [ -z "${version+set}" ] || [ -z "${date+set}" ]; then
+    usage
+fi
+# YYYY-MM-DD and a day the calendar holds, which GNU date's round trip shows:
+# it reads 2026-02-30 as no date, and the pattern refuses the other forms it
+# and the finisher's date parser read, such as 20260904. GNU date also holds
+# a year 0, which the finisher's parser refuses, so it is refused here too.
+if [ -n "$date" ]; then
+    if ! [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || [[ $date == 0000-* ]] ||
+        [ "$(date -u -d "$date" +%F 2>/dev/null)" != "$date" ]; then
+        echo "$synopsis" >&2
+        echo "$prog: --date $date: not a YYYY-MM-DD date" >&2
+        exit 2
+    fi
+fi
+# Blank, it would blank the Author property and every Author field it was given
+# to fill.
+if [ -n "${author+set}" ] && [[ $author =~ ^[[:space:]]*$ ]]; then
+    echo "$synopsis" >&2
+    echo "$prog: --author is blank" >&2
+    exit 2
+fi
+[ -f "$template" ] || die "$template: no such file"
+for docs in "${roots[@]}"; do
+    [ -d "$docs" ] || die "$docs: no such directory"
+done
+
+# Beside the script itself, a link to it resolved, since the finisher and the
+# filters ship beside it. Checked before any rendering, so a tree that lacks
+# either fails before writing a document it cannot finish.
+here=$(dirname -- "$(readlink -f -- "$0")")
+finisher=$here/docx-finish
+[ -x "$finisher" ] || die "$finisher: no such executable"
+plain_code=$here/docx-code
+[ -x "$plain_code" ] || die "$plain_code: no such executable"
+
+pandoc_filters=(--filter="$plain_code")
+if [ -n "$character_styles" ]; then
+    filter=$here/docx-styles
+    [ -x "$filter" ] || die "$filter: no such executable"
+    pandoc_filters+=(--filter="$filter")
+    # pandoc finds a span's style by name and uses that style's id, whatever it
+    # is, as a template Word saved in another language holds; where the
+    # reference document holds no style of that name, it adds an empty one,
+    # with the id the name makes, so bold and italic would be lost without a
+    # word, and a style holding that id under another name would be doubled. So
+    # each needs a character style named Strong, or Emphasis.
+    python3 -I - "$prog" "$template" <<'EOF'
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+prog, path = sys.argv[1:]
+try:
+    with zipfile.ZipFile(path) as z:
+        styles = ET.fromstring(z.read("word/styles.xml"))
+except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as e:
+    sys.exit(f"{prog}: {path}: {e}")
+held = {
+    name.get(f"{W}val")
+    for s in styles.iter(f"{W}style")
+    if s.get(f"{W}type") == "character"
+    for name in s.iterfind(f"{W}name")
+}
+for style in ("Strong", "Emphasis"):
+    if style not in held:
+        sys.exit(f"{prog}: {path}: no character style named {style}, for --character-styles")
+EOF
+fi
+
+build="$(mktemp -d)"
+# The partial copy in --out, while one is being placed there.
+partial=
+trap 'rm -rf -- "$build" ${partial:+"$partial"}' EXIT
+
+lfs_prefix='version https://git-lfs.github.com/spec/'
+
+# Output name -> the document that claimed it, for the collision check.
+declare -A built_from=()
+
+# Its argument as a JSON string.
+json_string() {
+    VALUE="$1" yq -n --output-format json --indent 0 'strenv(VALUE)'
+}
+
+# actions/checkout fetches LFS for the checked-out repository, not for its
+# submodules, and pandoc embeds a pointer file as though it were a PNG without
+# complaint -- so a document would ship with text where its screenshots were.
+assert_real_file() {
+    local f="$1"
+
+    # cmp, not a substitution: bash strips the nulls a PNG starts with.
+    if cmp -s -n "${#lfs_prefix}" "$f" <(printf '%s' "$lfs_prefix"); then
+        echo "$prog: $f: a git-lfs pointer, not the file itself; run git lfs pull in the repository that owns it" >&2
+        return 1
+    fi
+}
+
+# What pandoc embedded, wherever it found it: the scan of <root>/<name>/ sees
+# only the images kept where the layout puts them, and pandoc resolves an image
+# against the working directory first and follows any path.
+assert_real_media() {
+    python3 -I - "$prog" "$lfs_prefix" "$@" <<'EOF'
+import sys
+import zipfile
+
+prog, prefix, docx, src = sys.argv[1:]
+prefix = prefix.encode()
+with zipfile.ZipFile(docx) as z:
+    pointers = []
+    for entry in z.namelist():
+        if entry.startswith("word/media/"):
+            with z.open(entry) as f:
+                if f.read(len(prefix)) == prefix:
+                    pointers.append(entry)
+for entry in pointers:
+    print(
+        f"{prog}: {src}: {entry} is a git-lfs pointer, not the image; run git lfs "
+        "pull in the repository that owns it",
+        file=sys.stderr,
+    )
+sys.exit(1 if pointers else 0)
+EOF
+}
+
+build_one() {
+    local docs="$1"
+    local name="$2"
+    local src="$docs/$name.md"
+    local meta="$docs/$name.yml"
+    local docx="$out/$name.docx"
+    local rendered="$build/$name.docx"
+
+    # Unlikely, and silent if it happened: the second would overwrite the first.
+    if [ -n "${built_from[$name]:-}" ]; then
+        echo "$prog: name collision: $src and ${built_from[$name]} both build $name.docx" >&2
+        return 1
+    fi
+
+    built_from[$name]="$src"
+
+    if [ -d "$docs/$name" ]; then
+        local img
+
+        while IFS= read -r -d '' img <&3; do
+            assert_real_file "$img"
+        done 3< <(find "$docs/$name" -type f -print0)
+    fi
+
+    if [ ! -f "$meta" ]; then
+        echo "$prog: $meta: no such file; every $docs/*.md is a document, with its sidecar beside it" >&2
+        return 1
+    fi
+    # yq's complaint, where the file does not parse, put as this script's own.
+    local top line
+    if ! top="$(yq 'tag' "$meta" 2>&1)"; then
+        while IFS= read -r line; do
+            echo "$prog: $meta: ${line#Error: }" >&2
+        done <<<"$top"
+        return 1
+    fi
+    if [ "$top" != '!!map' ]; then
+        echo "$prog: $meta: not a YAML mapping" >&2
+        return 1
+    fi
+
+    # Each field is the text the sidecar holds, whatever YAML would read it as,
+    # so that title: 1.10 is 1.10, not the number 1.1, in the name check, the
+    # metadata and the cover alike. An alias is taken as the node its anchor
+    # names, since yq would read it as its own name, *x, with no tag. An absent
+    # or null category or subtitle is empty, and an absent or null title or lang
+    # is refused, since the document would be rendered with none.
+    local key tag
+    local -A field=()
+    for key in category title subtitle lang; do
+        tag="$(yq "explode(.) | .$key | tag" "$meta")"
+        case $tag in
+        '!!null')
+            if [ "$key" = title ] || [ "$key" = lang ]; then
+                echo "$prog: $meta: no $key" >&2
+                return 1
+            fi
+            field[$key]=
+            ;;
+        '!!map')
+            echo "$prog: $meta: $key: a mapping, not text" >&2
+            return 1
+            ;;
+        '!!seq')
+            echo "$prog: $meta: $key: a list, not text" >&2
+            return 1
+            ;;
+        *) field[$key]="$(yq "explode(.) | .$key" "$meta")" ;;
+        esac
+    done
+    local category="${field[category]}" title="${field[title]}"
+    local subtitle="${field[subtitle]}"
+
+    # The file name IS the document's category and title, hyphenated. Nothing
+    # else ties them, so an edited title would otherwise ship a document whose
+    # name contradicts the cover and running header inside it.
+    local declared="$title"
+    if [ -n "$category" ]; then
+        declared="$category $title"
+    fi
+    local expect="${declared// /-}"
+    if [ "$name" != "$expect" ]; then
+        echo "$prog: name mismatch: $src declares '$declared', so it must be named $expect.md" >&2
+        return 1
+    fi
+
+    # `category`/`title`/`subject` become the document's cp:category / dc:title
+    # / dc:subject, which the cover's data-bound kicker/title/subtitle content
+    # controls read (see tools/docx-finish); `lang` sets the proofing language.
+    # `Version` becomes the document's custom property of that name, for a
+    # template's field to read, and `toc-title` heads the contents `--toc`
+    # writes, which pandoc would otherwise title "Table of Contents", whatever
+    # the document's language. They go through a defaults file, whose metadata
+    # pandoc takes as literal text, where a --metadata-file's strings are read
+    # as Markdown, so a title such as *Draft* keeps its asterisks; defaults
+    # metadata also overrides a document's own front matter, so the sidecar,
+    # which the name check and the finisher's cover follow, always wins. Each
+    # value is written as yq quotes the text, as a JSON string, which YAML reads
+    # the same, so a quote or a backslash in one stays part of it, and 1.10
+    # stays a string rather than becoming the number 1.1.
+    local -A quoted=()
+    for key in category title subtitle lang; do
+        quoted[$key]="$(json_string "${field[$key]}")"
+    done
+    quoted[version]="$(json_string "$version")"
+    {
+        echo "metadata:"
+        if [ -n "$category" ]; then echo "  category: ${quoted[category]}"; fi
+        echo "  title: ${quoted[title]}"
+        if [ -n "$subtitle" ]; then echo "  subject: ${quoted[subtitle]}"; fi
+        echo "  lang: ${quoted[lang]}"
+        echo '  toc-title: "Contents"'
+        echo "  Version: ${quoted[version]}"
+    } >"$build/defaults.yaml"
+
+    # Images live in <root>/<name>/ and are referenced as <name>/foo.png, so
+    # putting that root on the resource path resolves them. It is the document's
+    # own root, since each root's documents resolve against their own. Every
+    # warning pandoc emits here is a real defect that otherwise ships in
+    # silence.
+    pandoc \
+        --fail-if-warnings \
+        --from=gfm \
+        --reference-doc="$template" \
+        --resource-path=".:$docs" \
+        --defaults="$build/defaults.yaml" \
+        "${pandoc_filters[@]}" \
+        --toc \
+        --toc-depth=2 \
+        -o "$rendered" \
+        "$src"
+
+    assert_real_media "$rendered" "$src"
+
+    # Replace Pandoc's plain title block with the template's cover, take the
+    # inline code style off code blocks' text, leave out the styles Pandoc
+    # writes for highlighting code that nothing uses and, as the flags given
+    # ask, set the author, start each chapter on a new page, number the
+    # headings, show the title and author in the running header and put lists
+    # in the template's list styles -- see tools/docx-finish. Each value is
+    # joined to its option, since the finisher would read one that starts with
+    # a hyphen, such as a subtitle -beta, as an option.
+    "$finisher" \
+        --input="$rendered" \
+        --template="$template" \
+        --category="$category" \
+        --title="$title" \
+        --subtitle="$subtitle" \
+        --version="$version" \
+        --date="$date" \
+        ${author+"--author=$author"} \
+        "${finish_flags[@]}"
+
+    # Copied in beside the document and renamed over it, since a rename within
+    # one directory is atomic where a move from the build directory, on another
+    # file system, is not.
+    mkdir -p "$out"
+    partial="$docx.partial"
+    cp -- "$rendered" "$partial"
+    mv -f -- "$partial" "$docx"
+    partial=
+    rm -- "$rendered"
+
+    echo "$prog: wrote $name.docx" >&2
+}
+
+if [ -n "${name+set}" ]; then
+    found=()
+
+    for docs in "${roots[@]}"; do
+        if [ -f "$docs/$name.md" ]; then
+            found+=("$docs")
+        fi
+    done
+
+    case ${#found[@]} in
+    0)
+        echo "$prog: no $name.md in any docs root: ${roots[*]}" >&2
+        exit 1
+        ;;
+    1)
+        build_one "${found[0]}" "$name"
+        ;;
+    *)
+        echo "$prog: ambiguous: $name.md exists in ${found[*]}" >&2
+        exit 1
+        ;;
+    esac
+else
+    built=0
+
+    for docs in "${roots[@]}"; do
+        shopt -u failglob
+        shopt -s nullglob
+        mds=("$docs"/*.md)
+        shopt -u nullglob
+        shopt -s failglob
+
+        for md in "${mds[@]}"; do
+            build_one "$docs" "$(basename "$md" .md)"
+            built=$((built + 1))
+        done
+    done
+
+    # One empty root among several may pass, as where each checkout gives one,
+    # but a run that renders nothing at all is a caller's mistake.
+    [ "$built" -gt 0 ] || die "no documents under: ${roots[*]}"
+    echo "$prog: built $built document(s)" >&2
+fi

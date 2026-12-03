@@ -58,13 +58,17 @@ RUN apt-get update \
         jq \
         kcov \
         npm \
+        pandoc \
         python3 \
+        python3-markdown-it \
+        python3-mdit-py-plugins \
         python3-pytest \
         python3-pytest-cov \
         python3-pytest-subtests \
         python3-pytest-xdist \
         python3-tinycss2 \
         python3-venv \
+        python3-yaml \
         shellcheck \
         shfmt \
         yamllint \

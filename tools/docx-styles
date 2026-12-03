@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""A pandoc JSON filter rendering bold and italic in the template's character styles.
+
+Each Strong becomes a span styled Strong and each Emph a span styled Emphasis, rather
+than direct formatting, so the template decides how each looks. pandoc's DOCX writer
+gives a run one character style, the innermost, and adds any direct formatting to it,
+so a Strong or Emph inside or around another inline pandoc styles, a link, code or a
+styled span, is left as direct formatting, which adds to that style rather than
+replacing it. Where bold and italic meet, the Strong takes its style and the Emph
+stays direct, adding italic to it, since direct bold on a body face with no bold
+weight is a bold Word fakes, where direct italic loses only what the Emphasis style
+adds to italic. A footnote's text is styled apart from the text around its
+reference, since pandoc writes it with none of that text's run properties. pandoc
+names a style by custom-style and silently invents an empty one the reference
+document lacks, so tools/docx-render checks the template holds both before it runs
+this filter. pandoc hands it the output format as an argument, which it ignores,
+since the styles mean nothing but to the DOCX writer that docx-render alone runs it
+for.
+"""
+
+import json
+import sys
+
+STYLES = {"Strong": "Strong", "Emph": "Emphasis"}
+# The inlines pandoc's DOCX writer gives a character style of their own.
+STYLED = {"Strong", "Emph", "Link", "Code"}
+# The styled inlines each may sit inside or around and still take its style.
+BESIDE = {"Strong": frozenset({"Emph"}), "Emph": frozenset()}
+
+
+def styled(tag, node):
+    """Whether the element `node`, tagged `tag`, carries a character style."""
+    if tag == "Span":
+        return any(key == "custom-style" for key, _ in node["c"][0][2])
+    return tag in STYLED
+
+
+def restyle(node, around=frozenset()):
+    """Return `node` restyled, and the tag of each styled inline it is or holds.
+
+    `around` holds the tag of each styled inline enclosing it. A dict is an element
+    only where its "t" is a string, since metadata maps are keyed by the document's
+    own names.
+    """
+    if isinstance(node, list):
+        pairs = [restyle(item, around) for item in node]
+        return [n for n, _ in pairs], frozenset().union(*(h for _, h in pairs))
+    if not isinstance(node, dict):
+        return node, frozenset()
+    tag = node.get("t")
+    if not isinstance(tag, str):
+        tag = None
+    if tag == "Note":
+        # Its text is restyled as a story of its own, and bears on nothing around.
+        return {key: restyle(value)[0] for key, value in node.items()}, frozenset()
+    own = frozenset({tag}) if tag is not None and styled(tag, node) else frozenset()
+    pairs = {key: restyle(value, around | own) for key, value in node.items()}
+    node = {key: n for key, (n, _) in pairs.items()}
+    held = frozenset().union(*(h for _, h in pairs.values()))
+    if tag in STYLES and not (around | held) - BESIDE[tag]:
+        attr = ["", [], [["custom-style", STYLES[tag]]]]
+        return {"t": "Span", "c": [attr, node["c"]]}, own | held
+    return node, own | held
+
+
+def main():
+    document, _ = restyle(json.load(sys.stdin))
+    json.dump(document, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()
