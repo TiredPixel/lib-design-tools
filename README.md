@@ -70,7 +70,7 @@ repository = "example-type/sans-fonts"
 
 ### Linking the image
 
-The image builds three stages. `wheels` downloads the Python tools' locked wheels. `dev` is the formatting, linting and test toolchain, headless Chromium included, running as the unprivileged user `x`; it installs the Python and npm tools from the locks in `Dockerfile.lock/` through bind mounts and copies nothing in, so a repository linking the `Dockerfile` builds the same toolchain. It also carries pandoc, for `make docx` (*Rendering Markdown to DOCX*), in every repository's image, whether that repository renders documents or not. `test` adds a copy of the repository's tree to it, submodules included, which every service runs on (*Linking the services*).
+The image builds three stages. `wheels` downloads the Python tools' locked wheels. `dev` is the formatting, linting and test toolchain, headless Chromium included, running as the unprivileged user `x`; it installs the Python and npm tools from the locks in `Dockerfile.lock/` through bind mounts and copies nothing in, so a repository linking the `Dockerfile` builds the same toolchain. It also carries pandoc, for `make docx` (*Rendering Markdown to DOCX*), and markdown-it-py, mdit-py-plugins and PyYAML, for lib-shell-common's `lint/markdown-links`, in every repository's image, whether that repository renders documents or not. `test` adds a copy of the repository's tree to it, submodules included, which every service runs on (*Linking the services*).
 
 A repository builds it through a `Dockerfile` and a `Dockerfile.lock` that link to this one's, since the build reads the locks from the repository's own context:
 
@@ -338,6 +338,14 @@ include lib/design-tools/common.mk
 ```
 
 `make docx` renders from the image's copy of the tree, so it renders only documents the repository holds. A repository whose documents live elsewhere, such as in other checkouts, mounts them itself and runs `tools/docx-render` with `--out`, in `lib/design-tools` or through a link to it, since it resolves any link to find the `docx-finish`, `docx-code` and `docx-styles` beside it.
+
+A link pandoc renders to a missing file or heading is lost in silence, so a repository rendering documents names them in `md_links_files` as well, and `make lint` checks each local link and anchor in them as pandoc reads it, through lib-shell-common's `lint/markdown-links`:
+
+```bash
+md_links_files() {
+    files_sorted docs -type f -name '*.md'
+}
+```
 
 ## Working on this repository
 
