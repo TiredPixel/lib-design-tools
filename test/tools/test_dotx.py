@@ -38,6 +38,9 @@ PARTS = {
         "</w:rPr></w:r></w:p></w:body></w:document>"
     ),
     "word__fontTable.xml": f"<w:fonts {W}/>",
+    "word__glossary__document.xml": (
+        f"<w:glossaryDocument {W}><w:docParts/></w:glossaryDocument>"
+    ),
     "word__numbering.xml": f"<w:numbering {W}/>",
     "word__styles.xml": (
         f"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr>"
@@ -344,6 +347,22 @@ class BuildTest(Template):
                 self.assertEqual(
                     archive.read(f"word/glossary/{twin}"), archive.read(f"word/{twin}")
                 )
+
+    def test_builds_no_glossary_without_a_glossary_document(self):
+        (self.root / "src" / "word__glossary__document.xml").unlink()
+        names = self.built().namelist()
+        self.assertEqual([n for n in names if n.startswith("word/glossary/")], [])
+
+    def test_needs_no_numbering_or_font_table_without_a_glossary_document(self):
+        (self.root / "src" / "word__glossary__document.xml").unlink()
+        for name, path in (
+            ("word__numbering.xml", "word/numbering.xml"),
+            ("word__fontTable.xml", "word/fontTable.xml"),
+        ):
+            with self.subTest(path=path):
+                (self.root / "src" / name).rename(self.root / name)
+                self.assertNotIn(path, self.built().namelist())
+                (self.root / name).rename(self.root / "src" / name)
 
     def test_parts_in_package_order_and_stored(self):
         archive = self.built()

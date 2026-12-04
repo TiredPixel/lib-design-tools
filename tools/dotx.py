@@ -5,10 +5,11 @@ is ``word/styles.xml`` and ``-Content_Types-.xml`` is ``[Content_Types].xml``. T
 name design-system tokens wherever Word needs a literal: ``{--name}`` in a colour
 attribute, resolved from the ``--tokens`` stylesheets, and ``{--name}`` as a style's
 character spacing, resolved against that style's size. Word draws text and borders
-opaque, so a translucent token is composited over the white page. The glossary's
-styles, numbering and font table are copies of the template's, since Word resolves a
-building block against the glossary's own parts. A ``--logo`` is embedded as its SVG,
-with a PNG fallback rendered from it for a Word that cannot draw SVG.
+opaque, so a translucent token is composited over the white page. Where src/ holds
+the glossary document, the glossary's styles, numbering and font table are copies of
+the template's, since Word resolves a building block against the glossary's own parts.
+A ``--logo`` is embedded as its SVG, with a PNG fallback rendered from it for a Word
+that cannot draw SVG.
 """
 
 import argparse
@@ -40,6 +41,7 @@ LOGO_PNG_WIDTH = 1600
 # write as a literal without an exemption.
 PAGE = "FFFFFF"
 
+GLOSSARY_DOCUMENT = "word/glossary/document.xml"
 GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -941,8 +943,9 @@ def parts(
     ]
     if unused:
         raise BuildError(f"unused --literal {', '.join(unused)}")
-    for twin in GLOSSARY_TWINS:
-        built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
+    if GLOSSARY_DOCUMENT in built:
+        for twin in GLOSSARY_TWINS:
+            built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
     if logo is not None:
         built[LOGO_SVG], built[LOGO_PNG] = logo
     return dict(sorted(built.items(), key=lambda item: part_order(item[0])))
