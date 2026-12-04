@@ -157,15 +157,18 @@ class Template:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 # A directory's own entry, which some archivers write, is no part.
-                self.data = {
-                    name: archive.read(name)
-                    for name in archive.namelist()
-                    if not name.endswith("/")
-                }
+                names = [n for n in archive.namelist() if not n.endswith("/")]
+                self.data = {name: archive.read(name) for name in names}
         # Whatever zipfile and its decompressors raise for an archive they cannot read,
         # which differs by damage and by Python release, is this template's one report.
         except Exception as error:
             raise Unreadable(f"not a zip: {str(error) or repr(error)}") from error
+        # OPC gives each part one name, matched whatever its ASCII case, and only one of
+        # a name's entries could be read.
+        folded = [n.lower() for n in names]
+        if len(set(folded)) != len(names):
+            twice = next(n for n, f in zip(names, folded) if folded.count(f) > 1)
+            raise Unreadable(f"holds {twice} twice")
         self.parts = sorted(set(self.data) - {CONTENT_TYPES})
         self.roots = {}
         for name, data in self.data.items():

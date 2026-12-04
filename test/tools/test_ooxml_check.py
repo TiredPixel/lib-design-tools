@@ -5,6 +5,7 @@ import io
 import pathlib
 import re
 import struct
+import warnings
 import zipfile
 
 import docx_fixture
@@ -152,6 +153,26 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             for directory in ("word/", "word/media/", "word/glossary/"):
                 archive.writestr(directory, "")
         self.assertProblems(path)
+
+    def test_a_template_holding_a_part_twice(self):
+        for name in ("word/styles.xml", "Word/Styles.xml"):
+            with self.subTest(name=name):
+                path = self.package()
+                with (
+                    zipfile.ZipFile(path, "a") as archive,
+                    warnings.catch_warnings(action="ignore"),
+                ):
+                    archive.writestr(name, STYLES)
+                self.assertEqual(
+                    self.check(path),
+                    (
+                        1,
+                        [
+                            f"ooxml-check: {path}: holds word/styles.xml twice",
+                            "ooxml-check: checked 1 template(s): 1 problem(s)",
+                        ],
+                    ),
+                )
 
     def test_a_template_without_a_glossary_passes(self):
         glossary = {part: None for part in PARTS if part.startswith("word/glossary/")}
