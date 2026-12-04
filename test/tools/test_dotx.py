@@ -11,6 +11,7 @@ import dotx
 import temp_tree
 import tools_loader
 from bash_trace import traced
+from child import WAIT_S
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 PARTS = {
@@ -79,6 +80,7 @@ class Template(temp_tree.TempTreeTestCase):
             env={**os.environ, "PYTHONPATH": str(tools_loader.TOOLS)},
             capture_output=True,
             check=False,
+            timeout=WAIT_S,
         )
 
     def built(self, *arguments):
@@ -1085,6 +1087,7 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
             pass_fds=fds,
             capture_output=True,
             check=False,
+            timeout=WAIT_S,
         )
 
     def test_writes_the_template_to_stdout(self):

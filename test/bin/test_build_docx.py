@@ -416,6 +416,7 @@ class EndToEndTest(Repository):
             ["pandoc", "--print-default-data-file", "reference.docx"],
             capture_output=True,
             check=True,
+            timeout=WAIT_S,
         ).stdout
         with zipfile.ZipFile(io.BytesIO(reference)) as z:
             styles = z.read("word/styles.xml").decode()
@@ -443,6 +444,7 @@ class EndToEndTest(Repository):
             capture_output=True,
             text=True,
             check=False,
+            timeout=WAIT_S,
         )
         self.assertEqual(check.returncode, 0, check.stderr)
         return path

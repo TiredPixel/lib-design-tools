@@ -19,6 +19,7 @@ import zipfile
 
 import temp_tree
 import tools_loader
+from child import WAIT_S
 from font_sums import sums
 
 SCRIPT = tools_loader.TOOLS / "fonts-upgrade"
@@ -435,6 +436,7 @@ class UsageTest(ReleaseFonts):
             capture_output=True,
             text=True,
             check=False,
+            timeout=WAIT_S,
         )
         self.assertEqual(
             (run.returncode, run.stdout, run.stderr),
