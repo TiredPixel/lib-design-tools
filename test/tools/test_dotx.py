@@ -91,6 +91,14 @@ class Template(temp_tree.TempTreeTestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         return zipfile.ZipFile(io.BytesIO(result.stdout))
 
+    def nest_source(self):
+        """Move the parts to src/word/, beside another kind's src/other/."""
+        (self.root / "src").rename(self.root / "word")
+        (self.root / "src").mkdir()
+        (self.root / "word").rename(self.root / "src" / "word")
+        self.write("src/other/notes.txt", "not a part\n")
+        self.write("src/other/word__media/image3.png", "png")
+
     def part(self, archive, path):
         return archive.read(path).decode()
 
@@ -383,6 +391,15 @@ class BuildTest(Template):
 
     def test_the_same_parts_give_the_same_bytes(self):
         self.assertEqual(self.build().stdout, self.build().stdout)
+
+    def test_builds_from_another_source(self):
+        expected = self.build().stdout
+        self.nest_source()
+        for source in ("src/word", "src/word/"):
+            with self.subTest(source=source):
+                result = self.build("--source", source, *ARGUMENTS)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual(result.stdout, expected)
 
     def test_an_exempt_literal_passes(self):
         self.write(
@@ -861,6 +878,23 @@ class HardeningTest(Template):
     def test_no_src(self):
         (self.root / "src").rename(self.root / "elsewhere")
         self.assertRefused("src: No such file or directory")
+
+    def test_a_source_that_is_missing_or_no_directory(self):
+        self.write("notes.txt", "not a part\n")
+        for source, message in (
+            ("gone", "gone: No such file or directory"),
+            ("notes.txt", "notes.txt: Not a directory"),
+        ):
+            with self.subTest(source=source):
+                self.assertRefused(message, "--source", source, *ARGUMENTS)
+
+    def test_another_source_names_itself(self):
+        self.nest_source()
+        source = ("--source", "src/word/", *ARGUMENTS)
+        (self.root / "src/word/docProps__core.xml").unlink()
+        self.assertRefused("docProps/core.xml is missing from src/word/", *source)
+        self.write("src/word/notes.txt", "not a part\n")
+        self.assertRefused("src/word/notes.txt: not XML", *source)
 
     def test_a_tokens_file_or_logo_missing(self):
         self.assertRefused(

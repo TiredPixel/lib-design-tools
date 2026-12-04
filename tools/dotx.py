@@ -1,13 +1,14 @@
-"""Assemble a Word template from src/ and a design system, writing it to stdout.
+"""Assemble a Word template from its parts and a design system, writing it to stdout.
 
-Each file in src/ is a part of the package, its path flattened: ``word__styles.xml``
-is ``word/styles.xml`` and ``-Content_Types-.xml`` is ``[Content_Types].xml``. The parts
-name design-system tokens wherever Word needs a literal: ``{--name}`` in a colour
-attribute, resolved from the ``--tokens`` stylesheets, and ``{--name}`` as a style's
-character spacing, resolved against that style's size. Word draws text and borders
-opaque, so a translucent token is composited over the white page. Where src/ holds
-the glossary document, the glossary's styles, numbering and font table are copies of
-the template's, since Word resolves a building block against the glossary's own parts.
+Each file in the ``--source`` directory, src/ unless another is named, is a part of
+the package, its path flattened: ``word__styles.xml`` is ``word/styles.xml`` and
+``-Content_Types-.xml`` is ``[Content_Types].xml``. The parts name design-system tokens
+wherever Word needs a literal: ``{--name}`` in a colour attribute, resolved from the
+``--tokens`` stylesheets, and ``{--name}`` as a style's character spacing, resolved
+against that style's size. Word draws text and borders opaque, so a translucent token
+is composited over the white page. Where the source directory holds the glossary
+document, the glossary's styles, numbering and font table are copies of the
+template's, since Word resolves a building block against the glossary's own parts.
 A ``--logo`` is embedded as its SVG, with a PNG fallback rendered from it for a Word
 that cannot draw SVG.
 """
@@ -30,8 +31,6 @@ from xml.parsers import expat
 import design_colour
 import design_render
 import tinycss2
-
-SOURCE = pathlib.Path("src")
 
 LOGO_PNG = "word/media/image1.png"
 LOGO_SVG = "word/media/image2.svg"
@@ -87,7 +86,7 @@ class BuildError(Exception):
 
 
 def part_name(filename: str) -> str:
-    """The package path a flattened src/ filename stands for."""
+    """The package path a part's flattened filename stands for."""
     if filename == "-Content_Types-.xml":
         return "[Content_Types].xml"
     return filename.replace("__", "/")
@@ -893,7 +892,7 @@ def read_text(file: pathlib.Path) -> str:
 
 
 def read_part(file: pathlib.Path) -> str:
-    """A src/ file as text, refused unless it is UTF-8 and parses as XML."""
+    """A part's file as text, refused unless it is UTF-8 and parses as XML."""
     text = read_text(file)
     try:
         ET.fromstring(text.encode())
@@ -902,10 +901,10 @@ def read_part(file: pathlib.Path) -> str:
     return text
 
 
-def built_part(built: dict[str, bytes], path: str) -> bytes:
-    """Part ``path`` of ``built``, refused where src/ has none."""
+def built_part(built: dict[str, bytes], path: str, source: pathlib.Path) -> bytes:
+    """Part ``path`` of ``built``, refused where the ``source`` directory has none."""
     if path not in built:
-        raise BuildError(f"{path} is missing from src/")
+        raise BuildError(f"{path} is missing from {source}/")
     return built[path]
 
 
@@ -945,7 +944,7 @@ def parts(
         raise BuildError(f"unused --literal {', '.join(unused)}")
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
-            built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
+            built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}", source)
     if logo is not None:
         built[LOGO_SVG], built[LOGO_PNG] = logo
     return dict(sorted(built.items(), key=lambda item: part_order(item[0])))
@@ -977,7 +976,13 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         formatter_class=design_render.UsageFormatter,
         prog="build-dotx",
-        description="Assemble a Word template from src/ and a design system.",
+        description="Assemble a Word template from its parts and a design system.",
+    )
+    parser.add_argument(
+        "--source",
+        type=pathlib.Path,
+        default=pathlib.Path("src"),
+        help="the directory holding the template's parts, src by default",
     )
     parser.add_argument("--design-system", type=pathlib.Path, required=True)
     parser.add_argument(
@@ -1007,8 +1012,10 @@ def build(options: argparse.Namespace) -> bytes:
     if options.logo is not None:
         svg = options.design_system / options.logo
         logo = read_text(svg).encode(), render_png(svg, LOGO_PNG_WIDTH)
-    built = parts(SOURCE, declared, literals, logo)
-    date = modified_date(built_part(built, "docProps/core.xml").decode())
+    built = parts(options.source, declared, literals, logo)
+    date = modified_date(
+        built_part(built, "docProps/core.xml", options.source).decode()
+    )
     return package(built, date)
 
 
