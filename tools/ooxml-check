@@ -525,11 +525,11 @@ def main(argv=None):
             checks.append(pandoc_problems)
         for check in checks:
             for part, message in check(template):
-                print(f"{path}: {part}: {message}", file=sys.stderr)
+                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
                 failures += 1
         if faces is not None:
             for part, message in face_problems(template, faces):
-                print(f"{path}: {part}: {message}", file=sys.stderr)
+                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
                 failures += 1
     print(
         f"ooxml-check: checked {len(arguments.templates)} template(s): "

@@ -133,7 +133,7 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
 
     def assertProblems(self, path, *problems, arguments=()):
         status, lines = self.check(*arguments, path)
-        self.assertEqual(lines[:-1], [f"{path}: {p}" for p in problems])
+        self.assertEqual(lines[:-1], [f"ooxml-check: {path}: {p}" for p in problems])
         self.assertEqual(status, 1 if problems else 0)
         self.assertEqual(
             lines[-1],
@@ -262,7 +262,8 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         status, lines = self.check("--pandoc", path)
         self.assertEqual(status, 1)
         self.assertIn(
-            f"{path}: word/styles.xml: no paragraph style Abstract, which pandoc reads",
+            f"ooxml-check: {path}: word/styles.xml: "
+            "no paragraph style Abstract, which pandoc reads",
             lines,
         )
 
@@ -691,7 +692,10 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
                         1,
                         [
                             f"ooxml-check: {fonts}: {error}",
-                            f"{path}: word/media/x.svg: has no content type",
+                            (
+                                f"ooxml-check: {path}: word/media/x.svg: "
+                                "has no content type"
+                            ),
                             "ooxml-check: checked 1 template(s): 2 problem(s)",
                         ],
                     ),

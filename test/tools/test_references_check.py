@@ -937,8 +937,8 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:2: gone.png does not exist\n"
-            f"{sheet}:1: gone.svg does not exist\n"
+            f"references-check: {page}:2: gone.png does not exist\n"
+            f"references-check: {sheet}:1: gone.svg does not exist\n"
             "references-check: checked 2 file(s): 2 problem(s)\n",
         )
 
@@ -948,7 +948,7 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{sheet}:1: gone.png does not exist\n"
+            f"references-check: {sheet}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -961,8 +961,10 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: external https://cdn/x.png, which --no-external refuses\n"
-            f"{sheet}:1: external https://cdn/y.svg, which --no-external refuses\n"
+            f"references-check: {page}:1: external https://cdn/x.png, "
+            "which --no-external refuses\n"
+            f"references-check: {sheet}:1: external https://cdn/y.svg, "
+            "which --no-external refuses\n"
             "references-check: checked 2 file(s): 2 problem(s)\n",
         )
 
@@ -975,8 +977,8 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: external script https://cdn/x.js lacks integrity and "
-            "crossorigin\n"
+            f"references-check: {page}:1: external script https://cdn/x.js "
+            "lacks integrity and crossorigin\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -988,7 +990,7 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stderr,
-            f"{page}:1: gone.png does not exist\n"
+            f"references-check: {page}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -999,9 +1001,9 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: a%00b.png does not exist\n"
-            f"{sheet}:1: gone%00.svg does not exist\n"
-            f"{sheet}:2: c does not exist\n"
+            f"references-check: {page}:1: a%00b.png does not exist\n"
+            f"references-check: {sheet}:1: gone%00.svg does not exist\n"
+            f"references-check: {sheet}:2: c does not exist\n"
             "references-check: checked 2 file(s): 3 problem(s)\n",
         )
 
@@ -1031,7 +1033,7 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{broken}:1: gone.png does not exist\n"
+            f"references-check: {broken}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -1104,7 +1106,7 @@ class UnresolvedTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:2: es does not exist\n"
+            f"references-check: {page}:2: es does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -1136,11 +1138,11 @@ class UnresolvedTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: gone.png {exempt}\n"
-            f"{page}:2: gone.css {exempt}\n"
-            f"{page}:3: gone.png {exempt}\n"
-            f"{page}:4: /site/gone.png {exempt}\n"
-            f"{sheet}:1: gone.png {exempt}\n"
+            f"references-check: {page}:1: gone.png {exempt}\n"
+            f"references-check: {page}:2: gone.css {exempt}\n"
+            f"references-check: {page}:3: gone.png {exempt}\n"
+            f"references-check: {page}:4: /site/gone.png {exempt}\n"
+            f"references-check: {sheet}:1: gone.png {exempt}\n"
             "references-check: checked 2 file(s): 5 problem(s)\n",
         )
 
@@ -1155,7 +1157,7 @@ class UnresolvedTest(ReferencesTestCase):
             (
                 1,
                 (
-                    f"{page}:1: /es%00/ does not exist\n"
+                    f"references-check: {page}:1: /es%00/ does not exist\n"
                     "references-check: checked 1 file(s): 1 problem(s)\n"
                 ),
             ),
@@ -1166,8 +1168,8 @@ class UnresolvedTest(ReferencesTestCase):
             (
                 1,
                 (
-                    f"{loading}:1: /es%00 is exempt by --unresolved but loads into"
-                    " the page\n"
+                    f"references-check: {loading}:1: /es%00 is exempt by "
+                    "--unresolved but loads into the page\n"
                     "references-check: checked 1 file(s): 1 problem(s)\n"
                 ),
             ),

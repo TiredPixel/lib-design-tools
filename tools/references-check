@@ -880,7 +880,7 @@ def main(argv: list[str] | None = None) -> int:
             failures += 1
             continue
         for line, message in problems:
-            print(f"{path}:{line}: {message}", file=sys.stderr)
+            print(f"references-check: {path}:{line}: {message}", file=sys.stderr)
         failures += len(problems)
     print(
         f"references-check: checked {len(arguments.files)} file(s): "
