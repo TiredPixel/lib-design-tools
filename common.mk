@@ -29,9 +29,13 @@ preview:
 	docker compose --profile preview up --build preview
 test:
 	docker compose --profile test run --rm --build -T tooling_test bin/test $(TESTS)
+# Guarded before the submodule update where the guard is checked out, since the
+# update would move a submodule an unfinished upgrade advanced back to the
+# commit the tree records; and again after it, for a fresh clone, where the
+# update is what checks the guard out.
 upgrade-pre:
-	git submodule sync $(UPGRADE_SUBMODULES)
-	git submodule update --init --checkout --recursive $(UPGRADE_SUBMODULES)
+	if [ -e $(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard ]; then $(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard tmp/upgrade.record; fi
+	git submodule sync $(UPGRADE_SUBMODULES) && git submodule update --init --checkout --recursive $(UPGRADE_SUBMODULES)
 	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard tmp/upgrade.record
 	$(DESIGN_TOOLS)/lib/shell-common/project/submodule-upgrade $(UPGRADE_SUBMODULES)
 	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade --record tmp/upgrade.record $(UPGRADE_PIN_ARGS)
