@@ -166,15 +166,17 @@ def block_items(content: list) -> Iterator:
     )
 
 
-def custom_properties(css: str) -> dict[str, list]:
-    """The custom properties a stylesheet's :root rules declare, by name.
+def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> None:
+    """Add the custom properties a stylesheet's :root rules declare to FOUND, by name.
 
-    Each value is its component values, as serialising a deeply nested one would reach
-    the recursion limit whether or not the template names it. @layer always applies, so
-    a rule in one counts, but a token declared more than once with @layer or !important
-    is refused, since the cascade's order between them is not worked out. A rule inside
-    any other at-rule, such as @media, applies only some of the time, so it declares no
-    base token.
+    RANKED holds the names declared with @layer or !important, FOUND and RANKED both
+    carrying those of earlier stylesheets, as the cascade spans them all. Each value is
+    its component values, as serialising a deeply nested one would reach the recursion
+    limit whether or not the template names it. @layer always applies, so a rule in one
+    counts, but a token declared more than once with @layer or !important, in this
+    stylesheet or an earlier one, is refused, since the cascade's order between them is
+    not worked out. A rule inside any other at-rule, such as @media, applies only some
+    of the time, so it declares no base token.
     """
     # tinycss2 reads each whole number as an int, which Python refuses past a set number
     # of digits, whether or not the template names that token.
@@ -186,8 +188,6 @@ def custom_properties(css: str) -> dict[str, list]:
         )
     finally:
         sys.set_int_max_str_digits(digits)
-    found = {}
-    ranked = set()
     # The open blocks, innermost last, each as what is left of it and whether it lies
     # in a :root rule and in a layer: a stack, so layers nested to any depth are read.
     blocks = [(iter(rules), False, False)]
@@ -214,14 +214,14 @@ def custom_properties(css: str) -> dict[str, list]:
             item.type == "qualified-rule" and not in_root and selects_root(item.prelude)
         ):
             blocks.append((block_items(item.content), True, in_layer))
-    return found
 
 
 def tokens(token_files: list[pathlib.Path]) -> dict[str, list]:
     """Every token the template may name, by name, a later file's winning."""
     found = {}
+    ranked = set()
     for path in token_files:
-        found.update(custom_properties(read_text(path)))
+        custom_properties(read_text(path), found, ranked)
     return found
 
 

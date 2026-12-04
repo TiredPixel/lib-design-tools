@@ -229,6 +229,24 @@ class BuildTest(Template):
                 self.name_colour("--t")
                 self.assertRefused("--t is declared more than once with @layer")
 
+    def test_a_token_whose_winner_needs_the_cascade_order_across_files(self):
+        for first, second in (
+            ("@layer a { :root { --t: #000000 } }", ":root { --t: #445566 }"),
+            (":root { --t: #000000 }", "@layer a { :root { --t: #445566 } }"),
+            (":root { --t: #000000 !important }", ":root { --t: #445566 }"),
+            (":root { --t: #000000 }", ":root { --t: #445566 !important }"),
+        ):
+            with self.subTest(first=first, second=second):
+                self.write("design/tokens.css", first)
+                self.write("design/more.css", second)
+                self.name_colour("--t")
+                self.assertRefused(
+                    "--t is declared more than once with @layer",
+                    *ARGUMENTS,
+                    "--tokens",
+                    "more.css",
+                )
+
     def test_var_with_a_fallback(self):
         for value, expected in (
             ("var(--gone, #445566)", "445566"),
