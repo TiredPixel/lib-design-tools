@@ -7,19 +7,16 @@ import textwrap
 
 import temp_tree
 import tools_loader
-from bash_trace import traced
 from child import WAIT_S
 
 USAGE = "Usage: palette-generate YAML --prefix P --json OUT --css OUT [--check]\n"
 
 
 def run(*args, cwd, env=None):
-    environment, fds = traced({**os.environ, **(env or {})})
     return subprocess.run(
         [str(tools_loader.TOOLS / "palette-generate"), *args],
         cwd=cwd,
-        env=environment,
-        pass_fds=fds,
+        env={**os.environ, **(env or {})},
         capture_output=True,
         text=True,
         check=False,

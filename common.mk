@@ -15,12 +15,6 @@ SHELL := bash
 
 build:
 	$(DESIGN_TOOLS)/lib/shell-common/docker/build-compose --profile test
-# Built first, since run --build would print its progress into the tar on
-# stdout; -T, so no terminal mangles the stream.
-coverage:
-	docker compose --profile test build tooling_test
-	docker compose --profile test run --rm -T tooling_test bin/coverage $(TESTS) \
-		| $(DESIGN_TOOLS)/lib/shell-common/runner/coverage --extract
 format:
 	$(DESIGN_TOOLS)/lib/shell-common/runner/format-host --build -- tooling bin/format
 lint:
@@ -60,7 +54,7 @@ upgrade-fonts:
 # pushes.
 workflows-approve:
 	$(DESIGN_TOOLS)/lib/shell-common/github/workflows-approve
-.PHONY: build coverage format lint preview test upgrade-pre upgrade upgrade-post upgrade-discard workflows-approve upgrade-fonts
+.PHONY: build format lint preview test upgrade-pre upgrade upgrade-post upgrade-discard workflows-approve upgrade-fonts
 
 # After every other target, so that build stays the default goal.
 ifdef DOTX

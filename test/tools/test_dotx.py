@@ -11,7 +11,6 @@ import consumer
 import dotx
 import temp_tree
 import tools_loader
-from bash_trace import traced
 from child import WAIT_S
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -1088,12 +1087,9 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
         )
 
     def run_runner(self, *arguments):
-        environment, fds = traced(dict(os.environ))
         return subprocess.run(
             ["bin/build-dotx", *arguments],
             cwd=self.root,
-            env=environment,
-            pass_fds=fds,
             capture_output=True,
             check=False,
             timeout=WAIT_S,

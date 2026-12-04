@@ -10,7 +10,6 @@ Each command prints its usage with `--help`.
 - `tools/references-check` – every local reference in HTML and CSS resolves under `--root`: each attribute that loads or links something, such as `href`, `src`, `srcset`, `imagesrcset`, `poster` and `data`, a refresh's target, and each `url()`, `@import` and `image-set()` string, SVG's `href` and `xlink:href` included, but not an `@namespace` rule's URL, which is never fetched. A reference that leaves `--root` fails, as does one to a directory with no `index.html` or `index.htm` or to a file written with a trailing slash, which a server answers with 404, and so does a file that holds a `<base>` element, which changes how every reference resolves, or that is not valid UTF-8. `--no-external` refuses anything external a page loads, and `--require-integrity` requires `integrity` and `crossorigin` on every external stylesheet and script, and fails any external script loaded by `href` or `xlink:href`, as SVG's is, since SVG's `script` takes no `integrity`. `--unresolved PATH`, repeatable, exempts a `/`-rooted path served by something else, such as a sibling site, for a link, an `area`, a refresh or a `link` whose every `rel` loads nothing, matching wherever a reference lands, query and fragment aside; an exempt path that something loads into the page fails.
 - `tools/render-check` – each page loaded in headless Chromium, failing on an uncaught error, an unhandled rejection, a `console.error`, a failed load the page or its stylesheets start, such as an image, script, stylesheet, `@import`, font or background image, or an element matching `--error-marker`, and on a page Chromium fails or times out on, or where the browser cannot report failed loads started from CSS. A request the page's own script makes, such as `fetch`, is left to the script; the page's icon is not checked, and a load from another origin that does not use CORS counts only where its element reports an error.
 - `tools/preview-serve` – the tree as it is on disk, for previewing while editing: nothing cached, dot paths and paths outside the tree refused and left out of listings, directories listed, and `/` redirected to `--start`, the page the preview opens on. For development only.
-- `tools/kcov-report` – a Cobertura report, such as kcov or c8 writes, printed as pytest-cov's term-missing report: a header, a line for each file, named relative to `ROOT` where it lies inside it, with its statements, misses, percentage covered and missing lines, and a `TOTAL` line. A statement is a line of a class's own, not the line a method is declared on, which c8's report also lists. A file it cannot read, that is not a Cobertura report it can read or that measures no file fails the run.
 - `tools/fonts-upgrade` – the font and licence files a fonts directory's `SHA256SUMS` lists, moved to each family's latest GitHub release, or to the newest commit touching its folder in a GitHub repository, as its `families.toml` describes the families, with `SHA256SUMS` and `RELEASES` rewritten once every file is downloaded and checked; it prints a line `OWNER/REPO OLD -> NEW` or `OWNER/REPO/PATH OLD -> NEW` for each release or commit that moved (*Laying out the repository*).
 - `tools/ooxml-check` – each Word template's parts checked against each other: content types, relationships, and the styles, lists and fonts each part names; `--pandoc` also checks the style ids pandoc's docx writer reads, and `--fonts DIR` that each style's face, in the template's styles and the glossary's, is one a TrueType file in `DIR` names, an East Asian face only where a style names one.
 - `tools/docx-render` – each Markdown document under the roots given rendered to DOCX by pandoc against a Word template, its code blocks left unhighlighted through `tools/docx-code`, a pandoc filter, and with `--character-styles` bold and italic in the template's character styles through `tools/docx-styles`, another, once `tools/docx-style-check` finds the template holds them, then its images checked by `tools/docx-lfs-media` and finished by `tools/docx-finish` (*Rendering Markdown to DOCX*).
@@ -22,7 +21,7 @@ Importable from a repository's own Python tests, with `tools/` on the path, as `
 
 - `tools/design_colour.py` – colour maths on opaque `#RGB` and `#RRGGBB` colours: WCAG luminance and contrast, compositing a colour at a given opacity over a ground, CIELAB lightness, chroma and hue, which a grey, black or white has none of, so asking for it raises `ValueError`, the gap and spread between hues and whether one lies on the shorter arc between two others that are not opposite, CIE76 ΔE, and `flatten`, which takes the alpha forms `#RGBA` and `#RRGGBBAA` too and gives the opaque colour one shows over a ground.
 - `tools/design_render.py` – the harness under `render-check`: serving a tree, rendering a page, printing it to PDF or taking a screenshot of it in headless Chromium, and reading what it reports.
-- `tools/pytest_no_skips.py` – a pytest plugin, which `bin/test` and `bin/coverage` load, adding `--no-skips`, which fails a run in which any test skipped.
+- `tools/pytest_no_skips.py` – a pytest plugin, which `bin/test` loads, adding `--no-skips`, which fails a run in which any test skipped.
 - `tools/design_ttf.py` – a TrueType font's tables, and its Windows Unicode BMP US English names, the ones Word reads.
 - `tools/design_fonts.py` – a fonts directory checked against its `SHA256SUMS`, and the `@font-face` rules of a stylesheet against the font files they name, each `url()` read against the stylesheet, taking the formats each face must carry, such as `("woff2", "truetype")`.
 
@@ -34,7 +33,7 @@ A repository taking this one needs:
 - `git` with submodule support
 - GNU `make` 3.82 or later
 - `bash` 4.4 or later
-- for `make coverage` and `make docx`, `tar`, which unpacks their output on the host, and for `make docx` GNU `mv`, since `bin/build-docx --extract` moves each document with `-T`
+- for `make docx`, `tar`, which unpacks its output on the host, and GNU `mv`, since `bin/build-docx --extract` moves each document with `-T`
 - for `make upgrade`, which runs on the host, the tools lib-shell-common's README lists for `docker/` under *Adding the library to a repository*: `docker/upgrade` drives the Docker daemon, and the upgrade scripts read and write the checkout's git state, which the image leaves out
 
 A repository takes this one at `lib/design-tools`, cloned recursively, since the runners use its own `lib/shell-common`:
@@ -126,11 +125,11 @@ cache:
 
 ### Linking the runners
 
-`bin/format`, `bin/lint`, `bin/test`, `bin/coverage` and `bin/preview` run in the image, from the repository's root, and do only what the repository's own `bin/settings` names (*Configuring the passes*). `bin/lint` and `bin/format` are links to lib-shell-common's runners in `lib/shell-common/runner/`. A repository links the ones it uses; each finds this repository by resolving its link:
+`bin/format`, `bin/lint`, `bin/test` and `bin/preview` run in the image, from the repository's root, and do only what the repository's own `bin/settings` names (*Configuring the passes*). `bin/lint` and `bin/format` are links to lib-shell-common's runners in `lib/shell-common/runner/`. A repository links the ones it uses; each finds this repository by resolving its link:
 
 ```sh
 mkdir -p bin
-for runner in format lint test coverage preview; do ln -s "../lib/design-tools/bin/$runner" "bin/$runner"; done
+for runner in format lint test preview; do ln -s "../lib/design-tools/bin/$runner" "bin/$runner"; done
 ```
 
 ### Linking the services
@@ -141,7 +140,7 @@ This repository's `docker-compose.yml` holds the `preview`, `tooling`, `tooling_
 ln -s lib/design-tools/docker-compose.yml docker-compose.yml
 ```
 
-The `tooling`, `tooling_test` and `tooling_upgrade` services sit under the `test` profile, which `make build`, `make coverage`, `make lint`, `make test`, `make dotx`, `make docx` and the build step of `make upgrade-fonts` pass, and the `preview` service under the `preview` profile, which `make preview` passes, so a bare `docker compose up` starts no service; `make format` and the run step of `make upgrade-fonts` pass no profile but name their service, which Compose starts whatever its profile. Every service runs from `test`, on the image's copy of the tree, and none mounts the whole tree. `tooling` runs `bin/format`, with the tree's own paths bound over its copy by `make format` (*Running the make targets*). `tooling_test` runs the gates and `bin/coverage` on its copy, with no mount and no network, and with `http_proxy` naming an unreachable proxy, so a repository's test requesting a loopback server through urllib sets `no_proxy`, as this repository's tests do (`docker-compose.yml`). `tooling_upgrade` has a network, for `make upgrade-fonts`, which binds the tree's own paths over its copy as `make format` does, through lib-shell-common's `runner/format-host`. `preview` runs `bin/preview` with `src/` and `preview/` mounted read-only over its copy (*Previewing pages*).
+The `tooling`, `tooling_test` and `tooling_upgrade` services sit under the `test` profile, which `make build`, `make lint`, `make test`, `make dotx`, `make docx` and the build step of `make upgrade-fonts` pass, and the `preview` service under the `preview` profile, which `make preview` passes, so a bare `docker compose up` starts no service; `make format` and the run step of `make upgrade-fonts` pass no profile but name their service, which Compose starts whatever its profile. Every service runs from `test`, on the image's copy of the tree, and none mounts the whole tree. `tooling` runs `bin/format`, with the tree's own paths bound over its copy by `make format` (*Running the make targets*). `tooling_test` runs the gates on its copy, with no mount and no network, and with `http_proxy` naming an unreachable proxy, so a repository's test requesting a loopback server through urllib sets `no_proxy`, as this repository's tests do (`docker-compose.yml`). `tooling_upgrade` has a network, for `make upgrade-fonts`, which binds the tree's own paths over its copy as `make format` does, through lib-shell-common's `runner/format-host`. `preview` runs `bin/preview` with `src/` and `preview/` mounted read-only over its copy (*Previewing pages*).
 
 A repository whose YAML pass would cover `docker-compose.yml` leaves the link out of `yaml_files`, since the file is not its own and a rewrite through the link would reach only the image's copy, as with `docker_files` (*Linking the image*).
 
@@ -216,7 +215,7 @@ preview_start=/preview/
 
 ### Running the make targets
 
-`common.mk` gives `build`, `coverage`, `format`, `lint`, `preview`, `test`, `upgrade`, `upgrade-pre`, `upgrade-post`, `upgrade-discard`, `upgrade-fonts`, where a repository sets `DOTX` (*Building a Word template*), `dotx`, and where it sets `DOCX` (*Rendering Markdown to DOCX*), `docx`, run through the services, and `workflows-approve`, run on the host (*Approving workflows*), and runs every recipe, the including `Makefile`'s own among them, in bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`. A repository's `Makefile` includes it, and sets after the include those of its upgrade variables that differ from their defaults: `UPGRADE_SUBMODULES`, the submodules `make upgrade` moves, `lib/design-tools` by default; `UPGRADE_STEPS`, the targets it runs between moving the pins and building, such as `upgrade-fonts`, none by default; and `UPGRADE_PIN_ARGS`, what `docker/upgrade` re-pins, the workflows by default:
+`common.mk` gives `build`, `format`, `lint`, `preview`, `test`, `upgrade`, `upgrade-pre`, `upgrade-post`, `upgrade-discard`, `upgrade-fonts`, where a repository sets `DOTX` (*Building a Word template*), `dotx`, and where it sets `DOCX` (*Rendering Markdown to DOCX*), `docx`, run through the services, and `workflows-approve`, run on the host (*Approving workflows*), and runs every recipe, the including `Makefile`'s own among them, in bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`. A repository's `Makefile` includes it, and sets after the include those of its upgrade variables that differ from their defaults: `UPGRADE_SUBMODULES`, the submodules `make upgrade` moves, `lib/design-tools` by default; `UPGRADE_STEPS`, the targets it runs between moving the pins and building, such as `upgrade-fonts`, none by default; and `UPGRADE_PIN_ARGS`, what `docker/upgrade` re-pins, the workflows by default:
 
 ```make
 include lib/design-tools/common.mk
@@ -248,18 +247,6 @@ make lint
 make format
 ```
 
-`make coverage` runs the tests, taking `TESTS` as `make test` does, in the `tooling_test` service, measuring the shell under kcov, the Python under pytest-cov and the JavaScript Node runs under the tests through `NODE_V8_COVERAGE`, and writes the report to `tmp/coverage/index.html`. It measures only files under the repository's root, and its shell report leaves out the copy of this repository:
-
-```sh
-make coverage
-```
-
-kcov traces a script only where its trace descriptor, the one `BASH_XTRACEFD` names, is open to it. Python's `subprocess` closes it in a child and pytest-xdist's workers start without it, so a script a test starts goes unmeasured, unless the test runs in pytest's own process and passes the descriptor on with `pass_fds`.
-
-`bin/coverage` sets `NODE_V8_COVERAGE` for the pytest run alone, so `make test` and `make lint` set nothing and no lint tool is measured. Every Node process under the tests is measured, such as a script a test starts with `node build.mjs` or a command in `tools/` with no extension, unless a test gives it an environment without the variable. The JavaScript report holds each file under the root that one ran, test files included, and none under `node_modules`. `bin/coverage` gives c8 every setting its report reads, so no `.c8rc`, `.nycrc` or `"c8"` key in `package.json` changes it.
-
-Node writes a process's data as it exits, so one ended by a signal it does not handle, other than one it sends itself, writes none, and a test that stops a Node process, as with `terminate()`, leaves that run out (Node's `src/node.cc`, read 2026-11-20). c8 counts every line of a file as a statement, blank and comment lines included (v8-to-istanbul's `lib/source.js`, read 2026-11-20), so the JavaScript report's statements are lines.
-
 `make preview` serves the tree for a look while editing (*Previewing pages*).
 
 `make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed through and the tree's own paths bound over its copy through lib-shell-common's `runner/format-host`, so the files it writes in `src/fonts` reach the host, and records each release or commit that moved for the `Upgrade pins` commit; `make upgrade` runs it where `UPGRADE_STEPS` names it.
@@ -270,7 +257,7 @@ Every target works with no `.env`. Where one exists, it sets local options for C
 
 - `DC_BIND_USER`, empty by default, for the image's user; `0:0` where Docker is rootless, so that `make format` and `make upgrade-fonts` can write to the tree.
 - `DC_GID` and `DC_UID`, the image user's ids, by default 1000; the host user's where Docker is rootful and those differ, with a rebuild.
-- `PYTEST_XDIST_AUTO_NUM_WORKERS`, the worker count for pytest-xdist's `-n auto` under `make test` and `make coverage`, where the repository's pytest configuration uses it; empty by default, for one worker for each CPU the container may use.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS`, the worker count for pytest-xdist's `-n auto` under `make test`, where the repository's pytest configuration uses it; empty by default, for one worker for each CPU the container may use.
 - `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT`, where `make preview` publishes its port, by default `127.0.0.1` and `0`, a free port (*Previewing pages*).
 
 ### Previewing pages
@@ -399,14 +386,6 @@ make test TESTS=test/tools/test_design_colour.py
 ```
 
 CI runs `make test` on each pull request to `latest` and each push to it.
-
-### Measuring coverage
-
-`make coverage` runs the tests with coverage measured, taking `TESTS` as `make test` does, and writes the report to `tmp/coverage/index.html`:
-
-```sh
-make coverage
-```
 
 ### Formatting
 

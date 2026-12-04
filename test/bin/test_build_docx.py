@@ -16,7 +16,6 @@ import zipfile
 import consumer
 import docx_fixture
 import tools_loader
-from bash_trace import traced
 from child import WAIT_S
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -125,12 +124,10 @@ class Repository(consumer.ConsumerTestCase):
         )
 
     def build(self, *args, **env):
-        environment, fds = traced({**os.environ, **env})
         return subprocess.run(
             ["bin/build-docx", *args],
             cwd=self.root,
-            env=environment,
-            pass_fds=fds,
+            env={**os.environ, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -223,12 +220,9 @@ class ExtractTest(Repository):
         self.write("dist/Renamed.docx", b"old renamed")
 
     def extract(self, data, *args):
-        environment, fds = traced(dict(os.environ))
         return subprocess.run(
             ["bin/build-docx", *(args or ("--extract", "dist"))],
             cwd=self.root,
-            env=environment,
-            pass_fds=fds,
             input=data,
             capture_output=True,
             check=False,

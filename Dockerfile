@@ -24,7 +24,7 @@
 # TRACK ARG YQ_SHA256_AMD64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_SHA256_ARM64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_VERSION github:mikefarah/yq
-# TRACK LOCK js npm:@prettier/plugin-xml npm:c8 npm:prettier npm:semistandard
+# TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
 # TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels
@@ -57,14 +57,12 @@ RUN apt-get update \
         expat \
         git \
         jq \
-        kcov \
         npm \
         pandoc \
         python3 \
         python3-markdown-it \
         python3-mdit-py-plugins \
         python3-pytest \
-        python3-pytest-cov \
         python3-pytest-subtests \
         python3-pytest-xdist \
         python3-tinycss2 \

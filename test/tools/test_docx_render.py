@@ -17,7 +17,6 @@ import subprocess
 
 import temp_tree
 import tools_loader
-from bash_trace import traced
 from child import WAIT_S
 from docx_fixture import LFS, zipped
 
@@ -149,8 +148,7 @@ class Case(temp_tree.TempTreeTestCase):
     def copy_script(self, *beside):
         """Run a copy of the script, alone in a directory but for each of `beside`.
 
-        Resolved, as the script resolves its own path, and unmeasured, since kcov
-        measures only the tree's own.
+        Resolved, as the script resolves its own path.
         """
         tools = self.root.resolve() / "tools"
         tools.mkdir()
@@ -181,12 +179,10 @@ class Case(temp_tree.TempTreeTestCase):
     def run_script(self, *args, **env):
         environment = {**os.environ, **env}
         environment["PATH"] = f"{self.stubs}{os.pathsep}{environment['PATH']}"
-        environment, fds = traced(environment)
         return subprocess.run(
             [self.script, *args],
             cwd=self.repo,
             env=environment,
-            pass_fds=fds,
             capture_output=True,
             text=True,
             check=False,

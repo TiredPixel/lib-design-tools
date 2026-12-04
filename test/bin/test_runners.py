@@ -5,23 +5,19 @@ one, whose bin/ links to the runners through it, and whose bin/settings sources 
 design layer, as a repository taking this one has them.
 """
 
-import io
 import os
 import pathlib
 import socket
 import subprocess
-import tarfile
-import tempfile
 import textwrap
 import time
 import unittest.mock
 import urllib.request
 
-import bash_trace
 import consumer
 from child import WAIT_S
 
-LINKED_RUNNERS = ("format", "lint", "test", "coverage", "preview")
+LINKED_RUNNERS = ("format", "lint", "test", "preview")
 
 UNFORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>\n'
 FORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" /></svg>\n'
@@ -54,28 +50,6 @@ SKIPPING_TEST = (
 )
 
 
-# Set by bin/coverage, for its own pytest, the shell kcov traces and the Node under the
-# tests, and dropped for each runner run here. A nested pytest would take the options
-# and write into the same data, and a nested Node would write into the run's own V8
-# data; and kcov's trace, which bash_trace names, is not open in an xdist worker, so a
-# bash given it would write its trace, and a complaint, into the output tested.
-COVERAGE_ENVIRONMENT = (
-    *bash_trace.KCOV_TRACING,
-    "COVERAGE_ROOT",
-    "COVERAGE_RUN_DIR",
-    "NODE_V8_COVERAGE",
-    "PYTEST_ADDOPTS",
-)
-
-
-def child_environment(dropping=COVERAGE_ENVIRONMENT):
-    return {
-        k: v
-        for k, v in os.environ.items()
-        if k not in dropping and not k.startswith("COV_CORE_")
-    }
-
-
 # What runner/format-host sets alongside its binds, which bin/format refuses to run
 # without; the fabricated repositories here are the tree itself, so need no bind.
 MOUNTED = {"FORMAT_MOUNTS": "1"}
@@ -93,16 +67,17 @@ class Repository(consumer.ConsumerTestCase):
             text = textwrap.dedent(text).lstrip()
         return super().write(name, text)
 
-    def run_bin(
-        self, runner, *args, env=None, dropping=COVERAGE_ENVIRONMENT, text=True
-    ):
+    def run_bin(self, runner, *args, env=None):
+        # Without the caller's PYTEST_ADDOPTS, so a nested pytest reads only the
+        # options the runner gives it.
+        inherited = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
         return subprocess.run(
             [f"bin/{runner}", *args],
             cwd=self.root,
-            env={**child_environment(dropping), **MOUNTED, **(env or {})},
+            env={**inherited, **MOUNTED, **(env or {})},
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=text,
+            text=True,
             check=False,
             timeout=WAIT_S,
         )
@@ -122,7 +97,7 @@ class Repository(consumer.ConsumerTestCase):
         return [
             line
             for line in result.stderr.splitlines()
-            if line.startswith(("format: ", "lint: ", "test: ", "coverage: "))
+            if line.startswith(("format: ", "lint: ", "test: "))
             and line not in WORKFLOW_LINES
         ]
 
@@ -338,148 +313,6 @@ class GateTest(Repository):
         )
 
 
-class CoverageTest(Repository):
-    # A test that runs the repository's own shell with kcov's trace descriptor, which
-    # subprocess would otherwise close, so kcov can trace it, then each of COMMANDS
-    # from the root, as a test runs a build, passing where PASSES holds.
-    TRACING_TEST = """
-        import os
-        import subprocess
-        import unittest
-
-
-        class A(unittest.TestCase):
-            def test_a(self):
-                trace = int(os.environ["BASH_XTRACEFD"])
-                subprocess.run(["bin/hello"], pass_fds=(trace,), check=True)
-                for command in COMMANDS:
-                    subprocess.run(command, check=True)
-                self.assertTrue(PASSES)
-    """
-
-    BUILD_MJS = """
-        if (process.argv[2] === 'a') {
-          console.log('a');
-        } else {
-          console.log('b');
-        }
-    """
-
-    def setUp(self):
-        super().setUp()
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.tmp = pathlib.Path(directory.name)
-
-    def write_test(self, *commands, passes=True):
-        self.settings("pytest_args() { :; }\n")
-        self.write("bin/hello", "#!/usr/bin/env bash\necho hello\n").chmod(0o755)
-        self.write(
-            "test/test_a.py",
-            self.TRACING_TEST.replace("COMMANDS", repr(commands)).replace(
-                "PASSES", repr(passes)
-            ),
-        )
-
-    def run_coverage(self, *args):
-        # TMPDIR of its own, so what the run leaves there shows.
-        return self.run_bin(
-            "coverage",
-            *args,
-            env={"TMPDIR": str(self.tmp)},
-            dropping=(*COVERAGE_ENVIRONMENT, "COVERAGE_FILE"),
-            text=False,
-        )
-
-    def tree(self):
-        """Every path in the tree, with its contents, so any write shows.
-
-        pytest's own cache is left out, since the container it lands in is discarded.
-        """
-        return sorted(
-            (str(p.relative_to(self.root)), p.is_file() and p.read_bytes())
-            for p in self.root.rglob("*")
-            if ".pytest_cache" not in p.parts
-        )
-
-    def report(self, result):
-        """The tar's member names, in its order, and the text of each file."""
-        with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
-            names = tar.getnames()
-            files = {
-                m.name: tar.extractfile(m).read().decode(errors="replace")
-                for m in tar.getmembers()
-                if m.isfile()
-            }
-        return names, files
-
-    def assertLeavesNothing(self, before):
-        self.assertEqual(self.tree(), before)
-        self.assertEqual(list(self.tmp.iterdir()), [])
-
-    def test_writes_each_report_as_a_tar_ending_in_its_index(self):
-        self.write_test()
-        before = self.tree()
-        result = self.run_coverage("test/test_a.py")
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        names, files = self.report(result)
-        self.assertEqual(names[-1], "./index.html")
-        index = files["./index.html"]
-        for kind in ("python", "shell"):
-            with self.subTest(kind=kind):
-                self.assertIn(f'<a href="{kind}/index.html">', index)
-                self.assertIn(f"./{kind}/index.html", names)
-        self.assertNotIn("js/", index)
-        self.assertTrue(any("hello" in name for name in names if "/shell/" in name))
-        self.assertIn("test_a_py.html", " ".join(names))
-        self.assertIn(b"test/test_a.py", result.stderr)
-        self.assertLeavesNothing(before)
-
-    def test_reports_the_javascript_node_ran_under_the_tests(self):
-        self.write_test(["node", "build.mjs", "a"])
-        self.write("build.mjs", self.BUILD_MJS)
-        before = self.tree()
-        result = self.run_coverage("test/test_a.py")
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        _, files = self.report(result)
-        self.assertIn('<a href="js/index.html">', files["./index.html"])
-        self.assertIn("build.mjs", files["./js/index.html"])
-        self.assertLeavesNothing(before)
-
-    def test_a_repository_s_own_c8_settings_change_nothing(self):
-        self.write_test(["node", "build.mjs", "a"])
-        self.write("build.mjs", self.BUILD_MJS)
-        self.write(".c8rc", '{"reporter": ["text"], "reports-dir": "coverage"}\n')
-        before = self.tree()
-        result = self.run_coverage("test/test_a.py")
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertIn("./js/index.html", self.report(result)[0])
-        self.assertLeavesNothing(before)
-
-    def test_a_failing_test_fails_the_run_and_still_writes_the_report(self):
-        self.write_test(passes=False)
-        result = self.run_coverage("test/test_a.py")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"1 failed", result.stdout + result.stderr)
-        self.assertEqual(self.report(result)[0][-1], "./index.html")
-
-    def test_without_pytest_args_the_tar_holds_only_the_index(self):
-        self.settings("")
-        result = self.run_coverage()
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        names, files = self.report(result)
-        self.assertEqual(names, ["./index.html"])
-        self.assertNotIn("<li>", files["./index.html"])
-
-    def test_named_tests_without_pytest_args_fail(self):
-        self.settings("")
-        self.write("test/test_a.py", PASSING_TEST)
-        result = self.run_coverage("test/test_a.py")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"pytest_args is not set", result.stderr)
-        self.assertEqual(result.stdout, b"")
-
-
 class PreviewTest(Repository):
     def test_refuses_an_argument(self):
         self.settings("")
@@ -510,7 +343,6 @@ class PreviewTest(Repository):
         server = subprocess.Popen(
             ["bin/preview"],
             cwd=self.root,
-            env=child_environment(),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

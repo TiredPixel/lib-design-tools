@@ -31,7 +31,7 @@ json_files() {
 }
 
 toml_files() {
-    printf '%s\0' .mdformat.toml coverage.toml ruff.toml
+    printf '%s\0' .mdformat.toml ruff.toml
 }
 
 md_files() {
