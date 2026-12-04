@@ -72,7 +72,7 @@ exit {status}
 """
 
 # Only where python3 is handed the finisher, its path dropped from what is recorded;
-# anything else, such as the script's own python3 -I, runs the real python3 unchanged.
+# anything else, such as the checks beside the script, runs the real python3 unchanged.
 PYTHON = """\
 if [ $# -eq 0 ] || [ "$(readlink -f -- "$1" || true)" != {finisher} ]; then
     exec {python3} "$@"
@@ -365,6 +365,13 @@ class TestArguments(Case):
         tools = self.copy_script("docx-finish")
         result = self.docx()
         message = f"docx-render: {tools}/docx-code: no such executable\n"
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_to_run_without_the_media_check_beside_it(self):
+        tools = self.copy_script("docx-finish", "docx-code")
+        result = self.docx()
+        message = f"docx-render: {tools}/docx-lfs-media: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
@@ -866,6 +873,13 @@ class TestCharacterStyles(Case):
         tools = self.copy_script("docx-finish", "docx-code")
         result = self.docx("--character-styles")
         message = f"docx-render: {tools}/docx-styles: no such executable\n"
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_to_run_without_the_style_check_beside_it(self):
+        tools = self.copy_script("docx-finish", "docx-code", "docx-styles")
+        result = self.docx("--character-styles")
+        message = f"docx-render: {tools}/docx-style-check: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 

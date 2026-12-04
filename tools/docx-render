@@ -16,10 +16,13 @@
 # --author, --number-headings, --new-page-chapters, --header-title and
 # --list-styles are handed to the finisher, and --character-styles renders bold
 # and italic in the template's character styles Strong and Emphasis, through
-# tools/docx-styles. Every document's code blocks are left plain, as the
-# template's Source Code style sets them, through tools/docx-code, whatever the
-# flags. Each document it writes is reported by name. It runs the docx-finish,
-# docx-code and docx-styles beside it, wherever a link to it lies.
+# tools/docx-styles, once tools/docx-style-check finds the template holds both.
+# Every document's code blocks are left plain, as the template's Source Code
+# style sets them, through tools/docx-code, whatever the flags, and each
+# rendered document's images are checked by tools/docx-lfs-media. Each document
+# it writes is reported by name. It runs the docx-finish, docx-code,
+# docx-styles, docx-style-check and docx-lfs-media beside it, wherever a link to
+# it lies.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -123,9 +126,9 @@ for docs in "${roots[@]}"; do
     [ -d "$docs" ] || die "$docs: no such directory"
 done
 
-# Beside the script itself, a link to it resolved, since the finisher and the
-# filters ship beside it. Checked before any rendering, so a tree that lacks
-# either fails before writing a document it cannot finish.
+# Beside the script itself, a link to it resolved, since the finisher, the
+# filters and the checks ship beside it. Checked before any rendering, so a
+# tree that lacks any fails before writing a document it cannot finish.
 here=$(dirname -- "$(readlink -f -- "$0")")
 finisher=$here/docx-finish
 [ -x "$finisher" ] || die "$finisher: no such executable"
@@ -137,34 +140,17 @@ if [ -n "$character_styles" ]; then
     filter=$here/docx-styles
     [ -x "$filter" ] || die "$filter: no such executable"
     pandoc_filters+=(--filter="$filter")
-    # pandoc finds a span's style by name and uses that style's id, whatever it
-    # is, as a template Word saved in another language holds; where the
-    # reference document holds no style of that name, it adds an empty one,
-    # with the id the name makes, so bold and italic would be lost without a
-    # word, and a style holding that id under another name would be doubled. So
-    # each needs a character style named Strong, or Emphasis.
-    python3 -I -W error - "$prog" "$template" <<'EOF'
-import sys
-import xml.etree.ElementTree as ET
-import zipfile
+    style_check=$here/docx-style-check
+    [ -x "$style_check" ] || die "$style_check: no such executable"
+fi
+lfs_media=$here/docx-lfs-media
+[ -x "$lfs_media" ] || die "$lfs_media: no such executable"
 
-W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-prog, path = sys.argv[1:]
-try:
-    with zipfile.ZipFile(path) as z:
-        styles = ET.fromstring(z.read("word/styles.xml"))
-except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as e:
-    sys.exit(f"{prog}: {path}: {e}")
-held = {
-    name.get(f"{W}val")
-    for s in styles.iter(f"{W}style")
-    if s.get(f"{W}type") == "character"
-    for name in s.iterfind(f"{W}name")
-}
-for style in ("Strong", "Emphasis"):
-    if style not in held:
-        sys.exit(f"{prog}: {path}: no character style named {style}, for --character-styles")
-EOF
+# pandoc would lose bold and italic without a word where the template lacks
+# either style, as tools/docx-style-check gives. Each check reports under this
+# script's name, so the run reads as one.
+if [ -n "$character_styles" ]; then
+    "$style_check" --prog="$prog" -- "$template"
 fi
 
 build="$(mktemp -d)"
@@ -199,27 +185,7 @@ assert_real_file() {
 # only the images kept where the layout puts them, and pandoc resolves an image
 # against the working directory first and follows any path.
 assert_real_media() {
-    python3 -I -W error - "$prog" "$lfs_prefix" "$@" <<'EOF'
-import sys
-import zipfile
-
-prog, prefix, docx, src = sys.argv[1:]
-prefix = prefix.encode()
-with zipfile.ZipFile(docx) as z:
-    pointers = []
-    for entry in z.namelist():
-        if entry.startswith("word/media/"):
-            with z.open(entry) as f:
-                if f.read(len(prefix)) == prefix:
-                    pointers.append(entry)
-for entry in pointers:
-    print(
-        f"{prog}: {src}: {entry} is a git-lfs pointer, not the image; run git lfs "
-        "pull in the repository that owns it",
-        file=sys.stderr,
-    )
-sys.exit(1 if pointers else 0)
-EOF
+    "$lfs_media" --prog="$prog" -- "$@"
 }
 
 build_one() {
