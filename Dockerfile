@@ -117,10 +117,12 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/dockerfmt.tar.gz -C /usr/local/bin dockerfmt \
         && rm /tmp/dockerfmt.tar.gz
 
+# check otherwise asks crates.io for a newer release once a day; true alone,
+# since 1 is refused (dotenv-linter's dotenv-cli/src/cli.rs, read 2026-11-20).
+ENV DOTENV_LINTER_SKIP_UPDATES=true
 # dotenv-linter publishes no SHA-256
 # (github.com/dotenv-linter/dotenv-linter/releases, read 2026-11-20), so the
 # hashes are of the downloads.
-ENV DOTENV_LINTER_SKIP_UPDATES=true
 ARG DOTENV_LINTER_SHA256_AMD64=9e2f1f6eb88a71ac15ef209f78f5a68644db82f132d2677112b4f80ec2bd2127
 ARG DOTENV_LINTER_SHA256_ARM64=c4113aafd35e5f9095b2f757061d07cc8eb5cc0bcd755249877af08b7ffafb9a
 ARG DOTENV_LINTER_VERSION=4.0.0
@@ -157,9 +159,14 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/ruff.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/ruff' \
         && rm /tmp/ruff.tar.gz
 
+# /etc/taplo.toml, which the RUN below writes, turns schemas off: taplo's lint,
+# check and validate otherwise fetch the schema a #:schema directive or a
+# top-level $schema key names, which --no-schema does not stop (taplo's
+# Configuration File page and crates/taplo-cli/src/commands/lint.rs, read
+# 2026-12-03).
+ENV TAPLO_CONFIG=/etc/taplo.toml
 # taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read
 # 2026-11-20), so the hashes are of the downloads.
-ENV TAPLO_CONFIG=/etc/taplo.toml
 ARG TAPLO_SHA256_AMD64=8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
 ARG TAPLO_SHA256_ARM64=033681d01eec8376c3fd38fa3703c79316f5e14bb013d859943b60a07bccdcc3
 ARG TAPLO_VERSION=0.10.0

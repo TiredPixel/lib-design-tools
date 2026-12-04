@@ -9,6 +9,7 @@ import textwrap
 import unittest
 
 import tools_loader
+from child import WAIT_S
 
 SUITE = """
     import unittest
@@ -80,9 +81,7 @@ class NoSkipsTest(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-            # Generous, so a hung child pytest fails the test rather than stalling a
-            # worker; not a measure of how long it should take.
-            timeout=300,
+            timeout=WAIT_S,
         )
 
     def run_pytest(self, suite, *args, conftest=None):

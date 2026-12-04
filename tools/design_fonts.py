@@ -13,7 +13,9 @@ import subprocess
 import design_ttf
 
 SUMS = "SHA256SUMS"
-UNLISTED_OK = frozenset({"README.md", "RELEASES", SUMS, "families.toml"})
+RELEASES = "RELEASES"
+FAMILIES = "families.toml"
+UNLISTED_OK = frozenset({"README.md", RELEASES, SUMS, FAMILIES})
 FONT_SUFFIXES = (".ttf", ".woff2")
 
 COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -227,6 +229,14 @@ def face_problems(stylesheet, directory, formats):
     return found
 
 
+def listed_names(text):
+    """The names a SHA256SUMS's TEXT lists, in its order.
+
+    Each is its line after the two spaces sha256sum writes between checksum and name.
+    """
+    return [line.partition("  ")[2] for line in text.splitlines()]
+
+
 def problems(directory):
     """What keeps DIRECTORY from matching its SHA256SUMS.
 
@@ -243,9 +253,7 @@ def problems(directory):
     found = check.stdout.splitlines()
     if check.returncode and not check.stdout:
         found.append(check.stderr.strip())
-    listed = {
-        line.partition("  ")[2] for line in (directory / SUMS).read_text().splitlines()
-    }
+    listed = set(listed_names((directory / SUMS).read_text()))
     found += [
         f"{path.name}: not in {SUMS}"
         for path in sorted(directory.iterdir())

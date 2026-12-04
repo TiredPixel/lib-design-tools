@@ -17,15 +17,11 @@ import time
 import unittest.mock
 import urllib.request
 
-import temp_tree
-
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+import bash_trace
+import consumer
+from child import WAIT_S
 
 LINKED_RUNNERS = ("format", "lint", "test", "coverage", "preview")
-
-# A generous bound on any one child process, so a hang fails its test rather than
-# stalling a worker; not a measure of how long anything should take.
-WAIT_S = 300
 
 UNFORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>\n'
 FORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" /></svg>\n'
@@ -61,12 +57,10 @@ SKIPPING_TEST = (
 # Set by bin/coverage, for its own pytest, the shell kcov traces and the Node under the
 # tests, and dropped for each runner run here. A nested pytest would take the options
 # and write into the same data, and a nested Node would write into the run's own V8
-# data; and the trace descriptor BASH_XTRACEFD names is not open here, since xdist
-# starts its workers without it, so a bash given BASH_ENV and BASH_XTRACEFD would write
-# its trace, and a complaint, into the output tested.
+# data; and kcov's trace, which bash_trace names, is not open in an xdist worker, so a
+# bash given it would write its trace, and a complaint, into the output tested.
 COVERAGE_ENVIRONMENT = (
-    "BASH_ENV",
-    "BASH_XTRACEFD",
+    *bash_trace.KCOV_TRACING,
     "COVERAGE_ROOT",
     "COVERAGE_RUN_DIR",
     "NODE_V8_COVERAGE",
@@ -87,26 +81,17 @@ def child_environment(dropping=COVERAGE_ENVIRONMENT):
 MOUNTED = {"FORMAT_MOUNTS": "1"}
 
 
-class Repository(temp_tree.TempTreeTestCase):
+class Repository(consumer.ConsumerTestCase):
+    RUNNERS = LINKED_RUNNERS
+
     def setUp(self):
         super().setUp()
-        (self.root / "lib").mkdir()
-        (self.root / "lib" / "design-tools").symlink_to(ROOT)
-        (self.root / "bin").mkdir()
-        for runner in LINKED_RUNNERS:
-            (self.root / "bin" / runner).symlink_to(f"../lib/design-tools/bin/{runner}")
         self.write(".github/workflows/a.yml", WORKFLOW)
 
     def write(self, name, text):
         if isinstance(text, str):
             text = textwrap.dedent(text).lstrip()
         return super().write(name, text)
-
-    def settings(self, text):
-        self.write(
-            "bin/settings",
-            "# shellcheck shell=bash\nsource lib/design-tools/bin/layer\n" + text,
-        )
 
     def run_bin(
         self, runner, *args, env=None, dropping=COVERAGE_ENVIRONMENT, text=True

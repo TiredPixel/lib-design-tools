@@ -9,17 +9,17 @@ what it prints. bin/build-docx, the real pandoc and the real finisher are left t
 test/bin/test_build_docx.py.
 """
 
-import io
 import os
 import pathlib
 import shlex
 import shutil
 import subprocess
-import zipfile
 
 import temp_tree
 import tools_loader
 from bash_trace import traced
+from child import WAIT_S
+from docx_fixture import LFS, zipped
 
 SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
@@ -83,20 +83,6 @@ shift
 FINISH = "exit {status}\n"
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
-
-LFS = (
-    b"version https://git-lfs.github.com/spec/v1\n"
-    b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
-    b"size 1234\n"
-)
-
-
-def zipped(parts):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as z:
-        for name, data in parts.items():
-            z.writestr(name, data)
-    return buffer.getvalue()
 
 
 def styles(*held):
@@ -204,9 +190,7 @@ class Case(temp_tree.TempTreeTestCase):
             capture_output=True,
             text=True,
             check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+            timeout=WAIT_S,
         )
 
     def docx(self, *args, roots=("docs",), version="1.2", date="2026-09-04", **env):

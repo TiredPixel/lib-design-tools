@@ -6,9 +6,7 @@ Chromium itself is replaced by a fake executable everywhere except the tests in
 
 from __future__ import annotations
 
-import contextlib
 import html
-import io
 import json
 import os
 import pathlib
@@ -24,6 +22,7 @@ import unittest.mock
 import urllib.error
 import urllib.request
 
+import command_line
 import design_render
 import temp_tree
 import tools_loader
@@ -129,10 +128,16 @@ class TempDirTestCase(temp_tree.TempTreeTestCase):
             os.kill(pid, 0)
 
     def run_main(self, *arguments: str) -> tuple[int, str]:
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            status = render_check.main(list(arguments))
-        return status, stderr.getvalue()
+        return command_line.run_main(render_check.main, *arguments)
+
+
+class LoopbackTestCase(TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # urlopen, in the test or in a fake Chromium, which inherits this environment,
+        # sends a request through the proxy http_proxy names unless no_proxy matches
+        # its host, as a string, and no proxy can reach a loopback server.
+        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}))
 
 
 class InjectCaptureTest(unittest.TestCase):
@@ -303,13 +308,7 @@ class FindMarkedTest(unittest.TestCase):
         self.assertEqual(design_render.find_marked(CLEAN_DOM, "load-error"), [])
 
 
-class ServeTest(TempDirTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        # urlopen sends a request through the proxy http_proxy names unless no_proxy
-        # matches its host, as a string, and no proxy can reach this loopback server.
-        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}))
-
+class ServeTest(LoopbackTestCase):
     def fetch(self, url: str) -> tuple[bytes, str]:
         with urllib.request.urlopen(url, timeout=10) as response:
             return response.read(), response.headers["Content-Type"]
@@ -610,14 +609,7 @@ class SheetCountTest(unittest.TestCase):
         self.assertEqual(design_render.sheet_count(b"%PDF"), 0)
 
 
-class RenderTest(TempDirTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        # The fake Chromium inherits this environment, and its urlopen sends a request
-        # through the proxy http_proxy names unless no_proxy matches its host, as a
-        # string, and no proxy can reach this loopback server.
-        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}))
-
+class RenderTest(LoopbackTestCase):
     def test_render_through_server(self) -> None:
         page = self.write("p.html", "<html><head></head><body><b>x</b></body></html>")
         chromium = self.fake_chromium(
@@ -641,18 +633,9 @@ class RenderTest(TempDirTestCase):
 
 class RenderCheckTest(TempDirTestCase):
     def run_usage_error(self, *arguments: str) -> str:
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            render_check.main(list(arguments))
-        self.assertEqual(caught.exception.code, 2)
-        output = stderr.getvalue()
-        self.assertRegex(
-            output, r"\AUsage: render-check .*\n(.*\n)*render-check: error: .+\n\Z"
+        return command_line.usage_error(
+            self, render_check.main, "render-check", *arguments
         )
-        return output
 
     def test_clean_pages(self) -> None:
         self.write("a.html", "<p>a</p>")
@@ -862,29 +845,14 @@ class RenderCheckTest(TempDirTestCase):
                 )
 
     def test_help_opens_with_usage(self) -> None:
-        stdout = io.StringIO()
-        with (
-            contextlib.redirect_stdout(stdout),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            render_check.main(["--help"])
-        self.assertEqual(caught.exception.code, 0)
-        self.assertTrue(stdout.getvalue().startswith("Usage: render-check "))
+        output = command_line.help_text(self, render_check.main)
+        self.assertTrue(output.startswith("Usage: render-check "))
 
     def test_runs_as_a_command(self) -> None:
         page = self.write("a.html", "<p>a</p>")
         chromium = self.printing_chromium(CLEAN_DOM)
-        result = subprocess.run(
-            [
-                str(tools_loader.TOOLS / "render-check"),
-                *("--root", str(self.root), "--chromium", chromium, str(page)),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+        result = command_line.run_command(
+            "render-check", "--root", str(self.root), "--chromium", chromium, str(page)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(

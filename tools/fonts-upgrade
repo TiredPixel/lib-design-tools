@@ -52,6 +52,8 @@ import urllib.request
 import warnings
 import zipfile
 
+from design_fonts import FAMILIES, FONT_SUFFIXES, RELEASES, SUMS, listed_names
+
 PROGRAM = "fonts-upgrade"
 API = "https://api.github.com"
 # Files at a tag or commit, served outside the API, so they count against none of its
@@ -59,12 +61,8 @@ API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 # Bounded, so a stalled server fails the run rather than hanging it.
 TIMEOUT_S = 60
-SUMS = "SHA256SUMS"
-RELEASES = "RELEASES"
-FAMILIES = "families.toml"
 # A macOS archiver's resource forks, which carry a file's name but not the file.
 RESOURCE_FORKS = "__MACOSX/"
-FONTS = (".ttf", ".woff2")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,6 +92,13 @@ class Family:
             if name.endswith(suffix):
                 return directory
         return None
+
+    def own(self, name):
+        """The publisher's own name for a licence NAME.
+
+        That is NAME without the family's prefix and its hyphen.
+        """
+        return name[len(self.prefix) + 1 :]
 
 
 class Refusal(Exception):
@@ -206,7 +211,7 @@ def read_names(directory):
     A name with a directory in it, or one that is a symbolic link, would carry the write
     out of DIRECTORY, and SHA256SUMS and RELEASES are written through as well.
     """
-    names = [line.partition("  ")[2] for line in read(directory / SUMS).splitlines()]
+    names = listed_names(read(directory / SUMS))
     for name in names:
         if name in ("", ".", "..", SUMS, RELEASES, FAMILIES) or "/" in name:
             raise Refusal(f"{directory / SUMS}: {name!r} is not a file of {directory}")
@@ -287,7 +292,7 @@ def release_files(fetch, family, names):
         if directory_in_archive is not None:
             contents[name] = member(archives, name, release, directory_in_archive)
             continue
-        own = name[len(family.prefix) + 1 :]
+        own = family.own(name)
         if family.licences_from_repository:
             contents[name] = repository_file(fetch, family.repository, tag, own)
             continue
@@ -322,7 +327,7 @@ def folder_files(fetch, family, names, commit):
     folder = f"{RAW}/{family.repository}/{commit}/{urllib.parse.quote(family.path)}"
     contents = {}
     for name in names:
-        own = name if name.endswith(FONTS) else name[len(family.prefix) + 1 :]
+        own = name if name.endswith(FONT_SUFFIXES) else family.own(name)
         try:
             contents[name] = fetch(
                 f"{folder}/{urllib.parse.quote(own)}", "application/octet-stream"

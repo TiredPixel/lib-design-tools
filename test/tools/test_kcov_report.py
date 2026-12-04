@@ -5,9 +5,9 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import subprocess
 from unittest import mock
 
+import command_line
 import temp_tree
 import tools_loader
 
@@ -68,18 +68,9 @@ class KcovReportTest(temp_tree.TempTreeTestCase):
         return stderr
 
     def run_usage_error(self, *arguments: str) -> str:
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            kcov_report.main(list(arguments))
-        self.assertEqual(caught.exception.code, 2)
-        output = stderr.getvalue()
-        self.assertRegex(
-            output, r"\AUsage: kcov-report .*\n(.*\n)*kcov-report: error: .+\n\Z"
+        return command_line.usage_error(
+            self, kcov_report.main, "kcov-report", *arguments
         )
-        return output
 
     def test_full_partial_and_zero_coverage_in_term_missing_form(self) -> None:
         output = self.run_report(
@@ -339,30 +330,14 @@ class KcovReportTest(temp_tree.TempTreeTestCase):
         self.assertTrue(output.endswith(f"error: {missing} is not a file\n"))
 
     def test_help_opens_with_usage(self) -> None:
-        stdout = io.StringIO()
-        with (
-            contextlib.redirect_stdout(stdout),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            kcov_report.main(["--help"])
-        self.assertEqual(caught.exception.code, 0)
+        output = command_line.help_text(self, kcov_report.main)
         self.assertTrue(
-            stdout.getvalue().startswith("Usage: kcov-report [-h] COBERTURA_XML ROOT\n")
+            output.startswith("Usage: kcov-report [-h] COBERTURA_XML ROOT\n")
         )
 
     def test_runs_as_a_command(self) -> None:
-        result = subprocess.run(
-            [
-                str(tools_loader.TOOLS / "kcov-report"),
-                self.report_file({"a.sh": {1: 1, 2: 0}}),
-                str(self.project),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+        result = command_line.run_command(
+            "kcov-report", self.report_file({"a.sh": {1: 1, 2: 0}}), str(self.project)
         )
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertIn("\na.sh        2      1    50%   2\n", result.stdout)

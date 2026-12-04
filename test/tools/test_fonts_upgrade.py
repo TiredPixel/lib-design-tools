@@ -9,17 +9,17 @@ import http.server
 import io
 import json
 import os
-import pathlib
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import unittest
 import unittest.mock
 import zipfile
 
+import temp_tree
 import tools_loader
+from font_sums import sums
 
 SCRIPT = tools_loader.TOOLS / "fonts-upgrade"
 fonts_upgrade = tools_loader.load("fonts-upgrade")
@@ -65,12 +65,6 @@ def archive(members):
         for path, content in members.items():
             written.writestr(path, content)
     return buffer.getvalue()
-
-
-def sums(files):
-    return "".join(
-        f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)
-    )
 
 
 class GitHub:
@@ -127,18 +121,55 @@ def file_url(repository, tag, name):
     return f"{fonts_upgrade.RAW}/{repository}/refs/tags/{tag}/{name}"
 
 
-class Fonts(unittest.TestCase):
+class Fonts(temp_tree.TempTreeTestCase):
+    """An empty fonts directory, and a fabricated GitHub serving nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.root / "fonts"
+        self.directory.mkdir()
+        self.github = GitHub()
+
+    @staticmethod
+    def releases(tags):
+        return "".join(
+            f"{repository} {tags[repository]}\n" for repository in sorted(tags)
+        )
+
+    def run_main(self, *arguments):
+        """main's exit status, stdout and stderr, given ARGUMENTS or the directory."""
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        argv = list(arguments) or [str(self.directory)]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = fonts_upgrade.main(argv, self.github.fetch)
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def contents(self):
+        return {
+            path.name: path.read_bytes() for path in sorted(self.directory.iterdir())
+        }
+
+    def assert_refused(self, message):
+        """main fails with MESSAGE in its last line, writing nothing."""
+        before = self.contents()
+        status, stdout, stderr = self.run_main()
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        last = stderr.splitlines()[-1]
+        self.assertTrue(last.startswith("fonts-upgrade: "), last)
+        self.assertIn(message, last)
+        self.assertEqual(self.contents(), before)
+
+
+class ReleaseFonts(Fonts):
     """A fonts directory holding one or two files of each family at the HELD releases.
 
     The fabricated GitHub's latest releases are NEW's.
     """
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = pathlib.Path(temporary.name)
-        self.directory = self.root / "fonts"
-        self.directory.mkdir()
+        super().setUp()
         self.held = {
             "SerifOne-LICENSE.md": b"OFL, 2021\r\n",
             "SerifOne-Regular.ttf.woff2": b"wOF2serif old",
@@ -160,7 +191,6 @@ class Fonts(unittest.TestCase):
             "ExampleSans-Regular.ttf": b"\x00\x01\x00\x00sans",
             "ExampleSansMono-Bold.woff2": b"wOF2mono new",
         }
-        self.github = GitHub()
         mono = archive(
             {
                 "example-sans-mono-v1.100/fonts/webfont/": b"",
@@ -234,39 +264,8 @@ class Fonts(unittest.TestCase):
         )
         self.github.file(SERIF, "4.005R", "LICENSE.md", self.new["SerifOne-LICENSE.md"])
 
-    @staticmethod
-    def releases(tags):
-        return "".join(
-            f"{repository} {tags[repository]}\n" for repository in sorted(tags)
-        )
 
-    def run_main(self, *arguments):
-        """main's exit status, stdout and stderr, given ARGUMENTS or the directory."""
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        argv = list(arguments) or [str(self.directory)]
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            status = fonts_upgrade.main(argv, self.github.fetch)
-        return status, stdout.getvalue(), stderr.getvalue()
-
-    def contents(self):
-        return {
-            path.name: path.read_bytes() for path in sorted(self.directory.iterdir())
-        }
-
-    def assert_refused(self, message):
-        """main fails with MESSAGE in its last line, writing nothing."""
-        before = self.contents()
-        status, stdout, stderr = self.run_main()
-        self.assertEqual(status, 1)
-        self.assertEqual(stdout, "")
-        last = stderr.splitlines()[-1]
-        self.assertTrue(last.startswith("fonts-upgrade: "), last)
-        self.assertIn(message, last)
-        self.assertEqual(self.contents(), before)
-
-
-class UpgradeTest(Fonts):
+class UpgradeTest(ReleaseFonts):
     def test_moves_each_file_to_its_latest_release(self):
         status, stdout, stderr = self.run_main()
         self.assertEqual(status, 0, stderr)
@@ -378,7 +377,7 @@ class UpgradeTest(Fonts):
         )
 
 
-class UsageTest(Fonts):
+class UsageTest(ReleaseFonts):
     def test_arguments_other_than_one_directory(self):
         for argv in ([], ["a", "b"], ["--help"]):
             with self.subTest(argv=argv):
@@ -402,15 +401,15 @@ class UsageTest(Fonts):
         )
 
 
-class RefusalTest(Fonts):
-    def commit(self, name, text):
+class RefusalTest(ReleaseFonts):
+    def write_file(self, name, text):
         (self.directory / name).write_text(text)
 
     def test_name_outside_the_directory(self):
         sums = (self.directory / "SHA256SUMS").read_text()
         for name in ("../SerifOne-LICENSE.md", "/tmp/SerifOne-x", "SHA256SUMS"):
             with self.subTest(name=name):
-                self.commit("SHA256SUMS", sums + f"{'0' * 64}  {name}\n")
+                self.write_file("SHA256SUMS", sums + f"{'0' * 64}  {name}\n")
                 self.assert_refused(f"SHA256SUMS: {name!r} is not a file of")
 
     def test_name_that_is_a_symbolic_link(self):
@@ -433,11 +432,11 @@ class RefusalTest(Fonts):
 
     def test_name_of_no_family(self):
         sums = (self.directory / "SHA256SUMS").read_text()
-        self.commit("SHA256SUMS", sums + f"{'0' * 64}  Other-Regular.ttf\n")
+        self.write_file("SHA256SUMS", sums + f"{'0' * 64}  Other-Regular.ttf\n")
         self.assert_refused("Other-Regular.ttf is of no family in families.toml")
 
     def test_releases_missing_a_publisher(self):
-        self.commit("RELEASES", f"{SANS} v1.006\n{SERIF} 4.004R\n")
+        self.write_file("RELEASES", f"{SANS} v1.006\n{SERIF} 4.004R\n")
         self.assert_refused("RELEASES: lists")
 
     def test_font_missing_from_the_release(self):
@@ -593,8 +592,6 @@ class Folders(Fonts):
 
     def setUp(self):
         super().setUp()
-        for path in self.directory.iterdir():
-            path.unlink()
         self.families = families_toml(SERIF_FOLDER, MONO_FOLDER)
         self.held = {
             "Mono-Bold.ttf": b"\x00\x01\x00\x00mono old",
@@ -619,6 +616,9 @@ class Folders(Fonts):
         self.serve("ofl/mono", MONO_NEW, "Mono", self.new)
 
     def write_directory(self):
+        """The directory holding only HELD, PINS and FAMILIES."""
+        for path in self.directory.iterdir():
+            path.unlink()
         for name, content in self.held.items():
             (self.directory / name).write_bytes(content)
         (self.directory / "SHA256SUMS").write_text(sums(self.held))
@@ -696,8 +696,6 @@ class FolderUpgradeTest(Folders):
             SERIF_FOLDER, {**MONO_FOLDER, "path": "ofl/serif"}
         )
         self.pins = {f"{FOLDERS}/ofl/serif": SERIF_OLD}
-        for path in self.directory.iterdir():
-            path.unlink()
         self.write_directory()
         self.github.folder_file(
             FOLDERS, SERIF_NEW, "ofl/serif", "Mono-Bold.ttf", self.new["Mono-Bold.ttf"]
@@ -724,16 +722,16 @@ class FolderUpgradeTest(Folders):
         self.assertEqual(
             sorted(self.github.asked),
             [
-                (f"{API}/repos/{FOLDERS}/commits?path=ofl/mono&per_page=1", api),
-                (f"{API}/repos/{FOLDERS}/commits?path=ofl/serif&per_page=1", api),
+                (commits_url(FOLDERS, "ofl/mono"), api),
+                (commits_url(FOLDERS, "ofl/serif"), api),
                 *(
-                    (f"https://raw.githubusercontent.com/{FOLDERS}/{at}", raw)
-                    for at in (
-                        f"{SERIF_NEW}/ofl/serif/OFL.txt",
-                        f"{SERIF_NEW}/ofl/serif/Serif-Italic.woff2",
-                        f"{SERIF_NEW}/ofl/serif/Serif-Regular.ttf",
-                        f"{MONO_NEW}/ofl/mono/Mono-Bold.ttf",
-                        f"{MONO_NEW}/ofl/mono/OFL.txt",
+                    (folder_url(FOLDERS, sha, path, name), raw)
+                    for sha, path, name in (
+                        (SERIF_NEW, "ofl/serif", "OFL.txt"),
+                        (SERIF_NEW, "ofl/serif", "Serif-Italic.woff2"),
+                        (SERIF_NEW, "ofl/serif", "Serif-Regular.ttf"),
+                        (MONO_NEW, "ofl/mono", "Mono-Bold.ttf"),
+                        (MONO_NEW, "ofl/mono", "OFL.txt"),
                     )
                 ),
             ],
@@ -758,8 +756,6 @@ class FolderUpgradeTest(Folders):
             f"{FOLDERS}/ofl/serif one": SERIF_OLD,
         }
         self.held = {"Mono-Bold.ttf": b"old", "Serif-Book Italic.ttf": b"old"}
-        for path in self.directory.iterdir():
-            path.unlink()
         self.write_directory()
         self.github.commits(FOLDERS, "ofl/serif%20one", SERIF_NEW)
         self.github.folder_file(
@@ -787,7 +783,7 @@ class FolderUpgradeTest(Folders):
         )
 
 
-class MixedTest(Fonts):
+class MixedTest(ReleaseFonts):
     """The release families' fonts directory, with a family following a folder."""
 
     def setUp(self):

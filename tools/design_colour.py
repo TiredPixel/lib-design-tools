@@ -33,14 +33,17 @@ D65 = tuple(sum(row) for row in SRGB_TO_XYZ)
 ACHROMATIC_CHROMA = 1e-9
 
 
+def _long(digits: str) -> str:
+    """3- or 4-digit hex DIGITS each doubled; 6- or 8-digit ones as given."""
+    return "".join(digit * 2 for digit in digits) if len(digits) in (3, 4) else digits
+
+
 def channels(hex_colour: str) -> tuple[int, int, int]:
     """The 8-bit (red, green, blue) of an opaque hex colour."""
     match = _HEX.fullmatch(hex_colour)
     if match is None:
         raise ValueError(f"{hex_colour!r} is not an opaque #RGB or #RRGGBB colour")
-    digits = match.group(1)
-    if len(digits) == 3:
-        digits = "".join(digit * 2 for digit in digits)
+    digits = _long(match.group(1))
     red, green, blue = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
     return red, green, blue
 
@@ -87,16 +90,12 @@ def flatten(colour: str, ground: str) -> str:
     #RGBA or #RRGGBBAA one is composited over GROUND at its alpha.
     """
     if _HEX.fullmatch(colour):
-        if len(colour) == 4:
-            return "#" + "".join(digit * 2 for digit in colour[1:])
-        return colour
+        return "#" + _long(colour[1:])
     if _ALPHA_HEX.fullmatch(colour) is None:
         raise ValueError(
             f"{colour!r} is not a #RGB, #RGBA, #RRGGBB or #RRGGBBAA colour"
         )
-    digits = colour[1:]
-    if len(digits) == 4:
-        digits = "".join(digit * 2 for digit in digits)
+    digits = _long(colour[1:])
     return composite("#" + digits[:6], int(digits[6:], 16) / 255 * 100, ground)
 
 

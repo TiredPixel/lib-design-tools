@@ -14,7 +14,7 @@ Each command prints its usage with `--help`.
 - `tools/fonts-upgrade` – the font and licence files a fonts directory's `SHA256SUMS` lists, moved to each family's latest GitHub release, or to the newest commit touching its folder in a GitHub repository, as its `families.toml` describes the families, with `SHA256SUMS` and `RELEASES` rewritten once every file is downloaded and checked; it prints a line `OWNER/REPO OLD -> NEW` or `OWNER/REPO/PATH OLD -> NEW` for each release or commit that moved (*Laying out the repository*).
 - `tools/ooxml-check` – each Word template's parts checked against each other: content types, relationships, and the styles, lists and fonts each part names; `--pandoc` also checks the style ids pandoc's docx writer reads, and `--fonts DIR` that each style's face, in the template's styles and the glossary's, is one a TrueType file in `DIR` names, an East Asian face only where a style names one.
 - `tools/docx-render` – each Markdown document under the roots given rendered to DOCX by pandoc against a Word template, its code blocks left unhighlighted through `tools/docx-code`, a pandoc filter, and with `--character-styles` bold and italic in the template's character styles through `tools/docx-styles`, another, then finished by `tools/docx-finish` (*Rendering Markdown to DOCX*).
-- `tools/docx-finish` – a DOCX pandoc rendered against a Word template given the template's cover, its code blocks' text out of the inline code style, pandoc's highlighting styles that nothing uses left out and, each where its flag asks, each chapter on a new page, heading numbers, the title in the running header and its lists in the template's list styles; its docstring gives what the template must hold.
+- `tools/docx-finish` – a DOCX pandoc rendered against a Word template given the template's cover, its code blocks' text out of the inline code style, pandoc's highlighting styles that nothing uses left out and, each where its flag asks, each chapter on a new page, heading numbers, the author set, the title and author in the running header and its lists in the template's list styles; its docstring gives what the template must hold.
 
 Importable from a repository's own Python tests, with `tools/` on the path, as `bin/test` puts it:
 
@@ -32,7 +32,8 @@ A repository taking this one needs:
 - `git` with submodule support
 - GNU `make` 3.82 or later
 - `bash` 4.4 or later
-- for `make coverage` and `make docx`, `tar`, which unpacks their output on the host
+- for `make coverage` and `make docx`, `tar`, which unpacks their output on the host, and for `make docx` GNU `mv`, since `bin/build-docx --extract` moves each document with `-T`
+- for `make upgrade`, which runs on the host, the tools lib-shell-common's README lists for `docker/` under *Adding the library to a repository*: `docker/upgrade` drives the Docker daemon, and the upgrade scripts read and write the checkout's git state, which the image leaves out
 
 A repository takes this one at `lib/design-tools`, cloned recursively, since the runners use its own `lib/shell-common`:
 
@@ -138,7 +139,7 @@ This repository's `docker-compose.yml` holds the `preview`, `tooling`, `tooling_
 ln -s lib/design-tools/docker-compose.yml docker-compose.yml
 ```
 
-The `tooling`, `tooling_test` and `tooling_upgrade` services sit under the `test` profile, which `make build`, `make coverage`, `make format`, `make lint`, `make test` and `make upgrade-fonts` pass, and the `preview` service under the `preview` profile, which `make preview` passes, so a bare `docker compose up` starts no service. Every service runs from `test`, on the image's copy of the tree, and none mounts the whole tree. `tooling` runs `bin/format`, with the tree's own paths bound over its copy by `make format` (*Running the make targets*). `tooling_test` runs the gates and `bin/coverage` on its copy, with no mount and no network. `tooling_upgrade` has a network, for `make upgrade-fonts`. `preview` runs `bin/preview` with `src/` and `preview/` mounted read-only over its copy (*Previewing pages*).
+The `tooling`, `tooling_test` and `tooling_upgrade` services sit under the `test` profile, which `make build`, `make coverage`, `make lint`, `make test`, `make dotx`, `make docx` and the build step of `make upgrade-fonts` pass, and the `preview` service under the `preview` profile, which `make preview` passes, so a bare `docker compose up` starts no service; `make format` and the run step of `make upgrade-fonts` pass no profile but name their service, which Compose starts whatever its profile. Every service runs from `test`, on the image's copy of the tree, and none mounts the whole tree. `tooling` runs `bin/format`, with the tree's own paths bound over its copy by `make format` (*Running the make targets*). `tooling_test` runs the gates and `bin/coverage` on its copy, with no mount and no network, and with `http_proxy` naming an unreachable proxy, so a repository's test requesting a loopback server through urllib sets `no_proxy`, as this repository's tests do (`docker-compose.yml`). `tooling_upgrade` has a network, for `make upgrade-fonts`, which binds the tree's own paths over its copy as `make format` does, through lib-shell-common's `runner/format-host`. `preview` runs `bin/preview` with `src/` and `preview/` mounted read-only over its copy (*Previewing pages*).
 
 A repository whose YAML pass would cover `docker-compose.yml` leaves the link out of `yaml_files`, since the file is not its own and a rewrite through the link would reach only the image's copy, as with `docker_files` (*Linking the image*).
 
@@ -157,7 +158,7 @@ It leaves the link out of `dotenv_files`, since the file is not its own, as with
 What `bin/format` rewrites and `bin/lint` checks:
 
 - `svg_files` – Prettier, with its XML plugin, `@prettier/plugin-xml`, under the repository's own Prettier configuration.
-- `palette_args` – `tools/palette-generate`'s arguments, run after every other pass. The files it generates belong to this pass alone, so no other set names them: Prettier, for one, lowercases the hex colours the CSS keeps as the YAML writes them, and the JSON pass would sort the keys it keeps in the YAML's order, so format and lint would never agree.
+- `palette_args` – `tools/palette-generate`'s arguments, which `bin/format` runs after every other pass (`format_extra` in `bin/layer`). The files it generates belong to this pass alone, so no other set names them: Prettier, for one, lowercases the hex colours the CSS keeps as the YAML writes them, and the JSON pass would sort the keys it keeps in the YAML's order, so format and lint would never agree.
 
 What `bin/lint` checks only:
 
@@ -193,8 +194,10 @@ palette_args() {
     printf '%s\0' src/palette/palette.yml --prefix x --json src/palette/palette.json --css src/palette/palette.css
 }
 
+# The palette's CSS is palette-generate's alone, so Prettier never reaches it.
 css_files() {
-    files_sorted preview src -type f -name '*.css'
+    files_sorted preview src -type f -name '*.css' \
+        ! -path src/palette/palette.css
 }
 
 render_args() {
@@ -257,13 +260,13 @@ Node writes a process's data as it exits, so one ended by a signal it does not h
 
 `make preview` serves the tree for a look while editing (*Previewing pages*).
 
-`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed through, and records each release or commit that moved for the `Upgrade pins` commit; `make upgrade` runs it where `UPGRADE_STEPS` names it.
+`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed through and the tree's own paths bound over its copy through lib-shell-common's `runner/format-host`, so the files it writes in `src/fonts` reach the host, and records each release or commit that moved for the `Upgrade pins` commit; `make upgrade` runs it where `UPGRADE_STEPS` names it.
 
 `make upgrade` runs `upgrade-pre`, which moves the submodules and re-pins, then each of `UPGRADE_STEPS`, then `upgrade-post`, which builds, formats and tests, so a change that breaks the repository shows before the bump is committed, and commits the whole tree as `Upgrade pins`. It refuses to start on a tree with changes or untracked files, while a workflow proposal is pending, or while a record from an unfinished upgrade is left. Where a step of `UPGRADE_STEPS` stops, fix it, run it and each step after it again, then run `make upgrade-post`; where the build or tests fail, fix them and run `make upgrade-post`. Either way, `git add` any new file the record does not cover, since the commit refuses it. `make upgrade-discard` instead puts back what the upgrade moved.
 
 Every target works with no `.env`. Where one exists, it sets local options for Compose, read against the repository holding the link; `.env.example` lists each with its default:
 
-- `DC_BIND_USER`, empty by default, for the image's user; `0:0` where Docker is rootless, so that `make format` can write to the tree.
+- `DC_BIND_USER`, empty by default, for the image's user; `0:0` where Docker is rootless, so that `make format` and `make upgrade-fonts` can write to the tree.
 - `DC_GID` and `DC_UID`, the image user's ids, by default 1000; the host user's where Docker is rootful and those differ, with a rebuild.
 - `PYTEST_XDIST_AUTO_NUM_WORKERS`, the worker count for pytest-xdist's `-n auto` under `make test` and `make coverage`, where the repository's pytest configuration uses it; empty by default, for one worker for each CPU the container may use.
 - `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT`, where `make preview` publishes its port, by default `127.0.0.1` and `0`, a free port (*Previewing pages*).
@@ -353,9 +356,7 @@ This repository uses its own runners, services and make targets as a repository 
 
 ### Setting up a working copy
 
-Working on this repository needs what a repository taking it needs (*Adding the tools to a repository*), and:
-
-- for `make upgrade` and `make workflows-approve`, which run on the host, the tools lib-shell-common's README lists for `docker/` and `github/` under *Adding the library to a repository*: `docker/upgrade` drives the Docker daemon, and the upgrade scripts read and write the checkout's git state, which the image leaves out
+Working on this repository needs what a repository taking it needs (*Adding the tools to a repository*).
 
 ```sh
 git clone --recurse-submodules https://github.com/TiredPixel/lib-design-tools.git

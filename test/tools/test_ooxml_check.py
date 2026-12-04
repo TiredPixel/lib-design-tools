@@ -7,8 +7,10 @@ import re
 import struct
 import zipfile
 
+import docx_fixture
 import temp_tree
 import tools_loader
+import ttf_fixture
 
 ooxml_check = tools_loader.load("ooxml-check")
 
@@ -86,16 +88,12 @@ PARTS = {
 
 def font(family, subfamily):
     """A TrueType file holding only a name table naming FAMILY and SUBFAMILY."""
-    records = strings = b""
-    for name_id, text in ((1, family), (2, subfamily)):
-        encoded = text.encode("utf-16-be")
-        records += struct.pack(">6H", 3, 1, 0x409, name_id, len(encoded), len(strings))
-        strings += encoded
-    name = struct.pack(">3H", 0, 2, 6 + len(records)) + records + strings
-    return (
-        struct.pack(">4sH6x", b"\x00\x01\x00\x00", 1)
-        + struct.pack(">4sIII", b"name", 0, 28, len(name))
-        + name
+    return ttf_fixture.font(
+        {
+            b"name": ttf_fixture.name_table(
+                (3, 1, 0x409, 1, family), (3, 1, 0x409, 2, subfamily)
+            )
+        }
     )
 
 
@@ -111,17 +109,18 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
                 f'<Override PartName="/{re.escape(name)}"[^>]*/>', "", parts[TYPES]
             )
         path = self.root / "a.dotx"
-        with zipfile.ZipFile(path, "w") as archive:
-            for name, text in parts.items():
-                archive.writestr(name, text)
+        docx_fixture.write(path, parts)
         return path
 
-    def fonts(self):
-        """A directory of the regular and bold faces of A, as STYLES needs."""
-        fonts = self.root / "fonts"
+    def fonts(self, name="fonts", faces=(("A", "Regular"), ("A", "Bold"))):
+        """A directory NAME of FACES, each (family, subfamily) in FAMILY-SUBFAMILY.ttf.
+
+        By default, the regular and bold faces of A, as STYLES needs.
+        """
+        fonts = self.root / name
         fonts.mkdir()
-        for subfamily in ("Regular", "Bold"):
-            (fonts / f"A-{subfamily}.ttf").write_bytes(font("A", subfamily))
+        for family, subfamily in faces:
+            (fonts / f"{family}-{subfamily}.ttf").write_bytes(font(family, subfamily))
         return fonts
 
     def check(self, *arguments):
@@ -240,9 +239,7 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_a_face_turned_off_is_not_looked_for(self):
-        fonts = self.root / "fonts"
-        fonts.mkdir()
-        (fonts / "A-Regular.ttf").write_bytes(font("A", "Regular"))
+        fonts = self.fonts(faces=[("A", "Regular")])
         for value in ("0", "false", "off"):
             with self.subTest(value=value):
                 styles = STYLES.replace("<w:b/>", f'<w:b w:val="{value}"/>')
@@ -342,9 +339,7 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_each_style_face_is_shipped(self):
-        fonts = self.root / "fonts"
-        fonts.mkdir()
-        (fonts / "A-Regular.ttf").write_bytes(font("A", "Regular"))
+        fonts = self.fonts(faces=[("A", "Regular")])
         path = self.package()
         self.assertProblems(
             path,

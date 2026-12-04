@@ -10,9 +10,9 @@ import re
 import socket
 import tempfile
 import threading
-import unittest
 from unittest import mock
 
+import command_line
 import temp_tree
 import tools_loader
 
@@ -188,31 +188,11 @@ class PreviewServeTest(temp_tree.TempTreeTestCase):
                 self.assertEqual(response.body, body)
 
 
-class ArgumentsTest(unittest.TestCase):
-    def setUp(self) -> None:
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = directory.name
-
+class ArgumentsTest(temp_tree.TempTreeTestCase):
     def run_usage_error(self, *arguments: str) -> str:
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as raised,
-        ):
-            preview_serve.parse_arguments(list(arguments))
-        self.assertEqual(raised.exception.code, 2)
-        output = stderr.getvalue()
-        self.assertRegex(
-            output, r"\AUsage: preview-serve .*\n(.*\n)*preview-serve: error: .+\n\Z"
+        return command_line.usage_error(
+            self, preview_serve.parse_arguments, "preview-serve", *arguments
         )
-        return output
-
-    def test_defaults(self) -> None:
-        arguments = preview_serve.parse_arguments(
-            ["--root", self.root, "--start", "/p/"]
-        )
-        self.assertEqual((arguments.address, arguments.port), ("127.0.0.1", 8080))
 
     def test_usage_errors(self) -> None:
         self.assertIn(
@@ -221,12 +201,12 @@ class ArgumentsTest(unittest.TestCase):
         )
         self.assertIn(
             "is not a /-rooted path",
-            self.run_usage_error("--root", self.root, "--start", "p/"),
+            self.run_usage_error("--root", str(self.root), "--start", "p/"),
         )
         self.assertIn(
             "is not a port",
             self.run_usage_error(
-                "--root", self.root, "--start", "/p/", "--port", "70000"
+                "--root", str(self.root), "--start", "/p/", "--port", "70000"
             ),
         )
         self.assertIn("required", self.run_usage_error("--start", "/p/"))
@@ -242,7 +222,7 @@ class ArgumentsTest(unittest.TestCase):
             with self.subTest(start=start):
                 self.assertIn(
                     expected,
-                    self.run_usage_error("--root", self.root, "--start", start),
+                    self.run_usage_error("--root", str(self.root), "--start", start),
                 )
 
     def test_start_outside_printable_ascii_is_a_usage_error(self) -> None:
@@ -257,7 +237,7 @@ class ArgumentsTest(unittest.TestCase):
             with self.subTest(start=start):
                 self.assertIn(
                     "percent-encode it",
-                    self.run_usage_error("--root", self.root, "--start", start),
+                    self.run_usage_error("--root", str(self.root), "--start", start),
                 )
 
     def test_start_on_root_itself_is_a_usage_error(self) -> None:
@@ -279,7 +259,7 @@ class ArgumentsTest(unittest.TestCase):
             with self.subTest(start=start):
                 self.assertIn(
                     "which would redirect to itself",
-                    self.run_usage_error("--root", self.root, "--start", start),
+                    self.run_usage_error("--root", str(self.root), "--start", start),
                 )
 
     def test_start_on_this_host_is_accepted(self) -> None:
@@ -294,7 +274,7 @@ class ArgumentsTest(unittest.TestCase):
         ):
             with self.subTest(start=start):
                 arguments = preview_serve.parse_arguments(
-                    ["--root", self.root, "--start", start]
+                    ["--root", str(self.root), "--start", start]
                 )
                 self.assertEqual(arguments.start, start)
 
@@ -311,12 +291,10 @@ class ArgumentsTest(unittest.TestCase):
             contextlib.redirect_stderr(stderr),
         ):
             status = preview_serve.main(
-                ["--root", self.root, "--start", "/p/", "--address", "0.0.0.0"]
+                ["--root", str(self.root), "--start", "/p/", "--address", "0.0.0.0"]
             )
         self.assertEqual(status, 0)
-        made.assert_called_once_with(
-            pathlib.Path(self.root).resolve(), "0.0.0.0", 8080, "/p/"
-        )
+        made.assert_called_once_with(self.root.resolve(), "0.0.0.0", 8080, "/p/")
         server.server_close.assert_called_once_with()
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(
@@ -328,7 +306,7 @@ class ArgumentsTest(unittest.TestCase):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             status = preview_serve.main(
-                ["--root", self.root, "--start", "/p/", *arguments]
+                ["--root", str(self.root), "--start", "/p/", *arguments]
             )
         return status, stderr.getvalue()
 

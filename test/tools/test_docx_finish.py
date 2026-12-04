@@ -48,6 +48,7 @@ from docx_fixture import (
     styles_xml,
     svg_blip,
     template_parts,
+    titled,
     write,
 )
 
@@ -167,6 +168,12 @@ class Case(temp_tree.TempTreeTestCase):
             self.finish(**kw)
         self.assertIn(message, str(raised.exception))
         self.assertTrue(str(raised.exception).startswith("docx-finish: "))
+
+    def bare_refusal(self):
+        """The SystemExit that finishing the files as they stand, titled T, raises."""
+        with self.assertRaises(SystemExit) as raised:
+            finish.finish(self.out, self.template, "", "T", "", "", "")
+        return raised.exception
 
 
 class TestCover(Case):
@@ -1537,14 +1544,6 @@ def paragraph(style, *runs):
     return f'<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{"".join(runs)}</w:p>'
 
 
-def titled(body):
-    """pandoc's title block and table of contents, then `body` and the section."""
-    return (
-        '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>'
-        f"<w:sdt><w:sdtContent>TOC</w:sdtContent></w:sdt>{body}{SECT_BODY}"
-    )
-
-
 class TestCodeBlocks(Case):
     """Whatever the flags, code blocks lose the inline code style pandoc gives them."""
 
@@ -2440,6 +2439,13 @@ class TestCommandLine(Case):
     def required(self):
         return ["--input", self.out, "--template", self.template, "--title", "Ttl"]
 
+    def refuses_usage(self, *args):
+        """Run `main()` on `args`, asserting it exits as a usage error does."""
+        with self.assertRaises(SystemExit) as raised:
+            self.main(*args)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertTrue(self.stderr.startswith("Usage: docx-finish "), self.stderr)
+
     def test_puts_each_argument_in_its_own_place(self):
         self.main(
             *("--input", self.out, "--template", self.template),
@@ -2470,12 +2476,7 @@ class TestCommandLine(Case):
     def test_refuses_a_blank_author_before_reading_anything(self):
         for author in ("", " ", "\t \n"):
             with self.subTest(author=author):
-                with self.assertRaises(SystemExit) as raised:
-                    self.main(*self.required(), "--author", author)
-                self.assertEqual(raised.exception.code, 2)
-                self.assertTrue(
-                    self.stderr.startswith("Usage: docx-finish "), self.stderr
-                )
+                self.refuses_usage(*self.required(), "--author", author)
                 self.assertIn("the author is blank", self.stderr)
                 self.assertEqual(self.read("docProps/core.xml"), CORE_XML.encode())
 
@@ -2525,12 +2526,7 @@ class TestCommandLine(Case):
                 args = self.required()
                 at = args.index(missing)
                 del args[at : at + 2]
-                with self.assertRaises(SystemExit) as raised:
-                    self.main(*args)
-                self.assertEqual(raised.exception.code, 2)
-                self.assertTrue(
-                    self.stderr.startswith("Usage: docx-finish "), self.stderr
-                )
+                self.refuses_usage(*args)
 
     def test_refuses_a_blank_title_before_reading_anything(self):
         """The cover would show no title."""
@@ -2538,24 +2534,14 @@ class TestCommandLine(Case):
             with self.subTest(title=title):
                 args = self.required()
                 args[args.index("--title") + 1] = title
-                with self.assertRaises(SystemExit) as raised:
-                    self.main(*args)
-                self.assertEqual(raised.exception.code, 2)
-                self.assertTrue(
-                    self.stderr.startswith("Usage: docx-finish "), self.stderr
-                )
+                self.refuses_usage(*args)
                 self.assertIn("the title is blank", self.stderr)
-                with zipfile.ZipFile(self.out) as z:
-                    self.assertIn(b"<w:t>T</w:t>", z.read("word/document.xml"))
+                self.assertIn(b"<w:t>T</w:t>", self.read("word/document.xml"))
 
     def test_refuses_a_malformed_date_before_reading_anything(self):
-        with self.assertRaises(SystemExit) as raised:
-            self.main(*self.required(), "--date", "20260904")
-        self.assertEqual(raised.exception.code, 2)
-        self.assertTrue(self.stderr.startswith("Usage: docx-finish "), self.stderr)
+        self.refuses_usage(*self.required(), "--date", "20260904")
         self.assertIn("'20260904' is not a YYYY-MM-DD date", self.stderr)
-        with zipfile.ZipFile(self.out) as z:
-            self.assertIn(b"<w:t>T</w:t>", z.read("word/document.xml"))
+        self.assertIn(b"<w:t>T</w:t>", self.read("word/document.xml"))
 
 
 class TestRefusals(Case):
@@ -2787,11 +2773,9 @@ class TestRefusals(Case):
     def test_a_template_that_is_not_a_zip(self):
         write(self.out, output_parts())
         (self.root / "template.dotx").write_bytes(b"not a zip")
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+        refusal = self.bare_refusal()
         self.assertEqual(
-            str(raised.exception),
-            f"docx-finish: {self.template}: File is not a zip file",
+            str(refusal), f"docx-finish: {self.template}: File is not a zip file"
         )
 
     def corrupt_template(self, method, offset):
@@ -2821,10 +2805,9 @@ class TestRefusals(Case):
         ):
             with self.subTest(method):
                 self.corrupt_template(method, offset)
-                with self.assertRaises(SystemExit) as raised:
-                    finish.finish(self.out, self.template, "", "T", "", "", "")
+                refusal = self.bare_refusal()
                 self.assertRegex(
-                    str(raised.exception),
+                    str(refusal),
                     rf"^docx-finish: {re.escape(str(self.template))}: .*{message}",
                 )
 
@@ -2836,10 +2819,9 @@ class TestRefusals(Case):
         template = self.root / "template.dotx"
         data = template.read_bytes().replace("\u00f6".encode(), b"\xff\xfe")
         template.write_bytes(data)
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+        refusal = self.bare_refusal()
         self.assertRegex(
-            str(raised.exception),
+            str(refusal),
             rf"^docx-finish: {re.escape(str(self.template))}: 'utf-8' codec can't "
             "decode byte 0xff",
         )
@@ -2852,11 +2834,9 @@ class TestRefusals(Case):
                 z.writestr(name, data)
             with warnings.catch_warnings(action="ignore"):
                 z.writestr("word/styles.xml", "<w:styles/>")
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+        refusal = self.bare_refusal()
         self.assertEqual(
-            str(raised.exception),
-            f"docx-finish: {self.out} holds word/styles.xml twice",
+            str(refusal), f"docx-finish: {self.out} holds word/styles.xml twice"
         )
         self.assertEqual(
             sorted(p.name for p in self.root.iterdir()), ["out.docx", "template.dotx"]
@@ -2866,23 +2846,19 @@ class TestRefusals(Case):
         """The input is left as it was, and nothing beside it."""
         write(self.template, template_parts())
         write(self.out, output_parts())
-        with (
-            unittest.mock.patch.object(
-                finish.zipfile.ZipFile,
-                "writestr",
-                side_effect=OSError(28, "No space left on device"),
-            ),
-            self.assertRaises(SystemExit) as raised,
+        with unittest.mock.patch.object(
+            finish.zipfile.ZipFile,
+            "writestr",
+            side_effect=OSError(28, "No space left on device"),
         ):
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+            refusal = self.bare_refusal()
         self.assertEqual(
-            str(raised.exception), f"docx-finish: {self.out}: No space left on device"
+            str(refusal), f"docx-finish: {self.out}: No space left on device"
         )
         self.assertEqual(
             sorted(p.name for p in self.root.iterdir()), ["out.docx", "template.dotx"]
         )
-        with zipfile.ZipFile(self.out) as z:
-            self.assertIn(b"<w:t>T</w:t>", z.read("word/document.xml"))
+        self.assertIn(b"<w:t>T</w:t>", self.read("word/document.xml"))
 
     def test_a_document_whose_temporary_copy_cannot_be_removed(self):
         """The failure that stopped the run is the one reported."""
@@ -2897,11 +2873,10 @@ class TestRefusals(Case):
             unittest.mock.patch.object(
                 finish.os, "remove", side_effect=OSError(13, "Permission denied")
             ),
-            self.assertRaises(SystemExit) as raised,
         ):
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+            refusal = self.bare_refusal()
         self.assertEqual(
-            str(raised.exception), f"docx-finish: {self.out}: No space left on device"
+            str(refusal), f"docx-finish: {self.out}: No space left on device"
         )
 
     def test_a_temporary_copy_that_cannot_be_opened(self):
@@ -2910,19 +2885,14 @@ class TestRefusals(Case):
         write(self.out, output_parts())
         tmp = self.root / "out.docx.tmp"
         tmp.write_bytes(b"the user's")
-        with (
-            unittest.mock.patch.object(
-                finish,
-                "open",
-                create=True,
-                side_effect=PermissionError(13, "Permission denied", str(tmp)),
-            ),
-            self.assertRaises(SystemExit) as raised,
+        with unittest.mock.patch.object(
+            finish,
+            "open",
+            create=True,
+            side_effect=PermissionError(13, "Permission denied", str(tmp)),
         ):
-            finish.finish(self.out, self.template, "", "T", "", "", "")
-        self.assertEqual(
-            str(raised.exception), f"docx-finish: {tmp}: Permission denied"
-        )
+            refusal = self.bare_refusal()
+        self.assertEqual(str(refusal), f"docx-finish: {tmp}: Permission denied")
         self.assertEqual(tmp.read_bytes(), b"the user's")
 
     def test_a_temporary_copy_whose_place_a_directory_holds(self):
@@ -2930,17 +2900,15 @@ class TestRefusals(Case):
         write(self.out, output_parts())
         tmp = self.root / "out.docx.tmp"
         tmp.mkdir()
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
-        self.assertEqual(str(raised.exception), f"docx-finish: {tmp}: Is a directory")
+        refusal = self.bare_refusal()
+        self.assertEqual(str(refusal), f"docx-finish: {tmp}: Is a directory")
         self.assertTrue(tmp.is_dir())
 
     def test_an_input_that_is_missing(self):
         write(self.template, template_parts())
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+        refusal = self.bare_refusal()
         self.assertEqual(
-            str(raised.exception), f"docx-finish: {self.out}: No such file or directory"
+            str(refusal), f"docx-finish: {self.out}: No such file or directory"
         )
 
     def test_output_with_no_toc_to_anchor_on(self):

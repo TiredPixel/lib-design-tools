@@ -7,27 +7,23 @@ import textwrap
 
 import temp_tree
 import tools_loader
+from bash_trace import traced
+from child import WAIT_S
 
 USAGE = "Usage: palette-generate YAML --prefix P --json OUT --css OUT [--check]\n"
 
-# Set by kcov under bin/coverage. The trace descriptor BASH_XTRACEFD names is not open
-# here, since xdist starts its workers without it, so a child bash given these variables
-# would write its trace, and a complaint, into the stderr tested.
-KCOV_TRACING = ("BASH_ENV", "BASH_XTRACEFD")
-
 
 def run(*args, cwd, env=None):
-    environment = {k: v for k, v in os.environ.items() if k not in KCOV_TRACING}
+    environment, fds = traced({**os.environ, **(env or {})})
     return subprocess.run(
         [str(tools_loader.TOOLS / "palette-generate"), *args],
         cwd=cwd,
-        env={**environment, **(env or {})},
+        env=environment,
+        pass_fds=fds,
         capture_output=True,
         text=True,
         check=False,
-        # Generous, so a hung child fails the test rather than stalling a worker; not a
-        # measure of how long it should take.
-        timeout=300,
+        timeout=WAIT_S,
     )
 
 

@@ -6,7 +6,7 @@
 
 # shellcheck disable=SC2154 # Set by runner/core, which sources bin/settings.
 design_tools=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
-# shellcheck disable=SC2034 # Read by the scripts that source this file.
+# Also read by the scripts that source this file.
 tools=$design_tools/tools
 
 # Prettier resolves a plugin named as a package from the working directory, the

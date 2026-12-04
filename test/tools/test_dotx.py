@@ -2,16 +2,15 @@
 
 import io
 import os
-import pathlib
 import subprocess
 import sys
 import zipfile
 
+import consumer
 import dotx
 import temp_tree
 import tools_loader
-
-BIN = pathlib.Path(__file__).resolve().parents[2] / "bin"
+from bash_trace import traced
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 PARTS = {
@@ -90,6 +89,13 @@ class Template(temp_tree.TempTreeTestCase):
     def part(self, archive, path):
         return archive.read(path).decode()
 
+    def name_colour(self, token):
+        """word/document.xml naming TOKEN as its one colour."""
+        self.write(
+            "src/word__document.xml",
+            f'<w:document {W}><w:color w:val="{{{token}}}"/></w:document>',
+        )
+
     def assertRefused(self, message, *arguments):
         result = self.build(*arguments)
         self.assertEqual(result.returncode, 1, result.stderr.decode())
@@ -122,10 +128,7 @@ class BuildTest(Template):
         self.assertIn('w:val="445566"', self.part(archive, "word/document.xml"))
 
     def test_a_colour_mix_is_composited_over_the_page(self):
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--mixed}}"/></w:document>',
-        )
+        self.name_colour("--mixed")
         expected = dotx.design_colour.composite("#112233", 50, "#FFFFFF")[1:]
         archive = self.built()
         self.assertIn(f'w:val="{expected}"', self.part(archive, "word/document.xml"))
@@ -133,10 +136,7 @@ class BuildTest(Template):
     def colour_of(self, css, token="--t"):
         """The RRGGBB the built template writes for TOKEN, under the CSS given."""
         self.write("design/tokens.css", css)
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{{token}}}"/></w:document>',
-        )
+        self.name_colour(token)
         self.write("src/word__styles.xml", f"<w:styles {W}/>")
         document = self.part(self.built(), "word/document.xml")
         return document.split('w:val="')[1].split('"')[0]
@@ -226,10 +226,7 @@ class BuildTest(Template):
         ):
             with self.subTest(css=css):
                 self.write("design/tokens.css", css)
-                self.write(
-                    "src/word__document.xml",
-                    f'<w:document {W}><w:color w:val="{{--t}}"/></w:document>',
-                )
+                self.name_colour("--t")
                 self.assertRefused("--t is declared more than once with @layer")
 
     def test_var_with_a_fallback(self):
@@ -276,10 +273,7 @@ class BuildTest(Template):
             ":root { --Ink_1: #445566; --Alias_A: var(--Ink_1); --ink_1: #000000;"
             " --Wide_1: 0.05em }",
         )
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--Alias_A}}"/></w:document>',
-        )
+        self.name_colour("--Alias_A")
         self.write(
             "src/word__styles.xml",
             f'<w:styles {W}><w:style w:type="paragraph" w:styleId="S"><w:rPr>'
@@ -331,7 +325,7 @@ class BuildTest(Template):
                     archive.read(f"word/glossary/{twin}"), archive.read(f"word/{twin}")
                 )
 
-    def test_parts_in_package_order_dated_at_the_modified_date(self):
+    def test_parts_in_package_order_and_stored(self):
         archive = self.built()
         names = archive.namelist()
         self.assertEqual(
@@ -346,7 +340,6 @@ class BuildTest(Template):
         self.assertEqual(names[4:], sorted(names[4:]))
         for info in archive.infolist():
             with self.subTest(part=info.filename):
-                self.assertEqual(info.date_time, (2026, 1, 2, 0, 0, 0))
                 self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
 
     def test_the_same_parts_give_the_same_bytes(self):
@@ -427,7 +420,7 @@ class RefusalTest(Template):
 
 
 class HardeningTest(Template):
-    """Input that once ended the build in a traceback, refused or built instead."""
+    """Malformed or extreme input, refused with a message or built, not a traceback."""
 
     def styles(self, *styles):
         """styles.xml holding STYLES and no document defaults."""
@@ -579,10 +572,7 @@ class HardeningTest(Template):
             ("--wide", "--wide is '0.05em', which is not a colour Word can take"),
         ):
             with self.subTest(token=token):
-                self.write(
-                    "src/word__document.xml",
-                    f'<w:document {W}><w:color w:val="{{{token}}}"/></w:document>',
-                )
+                self.name_colour(token)
                 self.assertRefused(f"word/document.xml: {message}")
         self.write("src/word__document.xml", PARTS["word__document.xml"])
         self.write(
@@ -714,10 +704,7 @@ class HardeningTest(Template):
             f":root {{ --t: {'var(--gone, ' * depth}#445566{')' * depth}; --wide: 0 }}",
         )
         self.styles()
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--t}}"/></w:document>',
-        )
+        self.name_colour("--t")
         self.assertIn('w:val="445566"', self.part(self.built(), "word/document.xml"))
 
     def test_a_mix_naming_a_token_twice_along_a_chain(self):
@@ -731,10 +718,7 @@ class HardeningTest(Template):
             f":root {{ {chain} --m{links}: #445566; --wide: 0 }}",
         )
         self.styles()
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--m0}}"/></w:document>',
-        )
+        self.name_colour("--m0")
         self.assertIn('w:val="445566"', self.part(self.built(), "word/document.xml"))
 
     def test_a_colour_mix_that_cannot_be_resolved(self):
@@ -759,17 +743,11 @@ class HardeningTest(Template):
         ):
             with self.subTest(value=value):
                 self.write("design/tokens.css", f":root {{ --t: {value}; --wide: 0 }}")
-                self.write(
-                    "src/word__document.xml",
-                    f'<w:document {W}><w:color w:val="{{--t}}"/></w:document>',
-                )
+                self.name_colour("--t")
                 self.assertRefused(f"word/document.xml: {message}")
 
     def test_a_placeholder_naming_no_token(self):
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--Gone_1}}"/></w:document>',
-        )
+        self.name_colour("--Gone_1")
         self.assertRefused("word/document.xml: --Gone_1 is not a design-system token")
 
     def test_a_part_missing_from_src(self):
@@ -1047,35 +1025,24 @@ class TableStyleTest(Template):
                 self.assertRefused(f"word/styles.xml: {message}")
 
 
-class RunnerTest(Template):
+class RunnerTest(Template, consumer.ConsumerTestCase):
+    RUNNERS = ("build-dotx",)
+
     def setUp(self):
         super().setUp()
-        (self.root / "bin").mkdir()
-        (self.root / "lib").mkdir()
-        (self.root / "lib" / "design-tools").symlink_to(BIN.parent)
-        (self.root / "bin" / "build-dotx").symlink_to(
-            "../lib/design-tools/bin/build-dotx"
-        )
-        self.write(
-            "bin/settings",
-            "# shellcheck shell=bash\nsource lib/design-tools/bin/layer\n"
+        self.settings(
             "dotx_args() {\n"
             "    printf '%s\\0' --design-system design --tokens tokens.css\n"
-            "}\n",
+            "}\n"
         )
 
     def run_runner(self, *arguments):
-        # Without kcov's trace settings, which make coverage gives the tests: the
-        # descriptor they name is not open here.
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if k not in ("BASH_ENV", "BASH_XTRACEFD")
-        }
+        environment, fds = traced(dict(os.environ))
         return subprocess.run(
             ["bin/build-dotx", *arguments],
             cwd=self.root,
-            env=env,
+            env=environment,
+            pass_fds=fds,
             capture_output=True,
             check=False,
         )

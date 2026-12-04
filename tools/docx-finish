@@ -6,9 +6,9 @@ not its body, which is a letterhead and has no place in a document. This puts th
 template's cover in place of pandoc's plain title block, takes the inline code style off
 code blocks, leaves out the styles pandoc writes for highlighting code that nothing uses
 and, each where its flag asks, starts each chapter on a new page, numbers the headings,
-shows the title in the running header and puts lists in the template's list styles.
-Pandoc's title block is everything in the body before its first content control, the
-table of contents', so the document must be rendered with --toc.
+sets the author, shows the title and author in the running header and puts lists in the
+template's list styles. Pandoc's title block is everything in the body before its first
+content control, the table of contents', so the document must be rendered with --toc.
 
 A template lacking what a step needs stops the run, as does one holding what the step
 cannot carry into the document, since every document is finished from the same few
@@ -376,6 +376,66 @@ def run(like, value):
     return r
 
 
+def show(texts, value):
+    """The first w:t in `texts` given `value`, and every later one emptied."""
+    set_text(texts[0], value)
+    for t in texts[1:]:
+        set_text(t, "")
+
+
+def clear_paragraph(p):
+    """Every child of the paragraph `p` but its w:pPr removed."""
+    for c in list(p.childNodes):
+        if not is_element(c, "pPr"):
+            p.removeChild(c)
+
+
+def drop_run_style(rstyle):
+    """The w:rStyle `rstyle` removed, and its w:rPr with it where left empty."""
+    rpr = rstyle.parentNode
+    rpr.removeChild(rstyle)
+    if not any(c.nodeType == c.ELEMENT_NODE for c in rpr.childNodes):
+        rpr.parentNode.removeChild(rpr)
+
+
+def insert_before_any(parent, new, following):
+    """`new` put in `parent` before its first child named in `following`, else last.
+
+    `following` names, by local name, the children the schema puts after `new`.
+    """
+    later = next(
+        (
+            c
+            for c in parent.childNodes
+            if c.nodeType == c.ELEMENT_NODE and c.localName in following
+        ),
+        None,
+    )
+    parent.insertBefore(new, later)
+
+
+def root_prefix(root, uri, default, clash):
+    """The prefix `root` binds to `uri`, declared there as `default` where none is.
+
+    Where `root` already binds `default` to another namespace, the run stops with the
+    message `clash`.
+    """
+    prefix = next(
+        (
+            a.localName
+            for a in root.attributes.values()
+            if a.namespaceURI == XMLNS and a.prefix == "xmlns" and a.value == uri
+        ),
+        None,
+    )
+    if prefix is not None:
+        return prefix
+    if root.hasAttributeNS(XMLNS, default):
+        fail(clash)
+    root.setAttributeNS(XMLNS, f"xmlns:{default}", uri)
+    return default
+
+
 def read_zip(path):
     """A package's part names, in order, and each part's bytes.
 
@@ -545,9 +605,7 @@ def empty_in_place(gone):
     leaves is the one the template gave it.
     """
     if is_element(gone, "p"):
-        for c in list(gone.childNodes):
-            if not is_element(c, "pPr"):
-                gone.removeChild(c)
+        clear_paragraph(gone)
         return
     p = make(gone, "p")
     first = next((e for e in walk(gone) if is_element(e, "p")), None)
@@ -626,18 +684,13 @@ def fill_controls(body, values):
                 fail(f"template's cover {other} would go with its empty {key}")
         leave_out(gone, body)
     for sdt, key, texts in kept:
-        set_text(texts[0], values[key])
-        for t in texts[1:]:
-            set_text(t, "")
+        show(texts, values[key])
         props = child(sdt, "sdtPr")
         for shown in children(props, "showingPlcHdr"):
             props.removeChild(shown)
         for style in [e for e in walk(sdt) if is_element(e, "rStyle")]:
             if val(style) == PLACEHOLDER_STYLE:
-                rpr = style.parentNode
-                rpr.removeChild(style)
-                if not any(c.nodeType == c.ELEMENT_NODE for c in rpr.childNodes):
-                    rpr.parentNode.removeChild(rpr)
+                drop_run_style(style)
 
 
 def under_fallback(node, top):
@@ -673,9 +726,7 @@ def fill_version_line(body, line):
     for meta in metas:
         if any(is_element(e, "sdt") for e in walk(meta)):
             fail("template's cover Meta paragraph holds a content control")
-        for c in list(meta.childNodes):
-            if not is_element(c, "pPr"):
-                meta.removeChild(c)
+        clear_paragraph(meta)
         meta.appendChild(run(meta, line))
 
 
@@ -791,19 +842,12 @@ def declare(root, needed, ignorable):
     listed = [prefix for prefix in added if prefix in ignorable]
     if not listed:
         return
-    mc = next(
-        (
-            a.localName
-            for a in root.attributes.values()
-            if a.namespaceURI == XMLNS and a.prefix == "xmlns" and a.value == MC
-        ),
-        None,
+    mc = root_prefix(
+        root,
+        MC,
+        "mc",
+        "the document binds mc to another namespace than markup compatibility",
     )
-    if mc is None:
-        if root.hasAttributeNS(XMLNS, "mc"):
-            fail("the document binds mc to another namespace than markup compatibility")
-        mc = "mc"
-        root.setAttributeNS(XMLNS, "xmlns:mc", MC)
     current = root.getAttributeNS(MC, "Ignorable").split()
     root.setAttributeNS(MC, f"{mc}:Ignorable", " ".join(current + listed))
 
@@ -850,21 +894,29 @@ def cover(tdata, template, values, line):
     return body, glossary_rels, needed, ignorable
 
 
-def content_type(types, name):
-    """The content type a package's [Content_Types].xml gives a part, or None."""
-    ext = posixpath.splitext(name)[1].removeprefix(".").lower()
+def default_type(types, ext):
+    """The content type the last Default for the extension `ext` gives, or None."""
     by_ext = None
     for e in types.documentElement.childNodes:
-        if e.nodeType != e.ELEMENT_NODE:
-            continue
         if (
-            e.localName == "Override"
+            e.nodeType == e.ELEMENT_NODE
+            and e.localName == "Default"
+            and e.getAttribute("Extension").lower() == ext.lower()
+        ):
+            by_ext = e.getAttribute("ContentType")
+    return by_ext
+
+
+def content_type(types, name):
+    """The content type a package's [Content_Types].xml gives a part, or None."""
+    for e in types.documentElement.childNodes:
+        if (
+            e.nodeType == e.ELEMENT_NODE
+            and e.localName == "Override"
             and e.getAttribute("PartName").lower() == ("/" + name).lower()
         ):
             return e.getAttribute("ContentType")
-        if e.localName == "Default" and e.getAttribute("Extension").lower() == ext:
-            by_ext = e.getAttribute("ContentType")
-    return by_ext
+    return default_type(types, posixpath.splitext(name)[1].removeprefix("."))
 
 
 def carry_images(body, glossary_rels, tdata, template, odata, names, path):
@@ -936,12 +988,7 @@ def add_part(odata, names, types, name, data, kind):
         return
     root = types.documentElement
     ext = posixpath.splitext(name)[1].removeprefix(".")
-    declared = any(
-        e.nodeType == e.ELEMENT_NODE
-        and e.localName == "Default"
-        and e.getAttribute("Extension").lower() == ext.lower()
-        for e in root.childNodes
-    )
+    declared = default_type(types, ext) is not None
     if ext and not declared:
         entry = types.createElementNS(root.namespaceURI, "Default")
         entry.setAttribute("Extension", ext)
@@ -1146,15 +1193,7 @@ def tie_heading_numbers(styles, numbering, new_page):
         else:
             ppr = make(target, "pPr")
             ppr.appendChild(numpr)
-            later = next(
-                (
-                    c
-                    for c in target.childNodes
-                    if c.nodeType == c.ELEMENT_NODE and c.localName in AFTER_STYLE_PPR
-                ),
-                None,
-            )
-            target.insertBefore(ppr, later)
+            insert_before_any(target, ppr, AFTER_STYLE_PPR)
 
 
 def style_named(styles, kind, name):
@@ -1207,9 +1246,7 @@ def plain_code_blocks(stories, styles):
                 rpr = named.parentNode
                 if val(named) != verbatim or not is_element(rpr.parentNode, "r"):
                     continue
-                rpr.removeChild(named)
-                if not any(c.nodeType == c.ELEMENT_NODE for c in rpr.childNodes):
-                    rpr.parentNode.removeChild(rpr)
+                drop_run_style(named)
                 changed.add(name)
     return changed
 
@@ -1419,16 +1456,19 @@ def template_lists(styles, lists):
     second = lists.level(num_id, 1)
     if second is None:
         fail(f"template's {style_id} list has no second level for nested lists")
-    second_style = (
-        "ListNumber2"
-        if any(
-            s.getAttributeNS(W, "styleId") == "ListNumber2"
-            for s in children(styles.documentElement, "style")
-        )
-        else style_id
-    )
+    second_style = "ListNumber2" if "ListNumber2" in style_ids(styles) else style_id
     found["number", 1] = (second_style, num_id, 1, second)
     return found
+
+
+def level_format(lvl):
+    """A list level's w:numFmt and w:lvlText, decimal and empty where it lacks one."""
+    kind = child(lvl, "numFmt")
+    shown = child(lvl, "lvlText")
+    return (
+        "decimal" if kind is None else val(kind),
+        "" if shown is None else val(shown),
+    )
 
 
 def list_kind(lvl, ilvl):
@@ -1439,10 +1479,7 @@ def list_kind(lvl, ilvl):
     stand indented under the item's text. Numbers are decimal and closed by a full
     stop, as "1."; any other form is None.
     """
-    kind = child(lvl, "numFmt")
-    kind = "decimal" if kind is None else val(kind)
-    shown = child(lvl, "lvlText")
-    shown = "" if shown is None else val(shown)
+    kind, shown = level_format(lvl)
     if kind == "bullet":
         return "bullet" if shown.strip() else "continued"
     if kind == "decimal" and shown == f"%{ilvl + 1}.":
@@ -1476,15 +1513,7 @@ def indent(p, lvl, sides, prefix, missing):
     own = child(ppr, "ind")
     if own is None:
         own = make(ppr, "ind")
-        later = next(
-            (
-                c
-                for c in ppr.childNodes
-                if c.nodeType == c.ELEMENT_NODE and c.localName in AFTER_IND
-            ),
-            None,
-        )
-        ppr.insertBefore(own, later)
+        insert_before_any(ppr, own, AFTER_IND)
     for side in sides:
         own.setAttributeNS(W, f"{prefix}:{side}", ind.getAttributeNS(W, side))
 
@@ -1572,10 +1601,7 @@ def restyle_lists(stories, styles, numbering):
                 )
                 continue
             if kind is None:
-                shown = child(lvl, "lvlText")
-                shown = "" if shown is None else val(shown)
-                numbered = child(lvl, "numFmt")
-                numbered = "decimal" if numbered is None else val(numbered)
+                numbered, shown = level_format(lvl)
                 fail(
                     f"{item} is numbered {numbered} as {shown!r}, which the "
                     "template's lists cannot show"
@@ -1733,9 +1759,7 @@ def fill_simple_field(simple, value):
     """A w:fldSimple's result, the runs it holds, made to show `value`."""
     texts = [e for e in walk(simple) if is_element(e, "t")]
     if texts:
-        set_text(texts[0], value)
-        for t in texts[1:]:
-            set_text(t, "")
+        show(texts, value)
         return
     simple.appendChild(run(simple, value))
 
@@ -1752,9 +1776,7 @@ def fill_field(nodes, sep, end, value, what="title"):
     result = nodes[sep + 1 : end]
     texts = [e for e in result if is_element(e, "t")]
     if texts:
-        set_text(texts[0], value)
-        for t in texts[1:]:
-            set_text(t, "")
+        show(texts, value)
         return
     # Nothing between the separator's run and the end's, but the end's run's formatting.
     end_run = nodes[end].parentNode
@@ -1785,19 +1807,9 @@ def set_author(core, author):
     if creators:
         set_text(creators[0], author)
         return
-    prefix = next(
-        (
-            a.localName
-            for a in root.attributes.values()
-            if a.namespaceURI == XMLNS and a.prefix == "xmlns" and a.value == DC
-        ),
-        None,
+    prefix = root_prefix(
+        root, DC, "dc", f"{CORE} binds dc to another namespace than Dublin Core"
     )
-    if prefix is None:
-        if root.hasAttributeNS(XMLNS, "dc"):
-            fail(f"{CORE} binds dc to another namespace than Dublin Core")
-        prefix = "dc"
-        root.setAttributeNS(XMLNS, "xmlns:dc", DC)
     creator = core.createElementNS(DC, f"{prefix}:creator")
     set_text(creator, author)
     root.appendChild(creator)

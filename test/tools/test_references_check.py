@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import pathlib
 import re
-import subprocess
 import tempfile
 import unittest
 
+import command_line
 import temp_tree
 import tools_loader
 
@@ -26,25 +24,12 @@ class ReferencesTestCase(temp_tree.TempTreeTestCase):
         (self.root / "site/empty").mkdir()
 
     def run_main(self, *arguments: str) -> tuple[int, str]:
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            status = references_check.main(list(arguments))
-        return status, stderr.getvalue()
+        return command_line.run_main(references_check.main, *arguments)
 
     def run_usage_error(self, *arguments: str) -> str:
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            references_check.main(list(arguments))
-        self.assertEqual(caught.exception.code, 2)
-        output = stderr.getvalue()
-        self.assertRegex(
-            output,
-            r"\AUsage: references-check .*\n(.*\n)*references-check: error: .+\n\Z",
+        return command_line.usage_error(
+            self, references_check.main, "references-check", *arguments
         )
-        return output
 
     def html_problems(
         self, markup: str, require_integrity: bool = False, no_external: bool = False
@@ -465,7 +450,7 @@ class HtmlTest(ReferencesTestCase):
             self.root,
             False,
             False,
-            references_check.Exemptions(),
+            frozenset(),
         )
         parser.feed("<style>")
         split = css.index("missing") + 3
@@ -997,17 +982,8 @@ class MainTest(ReferencesTestCase):
 
     def test_runs_as_a_command(self) -> None:
         page = self.write("site/p.html", '<img src="gone.png">')
-        result = subprocess.run(
-            [
-                str(tools_loader.TOOLS / "references-check"),
-                *("--root", str(self.root), str(page)),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+        result = command_line.run_command(
+            "references-check", "--root", str(self.root), str(page)
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
