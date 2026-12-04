@@ -14,8 +14,9 @@ files' names start with, then a hyphen; its GitHub repository; and either
 folder in it. A licence is named the prefix, a hyphen and the publisher's own name for
 it, such as Spectral-OFL.txt for the publisher's OFL.txt.
 
-A family with [family.directories] follows its publisher's latest release, its table
-naming the directory holding each kind of font in the release's .zip assets, by suffix;
+A family with [family.directories] follows its publisher's latest release, one release
+for every family following the repository, its table naming the directory holding each
+kind of font in the release's .zip assets, by suffix;
 licences-from-repository is true where its licence is taken from the repository's root
 at the release's tag. A font, a file whose name ends in one of those suffixes, is the
 one file carrying its name in such a directory, at any depth; any other file is a
@@ -292,11 +293,9 @@ def repository_file(fetch, repository, tag, name):
     return fetch(url, "application/octet-stream")
 
 
-def release_files(fetch, family, names):
-    """The latest release's tag, and the content of each of NAMES it gives."""
-    tag, archives = latest(fetch, family.repository)
+def release_files(fetch, family, names, tag, archives):
+    """The content of each of NAMES the release at TAG gives, ARCHIVES its archives."""
     release = f"{family.repository} {tag}"
-    print(f"{PROGRAM}: {release}: the latest release", file=sys.stderr)
     contents = {}
     for name in names:
         directory_in_archive = family.directory(name)
@@ -314,7 +313,7 @@ def release_files(fetch, family, names):
                 contents[name] = repository_file(fetch, family.repository, tag, own)
             except Refusal as refusal:
                 raise Refusal(f"{missing}, and {refusal}") from refusal
-    return tag, contents
+    return contents
 
 
 def newest_commit(fetch, repository, path):
@@ -369,10 +368,20 @@ def upgrade(directory, fetch):
 
     contents = {}
     pins = {}
+    archives = {}
     for family, family_names in by_family.items():
         if family.path is None:
-            pins[family.key], family_contents = release_files(
-                fetch, family, family_names
+            # Once for each repository, so families sharing it take one release's files.
+            if family.key not in pins:
+                pins[family.key], archives[family.key] = latest(
+                    fetch, family.repository
+                )
+                print(
+                    f"{PROGRAM}: {family.key} {pins[family.key]}: the latest release",
+                    file=sys.stderr,
+                )
+            family_contents = release_files(
+                fetch, family, family_names, pins[family.key], archives[family.key]
             )
         else:
             # Once for each folder, so families sharing it take one commit's files.

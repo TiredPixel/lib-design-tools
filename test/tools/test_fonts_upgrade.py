@@ -366,6 +366,47 @@ class UpgradeTest(ReleaseFonts):
         self.assertEqual((status, stdout), (0, ""), stderr)
         self.assertEqual(self.contents(), before)
 
+    def test_takes_one_release_for_families_sharing_a_repository(self):
+        families = FAMILIES.replace(f'"{MONO}"', f'"{SANS}"')
+        (self.directory / "families.toml").write_text(families)
+        held = {SERIF: HELD[SERIF], SANS: HELD[SANS]}
+        (self.directory / "RELEASES").write_text(self.releases(held))
+        self.github.release(
+            SANS,
+            "v1.100",
+            {
+                "a.zip": (
+                    archive(
+                        {
+                            "LICENCE.txt": self.new["ExampleSans-LICENCE.txt"],
+                            "ttf/ExampleSans-Regular.ttf": self.new[
+                                "ExampleSans-Regular.ttf"
+                            ],
+                            "webfont/ExampleSansMono-Bold.woff2": self.new[
+                                "ExampleSansMono-Bold.woff2"
+                            ],
+                        }
+                    ),
+                    None,
+                )
+            },
+        )
+        status, stdout, stderr = self.run_main()
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(
+            stdout.splitlines(),
+            [f"{SANS} v1.006 -> v1.100", f"{SERIF} 4.004R -> 4.005R"],
+        )
+        self.assertEqual(
+            stderr.count(f"fonts-upgrade: {SANS} v1.100: the latest release"), 1
+        )
+        asked = [url for url, _ in self.github.asked]
+        self.assertEqual(asked.count(f"{API}/repos/{SANS}/releases/latest"), 1)
+        self.assertEqual(
+            (self.directory / "ExampleSansMono-Bold.woff2").read_bytes(),
+            self.new["ExampleSansMono-Bold.woff2"],
+        )
+
     def test_skips_assets_that_are_not_archives(self):
         self.run_main()
         self.assertNotIn(
