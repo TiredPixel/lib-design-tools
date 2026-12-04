@@ -917,6 +917,7 @@ def parts(
     ``logo`` is the SVG and the PNG rendered from it.
     """
     built = {}
+    written_literals = {}
     try:
         files = sorted(source.iterdir())
     except OSError as error:
@@ -926,8 +927,19 @@ def parts(
         for twin in GLOSSARY_TWINS:
             if path == f"word/glossary/{twin}":
                 raise BuildError(f"{path} is built from word/{twin}")
+        part = read_part(file)
+        written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
-        built[path] = resolve(path, read_part(file), declared, allowed).encode()
+        built[path] = resolve(path, part, declared, allowed).encode()
+    # An exemption nothing writes is refused like an unused suppression, so a
+    # mistyped or stale one is caught rather than left to hide a later literal.
+    unused = [
+        f"{path}={hex_colour}"
+        for path, allowed in sorted(literals.items())
+        for hex_colour in sorted(allowed - written_literals.get(path, set()))
+    ]
+    if unused:
+        raise BuildError(f"unused --literal {', '.join(unused)}")
     for twin in GLOSSARY_TWINS:
         built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
     if logo is not None:

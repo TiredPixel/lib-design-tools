@@ -399,6 +399,28 @@ class RefusalTest(Template):
             "word/styles.xml=ABCDEF",
         )
 
+    def test_a_literal_for_a_part_not_in_src(self):
+        self.assertRefused(
+            "unused --literal word/theme/thme1.xml=838486",
+            *ARGUMENTS,
+            "--literal",
+            "word/theme/thme1.xml=838486",
+        )
+
+    def test_a_literal_its_part_never_writes(self):
+        self.write(
+            "src/word__document.xml",
+            f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
+        )
+        self.assertRefused(
+            "unused --literal word/document.xml=123456",
+            *ARGUMENTS,
+            "--literal",
+            "word/document.xml=ABCDEF",
+            "--literal",
+            "word/document.xml=123456",
+        )
+
     def test_a_modified_date_not_at_midnight_utc(self):
         for value in (
             "2026-01-02T00:00:01Z",
