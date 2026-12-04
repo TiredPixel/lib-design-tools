@@ -6,6 +6,7 @@ import subprocess
 import sys
 import zipfile
 
+import command_line
 import consumer
 import dotx
 import temp_tree
@@ -456,9 +457,17 @@ class RefusalTest(Template):
         self.assertRefused("src/word__footer1.xml: not UTF-8")
 
     def test_an_argument_that_is_not_part_and_colour(self):
-        result = self.build(*ARGUMENTS, "--literal", "word/document.xml")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn(b"is not PART=RRGGBB", result.stderr)
+        self.assertIn(
+            "is not PART=RRGGBB",
+            command_line.usage_error(
+                self,
+                dotx.arguments,
+                "build-dotx",
+                *ARGUMENTS,
+                "--literal",
+                "word/document.xml",
+            ),
+        )
 
 
 class HardeningTest(Template):

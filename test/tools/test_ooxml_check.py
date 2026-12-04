@@ -8,6 +8,7 @@ import struct
 import warnings
 import zipfile
 
+import command_line
 import docx_fixture
 import temp_tree
 import tools_loader
@@ -141,6 +142,12 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
 
     def test_a_consistent_template_passes(self):
         self.assertProblems(self.package())
+
+    def test_no_template_is_a_usage_error(self):
+        self.assertIn(
+            "required: TEMPLATE",
+            command_line.usage_error(self, ooxml_check.main, "ooxml-check"),
+        )
 
     def test_a_template_that_is_no_regular_file(self):
         status, lines = self.check(pathlib.Path("/dev/zero"))

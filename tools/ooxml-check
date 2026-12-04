@@ -28,6 +28,7 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+import design_render
 import design_ttf
 
 CONTENT_TYPES = "[Content_Types].xml"
@@ -489,7 +490,9 @@ def styles_face_problems(path, root, faces):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="ooxml-check", description=__doc__.split("\n\n")[0]
+        formatter_class=design_render.UsageFormatter,
+        prog="ooxml-check",
+        description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("--fonts", type=pathlib.Path, metavar="DIR")
     parser.add_argument("--pandoc", action="store_true")

@@ -971,6 +971,7 @@ def literal(value: str) -> tuple[str, str]:
 
 def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
+        formatter_class=design_render.UsageFormatter,
         prog="build-dotx",
         description="Assemble a Word template from src/ and a design system.",
     )
