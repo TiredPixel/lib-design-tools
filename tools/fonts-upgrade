@@ -142,8 +142,11 @@ def read(path, binary=False):
 def read_families(directory):
     """The families families.toml names, in its order."""
     path = directory / FAMILIES
-    # TOML is UTF-8 whatever the locale.
-    table = tomllib.loads(read(path, binary=True).decode())
+    try:
+        # TOML is UTF-8 whatever the locale.
+        table = tomllib.loads(read(path, binary=True).decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Refusal(f"{path}: {error}") from error
     if not table.get("family"):
         raise Refusal(f"{path}: no [[family]] table")
     # A [family] table, written without the second brackets, is a table, not a list.
@@ -193,7 +196,9 @@ def read_releases(directory, families):
     """Each family's key and the tag or commit its files come from."""
     path = directory / RELEASES
     releases = {}
-    for line in read(path).splitlines():
+    for number, line in enumerate(read(path).splitlines(), 1):
+        if " " not in line:
+            raise Refusal(f"{path}: line {number}: {line!r} is not KEY TAG")
         # At the last space, since a path may hold one and a tag or commit never does.
         key, held = line.rsplit(" ", 1)
         # A key listed twice would leave only its last tag or commit as the move's OLD.
