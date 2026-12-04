@@ -25,6 +25,7 @@ import pathlib
 import posixpath
 import struct
 import sys
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -489,6 +490,9 @@ def styles_face_problems(path, root, faces):
 
 
 def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     parser = argparse.ArgumentParser(
         formatter_class=design_render.UsageFormatter,
         prog="ooxml-check",

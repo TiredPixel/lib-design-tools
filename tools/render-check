@@ -17,6 +17,7 @@ import math
 import pathlib
 import shutil
 import sys
+import warnings
 
 import design_render
 
@@ -109,6 +110,9 @@ def check_page(
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     arguments = parse_arguments(argv)
     failures = 0
     with design_render.serve(arguments.root) as base_url:

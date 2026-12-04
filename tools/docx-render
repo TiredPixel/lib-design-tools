@@ -143,7 +143,7 @@ if [ -n "$character_styles" ]; then
     # with the id the name makes, so bold and italic would be lost without a
     # word, and a style holding that id under another name would be doubled. So
     # each needs a character style named Strong, or Emphasis.
-    python3 -I - "$prog" "$template" <<'EOF'
+    python3 -I -W error - "$prog" "$template" <<'EOF'
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -199,7 +199,7 @@ assert_real_file() {
 # only the images kept where the layout puts them, and pandoc resolves an image
 # against the working directory first and follows any path.
 assert_real_media() {
-    python3 -I - "$prog" "$lfs_prefix" "$@" <<'EOF'
+    python3 -I -W error - "$prog" "$lfs_prefix" "$@" <<'EOF'
 import sys
 import zipfile
 

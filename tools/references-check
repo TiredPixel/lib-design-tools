@@ -46,6 +46,7 @@ import re
 import string
 import sys
 import urllib.parse
+import warnings
 from collections.abc import Collection, Iterator
 
 import design_render
@@ -857,6 +858,9 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     arguments = parse_arguments(argv)
     failures = 0
     for path in arguments.files:

@@ -25,6 +25,7 @@ import os
 import pathlib
 import sys
 import urllib.parse
+import warnings
 from typing import ClassVar
 
 import design_render
@@ -191,6 +192,9 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     arguments = parse_arguments(argv)
     try:
         server = make_server(

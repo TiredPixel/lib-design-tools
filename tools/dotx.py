@@ -20,6 +20,7 @@ import pathlib
 import re
 import sys
 import tempfile
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Generator, Iterator
@@ -1009,6 +1010,9 @@ def build(options: argparse.Namespace) -> bytes:
 
 
 def main(argv: list[str]) -> None:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     options = arguments(argv)
     try:
         template = build(options)
