@@ -535,6 +535,8 @@ def screenshot(
             budget_ms=budget_ms,
             timeout_s=timeout_s,
         )
+        if not out.is_file():
+            raise RenderError(f"{chromium} took no screenshot of {url}")
         return out.read_bytes()
 
 
