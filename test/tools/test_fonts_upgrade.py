@@ -439,6 +439,11 @@ class RefusalTest(ReleaseFonts):
         self.write_file("RELEASES", f"{SANS} v1.006\n{SERIF} 4.004R\n")
         self.assert_refused("RELEASES: lists")
 
+    def test_releases_listing_a_key_twice(self):
+        releases = self.releases(HELD) + f"{SANS} v1.005\n"
+        self.write_file("RELEASES", releases)
+        self.assert_refused(f"RELEASES: {SANS}: listed twice")
+
     def test_font_missing_from_the_release(self):
         self.github.release(MONO, "v1.100", {"a.zip": (archive({"x": b"x"}), None)})
         self.assert_refused(

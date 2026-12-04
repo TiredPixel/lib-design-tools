@@ -192,8 +192,14 @@ def read_families(directory):
 def read_releases(directory, families):
     """Each family's key and the tag or commit its files come from."""
     path = directory / RELEASES
-    # At the last space, since a path may hold one and a tag or commit never does.
-    releases = dict(line.rsplit(" ", 1) for line in read(path).splitlines())
+    releases = {}
+    for line in read(path).splitlines():
+        # At the last space, since a path may hold one and a tag or commit never does.
+        key, held = line.rsplit(" ", 1)
+        # A key listed twice would leave only its last tag or commit as the move's OLD.
+        if key in releases:
+            raise Refusal(f"{path}: {key}: listed twice")
+        releases[key] = held
     # Each held tag or commit is the OLD of a move, which docker/upgrade-record takes
     # only as one word that is not an arrow.
     for key, held in releases.items():
