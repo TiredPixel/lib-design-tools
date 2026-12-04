@@ -220,6 +220,9 @@ def content_type_problems(template):
             yield CONTENT_TYPES, problem
         else:
             defaults[default.get("Extension").lower()] = default.get("ContentType")
+    # OPC matches part names whatever their case, as Word does, so each is looked up
+    # by its lower-cased name, while messages keep the name as written.
+    parts = {p.lower(): p for p in template.parts}
     overrides = set()
     for override in types.iter(f"{CT}Override"):
         if problem := missing(override, "PartName"):
@@ -230,15 +233,15 @@ def content_type_problems(template):
             yield CONTENT_TYPES, f"Override for {part} has no ContentType"
         else:
             part = override.get("PartName").lstrip("/")
-            overrides.add(part)
-            if part not in template.parts:
+            overrides.add(part.lower())
+            if (path := parts.get(part.lower())) is None:
                 yield CONTENT_TYPES, f"Override names {part}, which is no part"
-            elif part.endswith(".rels") and override.get("ContentType") != RELS_TYPE:
+            elif path.endswith(".rels") and override.get("ContentType") != RELS_TYPE:
                 yield CONTENT_TYPES, f"Override types {part} as no relationships part"
     for path in template.parts:
         _, dot, extension = posixpath.basename(path).rpartition(".")
         default = defaults.get(extension.lower()) if dot else None
-        if path in overrides:
+        if path.lower() in overrides:
             continue
         if default is None:
             yield path, "has no content type"
@@ -249,6 +252,8 @@ def content_type_problems(template):
 
 
 def relationship_problems(template):
+    # OPC matches a target to a part whatever their case, as content_type_problems does.
+    parts = {p.lower() for p in template.parts}
     if PACKAGE_RELS not in template.data:
         yield PACKAGE_RELS, "is missing, so the package names no document"
     for rels in (p for p in template.parts if p.endswith(".rels")):
@@ -265,7 +270,7 @@ def relationship_problems(template):
                 if target.startswith("/")
                 else posixpath.normpath(posixpath.join(source, target))
             )
-            if resolved not in template.parts:
+            if resolved.lower() not in parts:
                 yield rels, f"{rel.get('Id')} targets {target}, which is no part"
     for path in (p for p in template.parts if p.endswith(".xml")):
         named = {

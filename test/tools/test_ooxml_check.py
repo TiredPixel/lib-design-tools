@@ -359,6 +359,15 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             "Default",
         )
 
+    def test_part_names_match_whatever_their_case(self):
+        types = PARTS[TYPES].replace("/word/styles.xml", "/Word/Styles.xml")
+        rels = DOCUMENT_RELS.replace('Target="styles.xml"', 'Target="Styles.XML"')
+        self.assertNotEqual(types, PARTS[TYPES])
+        self.assertNotEqual(rels, DOCUMENT_RELS)
+        self.assertProblems(
+            self.package(**{TYPES: types, "word/_rels/document.xml.rels": rels})
+        )
+
     def test_each_style_face_is_shipped(self):
         fonts = self.fonts(faces=[("A", "Regular")])
         path = self.package()
