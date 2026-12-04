@@ -461,6 +461,9 @@ def read_zip(path):
         NotImplementedError,
     ) as e:
         fail(f"{path}: {e}")
+    # An entry whose data the file ends before, which zipfile raises with no message.
+    except EOFError as e:
+        fail(f"{path}: {str(e) or 'an entry ends before its data does'}")
     if len(data) != len(names):
         twice = next(n for n in names if names.count(n) > 1)
         fail(f"{path} holds {twice} twice")
