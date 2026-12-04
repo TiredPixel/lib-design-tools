@@ -19,7 +19,7 @@ dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 # Unlike the other settings, a variable rather than a function.
-if declare -F preview_start >/dev/null; then
+if defines preview_start; then
     echo "$prog: bin/settings: preview_start must be a variable, not a function" >&2
     exit 1
 fi

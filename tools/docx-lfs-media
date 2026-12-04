@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Fail where an image a DOCX embeds is a git-lfs pointer rather than the image.
+
+actions/checkout fetches LFS for the checked-out repository, not for its submodules,
+and pandoc embeds a pointer file as though it were a PNG without complaint, so a
+document would ship with text where its screenshots were. tools/docx-render runs it on
+each document it renders, since only the DOCX shows every image pandoc embedded: pandoc
+resolves an image against the working directory first and follows any path, so an
+image need not lie where the layout puts it. Each entry under word/media/ that opens as
+a pointer does is reported against SOURCE, the document the DOCX was rendered from,
+under --prog, which docx-render gives as its own name, so the run reads as its own.
+
+Exit status: 0 when no image is a pointer, 1 when any is, and 2 on a usage error.
+"""
+
+import argparse
+import pathlib
+import sys
+import warnings
+import zipfile
+
+import design_render
+
+# How every git-lfs pointer file opens, as tools/docx-render's own check of a
+# document's image directory also reads it.
+PREFIX = b"version https://git-lfs.github.com/spec/"
+
+
+def pointers(docx):
+    """The entries under word/media/ in the DOCX at `docx` that are git-lfs pointers."""
+    found = []
+    with zipfile.ZipFile(docx) as z:
+        for entry in z.namelist():
+            if entry.startswith("word/media/"):
+                with z.open(entry) as f:
+                    if f.read(len(PREFIX)) == PREFIX:
+                        found.append(entry)
+    return found
+
+
+def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    parser = argparse.ArgumentParser(
+        formatter_class=design_render.UsageFormatter,
+        prog="docx-lfs-media",
+        description=__doc__.split("\n\n")[0],
+    )
+    parser.add_argument(
+        "--prog",
+        default="docx-lfs-media",
+        metavar="NAME",
+        help="the program to report a problem as (default: %(default)s)",
+    )
+    parser.add_argument("docx", type=pathlib.Path, metavar="DOCX")
+    parser.add_argument(
+        "source",
+        metavar="SOURCE",
+        help="the document the DOCX was rendered from, named in each problem",
+    )
+    arguments = parser.parse_args(argv)
+    found = pointers(arguments.docx)
+    for entry in found:
+        print(
+            f"{arguments.prog}: {arguments.source}: {entry} is a git-lfs pointer, not "
+            "the image; run git lfs pull in the repository that owns it",
+            file=sys.stderr,
+        )
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

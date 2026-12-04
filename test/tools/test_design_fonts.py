@@ -1,25 +1,23 @@
 """tools/design_fonts.py, on fonts directories built for each case."""
 
-import hashlib
-import pathlib
 import struct
-import tempfile
-import unittest
 
 import design_fonts
+import font_sums
+import temp_tree
 from design_fonts import SUMS, WOFF2_KNOWN_TAGS, WOFF2_TRANSFORMED, base128
+from ttf_fixture import font, name_table
 
 BOTH = ("woff2", "truetype")
 TRUETYPE = b"\x00\x01\x00\x00"
 
 
-class ProblemsTest(unittest.TestCase):
+class ProblemsTest(temp_tree.TempTreeTestCase):
     """problems() on a directory built for each case."""
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.directory = pathlib.Path(temporary.name)
+        super().setUp()
+        self.directory = self.root
         (self.directory / "README.md").write_text("# Fonts\n")
         (self.directory / "families.toml").write_text("[[family]]\n")
         files = {
@@ -28,12 +26,7 @@ class ProblemsTest(unittest.TestCase):
         }
         for name, content in files.items():
             (self.directory / name).write_bytes(content)
-        (self.directory / SUMS).write_text(
-            "".join(
-                f"{hashlib.sha256(content).hexdigest()}  {name}\n"
-                for name, content in files.items()
-            )
-        )
+        (self.directory / SUMS).write_text(font_sums.sums(files))
 
     def test_pass(self):
         self.assertEqual(design_fonts.problems(self.directory), [])
@@ -72,29 +65,16 @@ def build_ttf(family, weight, italic, revision, glyphs=10, dsig=False, names=Non
     name ID to text, replace the one family record.
     """
     names = names or {1: family}
-    records = strings = b""
-    for name_id, text in names.items():
-        encoded = text.encode("utf-16-be")
-        records += struct.pack(">6H", 3, 1, 0x409, name_id, len(encoded), len(strings))
-        strings += encoded
     tables = {
         b"OS/2": struct.pack(">4xH56xH", weight, 1 if italic else 0),
         b"glyf": b"\x00" * 4 * glyphs,
         b"head": struct.pack(">4xI46x", revision),
         b"loca": b"\x00" * 2 * (glyphs + 1),
-        b"name": struct.pack(">3H", 0, len(names), 6 + len(records))
-        + records
-        + strings,
+        b"name": name_table(*((3, 1, 0x409, i, t) for i, t in names.items())),
     }
     if dsig:
         tables[b"DSIG"] = b"\x00" * 8
-    header = struct.pack(">4sH6x", TRUETYPE, len(tables))
-    offset = 12 + 16 * len(tables)
-    entries = data = b""
-    for tag, table in tables.items():
-        entries += struct.pack(">4sIII", tag, 0, offset + len(data), len(table))
-        data += table
-    return header + entries + data
+    return font(tables)
 
 
 def encode_base128(value):
@@ -166,13 +146,11 @@ FACES = """
 """
 
 
-class FaceProblemsTest(unittest.TestCase):
+class FaceProblemsTest(temp_tree.TempTreeTestCase):
     """face_problems() on a stylesheet beside a fonts directory built for each case."""
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = pathlib.Path(temporary.name)
+        super().setUp()
         self.directory = self.root / "fonts"
         self.directory.mkdir()
         self.write_font("A-Regular", build_ttf("A", 400, False, 0x10189))

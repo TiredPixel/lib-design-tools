@@ -5,10 +5,11 @@ is ``word/styles.xml`` and ``-Content_Types-.xml`` is ``[Content_Types].xml``. T
 name design-system tokens wherever Word needs a literal: ``{--name}`` in a colour
 attribute, resolved from the ``--tokens`` stylesheets, and ``{--name}`` as a style's
 character spacing, resolved against that style's size. Word draws text and borders
-opaque, so a translucent token is composited over the white page. The glossary's
-styles, numbering and font table are copies of the template's, since Word resolves a
-building block against the glossary's own parts. A ``--logo`` is embedded as its SVG,
-with a PNG fallback rendered from it for a Word that cannot draw SVG.
+opaque, so a translucent token is composited over the white page. Where src/ holds
+the glossary document, the glossary's styles, numbering and font table are copies of
+the template's, since Word resolves a building block against the glossary's own parts.
+A ``--logo`` is embedded as its SVG, with a PNG fallback rendered from it for a Word
+that cannot draw SVG.
 """
 
 import argparse
@@ -20,6 +21,7 @@ import pathlib
 import re
 import sys
 import tempfile
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Generator, Iterator
@@ -39,6 +41,7 @@ LOGO_PNG_WIDTH = 1600
 # write as a literal without an exemption.
 PAGE = "FFFFFF"
 
+GLOSSARY_DOCUMENT = "word/glossary/document.xml"
 GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -166,15 +169,17 @@ def block_items(content: list) -> Iterator:
     )
 
 
-def custom_properties(css: str) -> dict[str, list]:
-    """The custom properties a stylesheet's :root rules declare, by name.
+def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> None:
+    """Add the custom properties a stylesheet's :root rules declare to FOUND, by name.
 
-    Each value is its component values, as serialising a deeply nested one would reach
-    the recursion limit whether or not the template names it. @layer always applies, so
-    a rule in one counts, but a token declared more than once with @layer or !important
-    is refused, since the cascade's order between them is not worked out. A rule inside
-    any other at-rule, such as @media, applies only some of the time, so it declares no
-    base token.
+    RANKED holds the names declared with @layer or !important, FOUND and RANKED both
+    carrying those of earlier stylesheets, as the cascade spans them all. Each value is
+    its component values, as serialising a deeply nested one would reach the recursion
+    limit whether or not the template names it. @layer always applies, so a rule in one
+    counts, but a token declared more than once with @layer or !important, in this
+    stylesheet or an earlier one, is refused, since the cascade's order between them is
+    not worked out. A rule inside any other at-rule, such as @media, applies only some
+    of the time, so it declares no base token.
     """
     # tinycss2 reads each whole number as an int, which Python refuses past a set number
     # of digits, whether or not the template names that token.
@@ -186,8 +191,6 @@ def custom_properties(css: str) -> dict[str, list]:
         )
     finally:
         sys.set_int_max_str_digits(digits)
-    found = {}
-    ranked = set()
     # The open blocks, innermost last, each as what is left of it and whether it lies
     # in a :root rule and in a layer: a stack, so layers nested to any depth are read.
     blocks = [(iter(rules), False, False)]
@@ -214,14 +217,14 @@ def custom_properties(css: str) -> dict[str, list]:
             item.type == "qualified-rule" and not in_root and selects_root(item.prelude)
         ):
             blocks.append((block_items(item.content), True, in_layer))
-    return found
 
 
 def tokens(token_files: list[pathlib.Path]) -> dict[str, list]:
     """Every token the template may name, by name, a later file's winning."""
     found = {}
+    ranked = set()
     for path in token_files:
-        found.update(custom_properties(read_text(path)))
+        custom_properties(read_text(path), found, ranked)
     return found
 
 
@@ -917,6 +920,7 @@ def parts(
     ``logo`` is the SVG and the PNG rendered from it.
     """
     built = {}
+    written_literals = {}
     try:
         files = sorted(source.iterdir())
     except OSError as error:
@@ -926,10 +930,22 @@ def parts(
         for twin in GLOSSARY_TWINS:
             if path == f"word/glossary/{twin}":
                 raise BuildError(f"{path} is built from word/{twin}")
+        part = read_part(file)
+        written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
-        built[path] = resolve(path, read_part(file), declared, allowed).encode()
-    for twin in GLOSSARY_TWINS:
-        built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
+        built[path] = resolve(path, part, declared, allowed).encode()
+    # An exemption nothing writes is refused like an unused suppression, so a
+    # mistyped or stale one is caught rather than left to hide a later literal.
+    unused = [
+        f"{path}={hex_colour}"
+        for path, allowed in sorted(literals.items())
+        for hex_colour in sorted(allowed - written_literals.get(path, set()))
+    ]
+    if unused:
+        raise BuildError(f"unused --literal {', '.join(unused)}")
+    if GLOSSARY_DOCUMENT in built:
+        for twin in GLOSSARY_TWINS:
+            built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}")
     if logo is not None:
         built[LOGO_SVG], built[LOGO_PNG] = logo
     return dict(sorted(built.items(), key=lambda item: part_order(item[0])))
@@ -959,6 +975,7 @@ def literal(value: str) -> tuple[str, str]:
 
 def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
+        formatter_class=design_render.UsageFormatter,
         prog="build-dotx",
         description="Assemble a Word template from src/ and a design system.",
     )
@@ -996,6 +1013,9 @@ def build(options: argparse.Namespace) -> bytes:
 
 
 def main(argv: list[str]) -> None:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     options = arguments(argv)
     try:
         template = build(options)

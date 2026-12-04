@@ -14,8 +14,9 @@ files' names start with, then a hyphen; its GitHub repository; and either
 folder in it. A licence is named the prefix, a hyphen and the publisher's own name for
 it, such as Spectral-OFL.txt for the publisher's OFL.txt.
 
-A family with [family.directories] follows its publisher's latest release, its table
-naming the directory holding each kind of font in the release's .zip assets, by suffix;
+A family with [family.directories] follows its publisher's latest release, one release
+for every family following the repository, its table naming the directory holding each
+kind of font in the release's .zip assets, by suffix;
 licences-from-repository is true where its licence is taken from the repository's root
 at the release's tag. A font, a file whose name ends in one of those suffixes, is the
 one file carrying its name in such a directory, at any depth; any other file is a
@@ -52,6 +53,8 @@ import urllib.request
 import warnings
 import zipfile
 
+from design_fonts import FAMILIES, FONT_SUFFIXES, RELEASES, SUMS, listed_names
+
 PROGRAM = "fonts-upgrade"
 API = "https://api.github.com"
 # Files at a tag or commit, served outside the API, so they count against none of its
@@ -59,12 +62,8 @@ API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 # Bounded, so a stalled server fails the run rather than hanging it.
 TIMEOUT_S = 60
-SUMS = "SHA256SUMS"
-RELEASES = "RELEASES"
-FAMILIES = "families.toml"
 # A macOS archiver's resource forks, which carry a file's name but not the file.
 RESOURCE_FORKS = "__MACOSX/"
-FONTS = (".ttf", ".woff2")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,6 +93,13 @@ class Family:
             if name.endswith(suffix):
                 return directory
         return None
+
+    def own(self, name):
+        """The publisher's own name for a licence NAME.
+
+        That is NAME without the family's prefix and its hyphen.
+        """
+        return name[len(self.prefix) + 1 :]
 
 
 class Refusal(Exception):
@@ -137,8 +143,11 @@ def read(path, binary=False):
 def read_families(directory):
     """The families families.toml names, in its order."""
     path = directory / FAMILIES
-    # TOML is UTF-8 whatever the locale.
-    table = tomllib.loads(read(path, binary=True).decode())
+    try:
+        # TOML is UTF-8 whatever the locale.
+        table = tomllib.loads(read(path, binary=True).decode())
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Refusal(f"{path}: {error}") from error
     if not table.get("family"):
         raise Refusal(f"{path}: no [[family]] table")
     # A [family] table, written without the second brackets, is a table, not a list.
@@ -187,8 +196,16 @@ def read_families(directory):
 def read_releases(directory, families):
     """Each family's key and the tag or commit its files come from."""
     path = directory / RELEASES
-    # At the last space, since a path may hold one and a tag or commit never does.
-    releases = dict(line.rsplit(" ", 1) for line in read(path).splitlines())
+    releases = {}
+    for number, line in enumerate(read(path).splitlines(), 1):
+        if " " not in line:
+            raise Refusal(f"{path}: line {number}: {line!r} is not KEY TAG")
+        # At the last space, since a path may hold one and a tag or commit never does.
+        key, held = line.rsplit(" ", 1)
+        # A key listed twice would leave only its last tag or commit as the move's OLD.
+        if key in releases:
+            raise Refusal(f"{path}: {key}: listed twice")
+        releases[key] = held
     # Each held tag or commit is the OLD of a move, which docker/upgrade-record takes
     # only as one word that is not an arrow.
     for key, held in releases.items():
@@ -206,7 +223,7 @@ def read_names(directory):
     A name with a directory in it, or one that is a symbolic link, would carry the write
     out of DIRECTORY, and SHA256SUMS and RELEASES are written through as well.
     """
-    names = [line.partition("  ")[2] for line in read(directory / SUMS).splitlines()]
+    names = listed_names(read(directory / SUMS))
     for name in names:
         if name in ("", ".", "..", SUMS, RELEASES, FAMILIES) or "/" in name:
             raise Refusal(f"{directory / SUMS}: {name!r} is not a file of {directory}")
@@ -276,18 +293,16 @@ def repository_file(fetch, repository, tag, name):
     return fetch(url, "application/octet-stream")
 
 
-def release_files(fetch, family, names):
-    """The latest release's tag, and the content of each of NAMES it gives."""
-    tag, archives = latest(fetch, family.repository)
+def release_files(fetch, family, names, tag, archives):
+    """The content of each of NAMES the release at TAG gives, ARCHIVES its archives."""
     release = f"{family.repository} {tag}"
-    print(f"{PROGRAM}: {release}: the latest release", file=sys.stderr)
     contents = {}
     for name in names:
         directory_in_archive = family.directory(name)
         if directory_in_archive is not None:
             contents[name] = member(archives, name, release, directory_in_archive)
             continue
-        own = name[len(family.prefix) + 1 :]
+        own = family.own(name)
         if family.licences_from_repository:
             contents[name] = repository_file(fetch, family.repository, tag, own)
             continue
@@ -298,7 +313,7 @@ def release_files(fetch, family, names):
                 contents[name] = repository_file(fetch, family.repository, tag, own)
             except Refusal as refusal:
                 raise Refusal(f"{missing}, and {refusal}") from refusal
-    return tag, contents
+    return contents
 
 
 def newest_commit(fetch, repository, path):
@@ -322,7 +337,7 @@ def folder_files(fetch, family, names, commit):
     folder = f"{RAW}/{family.repository}/{commit}/{urllib.parse.quote(family.path)}"
     contents = {}
     for name in names:
-        own = name if name.endswith(FONTS) else name[len(family.prefix) + 1 :]
+        own = name if name.endswith(FONT_SUFFIXES) else family.own(name)
         try:
             contents[name] = fetch(
                 f"{folder}/{urllib.parse.quote(own)}", "application/octet-stream"
@@ -353,10 +368,20 @@ def upgrade(directory, fetch):
 
     contents = {}
     pins = {}
+    archives = {}
     for family, family_names in by_family.items():
         if family.path is None:
-            pins[family.key], family_contents = release_files(
-                fetch, family, family_names
+            # Once for each repository, so families sharing it take one release's files.
+            if family.key not in pins:
+                pins[family.key], archives[family.key] = latest(
+                    fetch, family.repository
+                )
+                print(
+                    f"{PROGRAM}: {family.key} {pins[family.key]}: the latest release",
+                    file=sys.stderr,
+                )
+            family_contents = release_files(
+                fetch, family, family_names, pins[family.key], archives[family.key]
             )
         else:
             # Once for each folder, so families sharing it take one commit's files.

@@ -7,6 +7,9 @@ template that pandoc reads as its reference document.
 
 from __future__ import annotations
 
+import io
+import os
+import pathlib
 import struct
 import zipfile
 import zlib
@@ -47,6 +50,14 @@ def png() -> bytes:
 
 LOGO = png()
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+
+# A git-lfs pointer, as a checkout holds in place of a file whose content was never
+# fetched, which tools/docx-render refuses as an image.
+LFS = (
+    b"version https://git-lfs.github.com/spec/v1\n"
+    b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
+    b"size 1234\n"
+)
 
 LOGO_P = (
     '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="logo"/>'
@@ -160,6 +171,15 @@ SECT_BODY = '<w:sectPr><w:headerReference r:id="rId5" w:type="default"/></w:sect
 H1 = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>C</w:t></w:r></w:p>'
 H2 = '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr></w:p>'
 
+
+def titled(body: str) -> str:
+    """pandoc's title block and table of contents, then `body` and the section."""
+    return (
+        '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>'
+        f"<w:sdt><w:sdtContent>TOC</w:sdtContent></w:sdt>{body}{SECT_BODY}"
+    )
+
+
 # One of each shape the numPr has to be placed into: after keepNext, keepLines and
 # pageBreakBefore, at the head of a pPr that opens on something later, and into a style
 # with no pPr at all. Heading1 is the one left unnumbered.
@@ -251,11 +271,7 @@ def output_parts(
 ) -> dict:
     """What pandoc writes: a title block, the TOC control, the body section."""
     if body is None:
-        body = (
-            '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r>'
-            f"</w:p><w:sdt><w:sdtContent>TOC</w:sdtContent></w:sdt>{H1}{H2}"
-            f"{SECT_BODY}"
-        )
+        body = titled(H1 + H2)
     return {
         "[Content_Types].xml": f'<Types xmlns="{TYPES}"></Types>',
         "word/document.xml": (
@@ -426,7 +442,14 @@ def template(styles: str) -> dict:
     }
 
 
-def write(path, parts: dict) -> None:
-    with zipfile.ZipFile(path, "w") as z:
+def zipped(parts: dict) -> bytes:
+    """A .zip holding PARTS, a package path to its content each."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
         for name, data in parts.items():
             z.writestr(name, data)
+    return buffer.getvalue()
+
+
+def write(path: str | os.PathLike[str], parts: dict) -> None:
+    pathlib.Path(path).write_bytes(zipped(parts))

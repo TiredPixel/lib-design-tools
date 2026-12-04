@@ -40,14 +40,14 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import html.parser
-import http.server
 import pathlib
 import posixpath
 import re
 import string
 import sys
 import urllib.parse
-from collections.abc import Iterator
+import warnings
+from collections.abc import Collection, Iterator
 
 import design_render
 
@@ -99,9 +99,6 @@ MODULEPRELOAD_SCRIPT_DESTINATIONS = frozenset(
     }
 )
 
-# The pages a static server answers a directory with.
-_INDEX_PAGES = http.server.SimpleHTTPRequestHandler.index_pages
-
 # Schemes whose target is never fetched from a server: a document the browser makes, an
 # object the page holds, inline data, script, or a handler outside the browser.
 IGNORED_SCHEMES = frozenset({"about", "blob", "data", "javascript", "mailto", "tel"})
@@ -125,20 +122,28 @@ NON_LOADING_RELATIONS = frozenset(
     }
 )
 
+# ASCII whitespace, the whitespace of HTML and of CSS Syntax once its input is
+# preprocessed, so both read it alike.
+_ASCII_SPACE = " \t\n\r\f"
+_ASCII_SPACE_CLASS = r"[ \t\n\r\f]"
+
 # Matched against _scan_css's masked CSS, after a url( or @import it records, where a
 # string holds only spaces between its quotes, so its value is read from the strings
 # _scan_css records. A string that end of input cuts off keeps only its opening quote,
 # and end of input closes a url() as CSS Syntax closes any function.
 _CSS_STRING = r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))"""
-_CSS_URL_STRING = re.compile(rf"[ \t\n\r\f]*{_CSS_STRING}[ \t\n\r\f]*(?:\)|\Z)")
-_CSS_IMPORT_STRING = re.compile(rf"[ \t\n\r\f]*{_CSS_STRING}")
+_CSS_URL_STRING = re.compile(
+    rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}{_ASCII_SPACE_CLASS}*(?:\)|\Z)"
+)
+_CSS_IMPORT_STRING = re.compile(rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}")
 _CSS_IMAGE_SETS = frozenset({"image-set", "-webkit-image-set"})
 # Ends an at-rule's prelude in _scan_css's masked CSS, where no string, comment or
 # unquoted url() holds one.
 _CSS_PRELUDE_END = re.compile(r"[;{]")
 
-_CSS_SPACE = " \t\n\r\f"
-_CSS_ESCAPE = re.compile(r"\\(?:([0-9A-Fa-f]{1,6})[ \t\n\r\f]?|(\n)|(.))", re.DOTALL)
+_CSS_ESCAPE = re.compile(
+    rf"\\(?:([0-9A-Fa-f]{{1,6}}){_ASCII_SPACE_CLASS}?|(\n)|(.))", re.DOTALL
+)
 # CSS Syntax's non-ASCII ident code points, the code points allowed in an HTML custom
 # element name.
 _CSS_NON_ASCII_IDENT = (
@@ -157,15 +162,15 @@ _TAG_NAME = re.compile(r"<[^\s/>]+")
 # another attribute's quoted value is never taken for an attribute.
 _TAG_ATTRIBUTE = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
 
-_SRCSET_SPACE = " \t\n\r\f"
-
 # A refresh's time, then a separator and its target, as the HTML standard parses them.
 _REFRESH = re.compile(
-    r"[\t\n\f\r ]*(?:\d|(?=\.))[\d.]*(?=[\t\n\f\r ;,]|\Z)"
-    r"[\t\n\f\r ]*[;,]?[\t\n\f\r ]*(.*)",
+    rf"{_ASCII_SPACE_CLASS}*(?:\d|(?=\.))[\d.]*(?=[ \t\n\r\f;,]|\Z)"
+    rf"{_ASCII_SPACE_CLASS}*[;,]?{_ASCII_SPACE_CLASS}*(.*)",
     re.DOTALL,
 )
-_REFRESH_KEYWORD = re.compile(r"url[\t\n\f\r ]*=[\t\n\f\r ]*", re.IGNORECASE)
+_REFRESH_KEYWORD = re.compile(
+    rf"url{_ASCII_SPACE_CLASS}*={_ASCII_SPACE_CLASS}*", re.IGNORECASE
+)
 
 
 def srcset_urls(srcset: str) -> Iterator[str]:
@@ -176,12 +181,12 @@ def srcset_urls(srcset: str) -> Iterator[str]:
     """
     position, end = 0, len(srcset)
     while True:
-        while position < end and srcset[position] in _SRCSET_SPACE + ",":
+        while position < end and srcset[position] in _ASCII_SPACE + ",":
             position += 1
         if position >= end:
             return
         start = position
-        while position < end and srcset[position] not in _SRCSET_SPACE:
+        while position < end and srcset[position] not in _ASCII_SPACE:
             position += 1
         url = srcset[start:position]
         if url.endswith(","):
@@ -348,7 +353,7 @@ def _scan_css(css: str) -> _ScannedCss:
         """
         index = start
         invalid = False
-        while index < end and css[index] not in ")" + _CSS_SPACE:
+        while index < end and css[index] not in ")" + _ASCII_SPACE:
             if css[index] == "\\":
                 invalid = invalid or css[index + 1 : index + 2] == "\n"
                 index += 2
@@ -359,7 +364,7 @@ def _scan_css(css: str) -> _ScannedCss:
         escaped_end = index > end
         stop = min(index, end)
         index = stop
-        while index < end and css[index] in _CSS_SPACE:
+        while index < end and css[index] in _ASCII_SPACE:
             index += 1
         if (index == end or css[index] == ")") and not invalid:
             if escaped_end:
@@ -418,7 +423,7 @@ def _scan_css(css: str) -> _ScannedCss:
             mark(start, position)
             if css[position : position + 1] == "(":
                 index = position + 1
-                while index < end and css[index] in _CSS_SPACE:
+                while index < end and css[index] in _ASCII_SPACE:
                     index += 1
                 if name == "url" and index < end and css[index] not in "\"'":
                     position = unquoted_url(start, index)
@@ -547,8 +552,9 @@ def _resolve_key(
     if not target.is_relative_to(root.resolve()):
         return f"{path} resolves outside --root"
     if target.is_dir():
-        if not any((target / name).is_file() for name in _INDEX_PAGES):
-            return f"{path} is a directory with no {' or '.join(_INDEX_PAGES)}"
+        if not any((target / name).is_file() for name in design_render.INDEX_PAGES):
+            indexes = " or ".join(design_render.INDEX_PAGES)
+            return f"{path} is a directory with no {indexes}"
         return None
     if not target.is_file():
         return f"{path} does not exist"
@@ -557,28 +563,22 @@ def _resolve_key(
     return None
 
 
-@dataclasses.dataclass
-class Exemptions:
-    """The ``--unresolved`` paths as given, by root key."""
-
-    paths: dict[str, str] = dataclasses.field(default_factory=dict)
-
-
 def _problem(
     reference: str,
     referrer: pathlib.Path,
     root: pathlib.Path,
-    refuse_external: bool,
+    no_external: bool,
     loads: bool,
-    exemptions: Exemptions,
+    exempt: Collection[str] = frozenset(),
 ) -> str | None:
     """Return why ``reference`` fails, else None.
 
-    A local one fails where it does not resolve, or is exempt but ``loads``; an external
-    one fails where ``refuse_external`` is set.
+    A local one fails where it does not resolve, or where its root key is in ``exempt``
+    but it ``loads``; an external one fails where it ``loads`` and ``no_external`` is
+    set.
     """
     kind, path = classify(reference)
-    if kind == "external" and refuse_external:
+    if kind == "external" and no_external and loads:
         return f"external {reference}, which --no-external refuses"
     if kind != "local":
         return None
@@ -587,7 +587,7 @@ def _problem(
     key = root_key(path, referrer, root)
     if key is None:
         return f"{shown} resolves outside --root"
-    if key in exemptions.paths:
+    if key in exempt:
         if loads:
             return f"{shown} is exempt by --unresolved but loads into the page"
         return None
@@ -618,14 +618,14 @@ class _HtmlReferences(html.parser.HTMLParser):
         root: pathlib.Path,
         no_external: bool,
         require_integrity: bool,
-        exemptions: Exemptions,
+        exempt: Collection[str] = frozenset(),
     ) -> None:
         super().__init__(convert_charrefs=True)
         self._path = path
         self._root = root
         self._no_external = no_external
         self._require_integrity = require_integrity
-        self._exemptions = exemptions
+        self._exempt = exempt
         self._style: list[str] | None = None
         self._style_line = 0
         self.problems: list[tuple[int, str]] = []
@@ -650,9 +650,9 @@ class _HtmlReferences(html.parser.HTMLParser):
             reference,
             self._path,
             self._root,
-            self._no_external and loads,
+            self._no_external,
             loads,
-            self._exemptions,
+            self._exempt,
         )
         if problem is not None:
             self.problems.append((line, problem))
@@ -770,10 +770,9 @@ def check_html(
     root: pathlib.Path,
     no_external: bool = False,
     require_integrity: bool = False,
-    exemptions: Exemptions | None = None,
+    exempt: Collection[str] = frozenset(),
 ) -> list[tuple[int, str]]:
-    exemptions = Exemptions() if exemptions is None else exemptions
-    parser = _HtmlReferences(path, root, no_external, require_integrity, exemptions)
+    parser = _HtmlReferences(path, root, no_external, require_integrity, exempt)
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
     return parser.problems
@@ -783,12 +782,11 @@ def check_css(
     path: pathlib.Path,
     root: pathlib.Path,
     no_external: bool = False,
-    exemptions: Exemptions | None = None,
+    exempt: Collection[str] = frozenset(),
 ) -> list[tuple[int, str]]:
-    exemptions = Exemptions() if exemptions is None else exemptions
     problems = []
     for offset, reference in css_references(path.read_text(encoding="utf-8")):
-        problem = _problem(reference, path, root, no_external, True, exemptions)
+        problem = _problem(reference, path, root, no_external, True, exempt)
         if problem is not None:
             problems.append((offset + 1, problem))
     return problems
@@ -823,7 +821,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         default=[],
         metavar="PATH",
         help="a /-rooted path that a reference loading nothing may name without it "
-        "resolving; repeatable, and fails where the path resolves or nothing names it",
+        "resolving; repeatable, and fails where something loads it into the page",
     )
     parser.add_argument("files", nargs="+", type=pathlib.Path, metavar="FILE")
     arguments = parser.parse_args(argv)
@@ -838,7 +836,8 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             design_render.served_path(arguments.root, path)
         except ValueError:
             parser.error(f"{path} is not inside --root {arguments.root}")
-    arguments.exemptions = Exemptions()
+    # Each root key exempted, with the --unresolved path that named it.
+    exempt: dict[str, str] = {}
     for given in arguments.unresolved:
         # Read as a reference is: query, fragment and host before decoding, so that an
         # encoded ? or # names a file, then the decoded path.
@@ -851,16 +850,18 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         key = root_key(urllib.parse.unquote(given), None, arguments.root)
         if key is None:
             parser.error(f"--unresolved {given} resolves outside --root")
-        if key in arguments.exemptions.paths:
-            other = arguments.exemptions.paths[key]
-            parser.error(f"--unresolved {given} names the same path as {other}")
-        arguments.exemptions.paths[key] = given
+        if key in exempt:
+            parser.error(f"--unresolved {given} names the same path as {exempt[key]}")
+        exempt[key] = given
+    arguments.exempt = frozenset(exempt)
     return arguments
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     arguments = parse_arguments(argv)
-    exemptions = arguments.exemptions
     failures = 0
     for path in arguments.files:
         try:
@@ -870,11 +871,11 @@ def main(argv: list[str] | None = None) -> int:
                     arguments.root,
                     arguments.no_external,
                     arguments.require_integrity,
-                    exemptions,
+                    arguments.exempt,
                 )
             else:
                 problems = check_css(
-                    path, arguments.root, arguments.no_external, exemptions
+                    path, arguments.root, arguments.no_external, arguments.exempt
                 )
         except UnicodeDecodeError as error:
             print(
@@ -883,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             failures += 1
             continue
         for line, message in problems:
-            print(f"{path}:{line}: {message}", file=sys.stderr)
+            print(f"references-check: {path}:{line}: {message}", file=sys.stderr)
         failures += len(problems)
     print(
         f"references-check: checked {len(arguments.files)} file(s): "

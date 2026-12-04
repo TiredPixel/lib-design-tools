@@ -9,17 +9,16 @@ what it prints. bin/build-docx, the real pandoc and the real finisher are left t
 test/bin/test_build_docx.py.
 """
 
-import io
 import os
 import pathlib
 import shlex
 import shutil
 import subprocess
-import zipfile
 
 import temp_tree
 import tools_loader
-from bash_trace import traced
+from child import WAIT_S
+from docx_fixture import LFS, zipped
 
 SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
@@ -72,7 +71,7 @@ exit {status}
 """
 
 # Only where python3 is handed the finisher, its path dropped from what is recorded;
-# anything else, such as the script's own python3 -I, runs the real python3 unchanged.
+# anything else, such as the checks beside the script, runs the real python3 unchanged.
 PYTHON = """\
 if [ $# -eq 0 ] || [ "$(readlink -f -- "$1" || true)" != {finisher} ]; then
     exec {python3} "$@"
@@ -83,20 +82,6 @@ shift
 FINISH = "exit {status}\n"
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
-
-LFS = (
-    b"version https://git-lfs.github.com/spec/v1\n"
-    b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
-    b"size 1234\n"
-)
-
-
-def zipped(parts):
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as z:
-        for name, data in parts.items():
-            z.writestr(name, data)
-    return buffer.getvalue()
 
 
 def styles(*held):
@@ -163,8 +148,7 @@ class Case(temp_tree.TempTreeTestCase):
     def copy_script(self, *beside):
         """Run a copy of the script, alone in a directory but for each of `beside`.
 
-        Resolved, as the script resolves its own path, and unmeasured, since kcov
-        measures only the tree's own.
+        Resolved, as the script resolves its own path.
         """
         tools = self.root.resolve() / "tools"
         tools.mkdir()
@@ -195,18 +179,14 @@ class Case(temp_tree.TempTreeTestCase):
     def run_script(self, *args, **env):
         environment = {**os.environ, **env}
         environment["PATH"] = f"{self.stubs}{os.pathsep}{environment['PATH']}"
-        environment, fds = traced(environment)
         return subprocess.run(
             [self.script, *args],
             cwd=self.repo,
             env=environment,
-            pass_fds=fds,
             capture_output=True,
             text=True,
             check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+            timeout=WAIT_S,
         )
 
     def docx(self, *args, roots=("docs",), version="1.2", date="2026-09-04", **env):
@@ -381,6 +361,13 @@ class TestArguments(Case):
         tools = self.copy_script("docx-finish")
         result = self.docx()
         message = f"docx-render: {tools}/docx-code: no such executable\n"
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_to_run_without_the_media_check_beside_it(self):
+        tools = self.copy_script("docx-finish", "docx-code")
+        result = self.docx()
+        message = f"docx-render: {tools}/docx-lfs-media: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
@@ -882,6 +869,13 @@ class TestCharacterStyles(Case):
         tools = self.copy_script("docx-finish", "docx-code")
         result = self.docx("--character-styles")
         message = f"docx-render: {tools}/docx-styles: no such executable\n"
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_to_run_without_the_style_check_beside_it(self):
+        tools = self.copy_script("docx-finish", "docx-code", "docx-styles")
+        result = self.docx("--character-styles")
+        message = f"docx-render: {tools}/docx-style-check: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 

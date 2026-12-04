@@ -20,6 +20,7 @@ for.
 
 import json
 import sys
+import warnings
 
 STYLES = {"Strong": "Strong", "Emph": "Emphasis"}
 # The inlines pandoc's DOCX writer gives a character style of their own.
@@ -64,6 +65,9 @@ def restyle(node, around=frozenset()):
 
 
 def main():
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     document, _ = restyle(json.load(sys.stdin))
     json.dump(document, sys.stdout)
 

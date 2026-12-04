@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import io
 import pathlib
 import re
-import subprocess
 import tempfile
 import unittest
 
+import command_line
 import temp_tree
 import tools_loader
 
@@ -26,25 +24,12 @@ class ReferencesTestCase(temp_tree.TempTreeTestCase):
         (self.root / "site/empty").mkdir()
 
     def run_main(self, *arguments: str) -> tuple[int, str]:
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            status = references_check.main(list(arguments))
-        return status, stderr.getvalue()
+        return command_line.run_main(references_check.main, *arguments)
 
     def run_usage_error(self, *arguments: str) -> str:
-        stderr = io.StringIO()
-        with (
-            contextlib.redirect_stderr(stderr),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            references_check.main(list(arguments))
-        self.assertEqual(caught.exception.code, 2)
-        output = stderr.getvalue()
-        self.assertRegex(
-            output,
-            r"\AUsage: references-check .*\n(.*\n)*references-check: error: .+\n\Z",
+        return command_line.usage_error(
+            self, references_check.main, "references-check", *arguments
         )
-        return output
 
     def html_problems(
         self, markup: str, require_integrity: bool = False, no_external: bool = False
@@ -465,7 +450,7 @@ class HtmlTest(ReferencesTestCase):
             self.root,
             False,
             False,
-            references_check.Exemptions(),
+            frozenset(),
         )
         parser.feed("<style>")
         split = css.index("missing") + 3
@@ -952,8 +937,8 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:2: gone.png does not exist\n"
-            f"{sheet}:1: gone.svg does not exist\n"
+            f"references-check: {page}:2: gone.png does not exist\n"
+            f"references-check: {sheet}:1: gone.svg does not exist\n"
             "references-check: checked 2 file(s): 2 problem(s)\n",
         )
 
@@ -963,7 +948,7 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{sheet}:1: gone.png does not exist\n"
+            f"references-check: {sheet}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -976,8 +961,10 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: external https://cdn/x.png, which --no-external refuses\n"
-            f"{sheet}:1: external https://cdn/y.svg, which --no-external refuses\n"
+            f"references-check: {page}:1: external https://cdn/x.png, "
+            "which --no-external refuses\n"
+            f"references-check: {sheet}:1: external https://cdn/y.svg, "
+            "which --no-external refuses\n"
             "references-check: checked 2 file(s): 2 problem(s)\n",
         )
 
@@ -990,29 +977,20 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: external script https://cdn/x.js lacks integrity and "
-            "crossorigin\n"
+            f"references-check: {page}:1: external script https://cdn/x.js "
+            "lacks integrity and crossorigin\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
     def test_runs_as_a_command(self) -> None:
         page = self.write("site/p.html", '<img src="gone.png">')
-        result = subprocess.run(
-            [
-                str(tools_loader.TOOLS / "references-check"),
-                *("--root", str(self.root), str(page)),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+        result = command_line.run_command(
+            "references-check", "--root", str(self.root), str(page)
         )
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stderr,
-            f"{page}:1: gone.png does not exist\n"
+            f"references-check: {page}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -1023,9 +1001,9 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: a%00b.png does not exist\n"
-            f"{sheet}:1: gone%00.svg does not exist\n"
-            f"{sheet}:2: c does not exist\n"
+            f"references-check: {page}:1: a%00b.png does not exist\n"
+            f"references-check: {sheet}:1: gone%00.svg does not exist\n"
+            f"references-check: {sheet}:2: c does not exist\n"
             "references-check: checked 2 file(s): 3 problem(s)\n",
         )
 
@@ -1055,7 +1033,7 @@ class MainTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{broken}:1: gone.png does not exist\n"
+            f"references-check: {broken}:1: gone.png does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -1128,7 +1106,7 @@ class UnresolvedTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:2: es does not exist\n"
+            f"references-check: {page}:2: es does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
@@ -1160,11 +1138,11 @@ class UnresolvedTest(ReferencesTestCase):
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"{page}:1: gone.png {exempt}\n"
-            f"{page}:2: gone.css {exempt}\n"
-            f"{page}:3: gone.png {exempt}\n"
-            f"{page}:4: /site/gone.png {exempt}\n"
-            f"{sheet}:1: gone.png {exempt}\n"
+            f"references-check: {page}:1: gone.png {exempt}\n"
+            f"references-check: {page}:2: gone.css {exempt}\n"
+            f"references-check: {page}:3: gone.png {exempt}\n"
+            f"references-check: {page}:4: /site/gone.png {exempt}\n"
+            f"references-check: {sheet}:1: gone.png {exempt}\n"
             "references-check: checked 2 file(s): 5 problem(s)\n",
         )
 
@@ -1179,7 +1157,7 @@ class UnresolvedTest(ReferencesTestCase):
             (
                 1,
                 (
-                    f"{page}:1: /es%00/ does not exist\n"
+                    f"references-check: {page}:1: /es%00/ does not exist\n"
                     "references-check: checked 1 file(s): 1 problem(s)\n"
                 ),
             ),
@@ -1190,8 +1168,8 @@ class UnresolvedTest(ReferencesTestCase):
             (
                 1,
                 (
-                    f"{loading}:1: /es%00 is exempt by --unresolved but loads into"
-                    " the page\n"
+                    f"references-check: {loading}:1: /es%00 is exempt by "
+                    "--unresolved but loads into the page\n"
                     "references-check: checked 1 file(s): 1 problem(s)\n"
                 ),
             ),

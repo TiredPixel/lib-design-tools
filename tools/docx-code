@@ -17,6 +17,7 @@ argument, which it ignores, since docx-render runs it for the DOCX writer alone.
 
 import json
 import sys
+import warnings
 
 
 def plain(node):
@@ -37,6 +38,9 @@ def plain(node):
 
 
 def main():
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     json.dump(plain(json.load(sys.stdin)), sys.stdout)
 
 

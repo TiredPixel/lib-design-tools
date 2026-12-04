@@ -7,19 +7,16 @@ docx_args, as a repository taking this one has them.
 
 import io
 import os
-import pathlib
 import re
 import subprocess
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 
+import consumer
 import docx_fixture
-import temp_tree
 import tools_loader
-from bash_trace import traced
-
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+from child import WAIT_S
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -72,12 +69,6 @@ def by_id(styles):
     return LINK.sub(repair, styles)
 
 
-LFS = (
-    b"version https://git-lfs.github.com/spec/v1\n"
-    b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
-    b"size 1234\n"
-)
-
 DOCUMENT = """\
 # Introduction
 
@@ -121,40 +112,26 @@ Bullets in numbers.
 """
 
 
-class Repository(temp_tree.TempTreeTestCase):
+class Repository(consumer.ConsumerTestCase):
+    RUNNERS = ("build-docx",)
+
     def setUp(self):
         super().setUp()
-        (self.root / "lib").mkdir()
-        (self.root / "lib" / "design-tools").symlink_to(ROOT)
-        (self.root / "bin").mkdir()
-        (self.root / "bin" / "build-docx").symlink_to(
-            "../lib/design-tools/bin/build-docx"
-        )
         self.settings(
             "docx_args() {\n"
             "    printf '%s\\0' --template Template.dotx --root docs\n"
             "}\n"
         )
 
-    def settings(self, text):
-        self.write(
-            "bin/settings",
-            "# shellcheck shell=bash\nsource lib/design-tools/bin/layer\n" + text,
-        )
-
     def build(self, *args, **env):
-        environment, fds = traced({**os.environ, **env})
         return subprocess.run(
             ["bin/build-docx", *args],
             cwd=self.root,
-            env=environment,
-            pass_fds=fds,
+            env={**os.environ, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
-            # Generous, so a hung child fails the test rather than stalling a worker;
-            # not a measure of how long it should take.
-            timeout=300,
+            timeout=WAIT_S,
         )
 
 
@@ -243,12 +220,9 @@ class ExtractTest(Repository):
         self.write("dist/Renamed.docx", b"old renamed")
 
     def extract(self, data, *args):
-        environment, fds = traced(dict(os.environ))
         return subprocess.run(
             ["bin/build-docx", *(args or ("--extract", "dist"))],
             cwd=self.root,
-            env=environment,
-            pass_fds=fds,
             input=data,
             capture_output=True,
             check=False,
@@ -436,6 +410,7 @@ class EndToEndTest(Repository):
             ["pandoc", "--print-default-data-file", "reference.docx"],
             capture_output=True,
             check=True,
+            timeout=WAIT_S,
         ).stdout
         with zipfile.ZipFile(io.BytesIO(reference)) as z:
             styles = z.read("word/styles.xml").decode()
@@ -463,6 +438,7 @@ class EndToEndTest(Repository):
             capture_output=True,
             text=True,
             check=False,
+            timeout=WAIT_S,
         )
         self.assertEqual(check.returncode, 0, check.stderr)
         return path
@@ -672,7 +648,7 @@ class EndToEndTest(Repository):
 
     def test_refuses_a_git_lfs_pointer_embedded_from_elsewhere(self):
         """An image outside <root>/<name>/, which only the rendered DOCX shows."""
-        self.write("shared/shot.png", LFS)
+        self.write("shared/shot.png", docx_fixture.LFS)
         self.write("docs/Example-Guide.md", DOCUMENT + "\n![A shot](shared/shot.png)\n")
         result = self.build(*VERSION)
         self.assertEqual((result.returncode, result.stdout), (1, b""))

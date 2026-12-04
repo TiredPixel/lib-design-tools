@@ -25,9 +25,11 @@ import pathlib
 import posixpath
 import struct
 import sys
+import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 
+import design_render
 import design_ttf
 
 CONTENT_TYPES = "[Content_Types].xml"
@@ -157,15 +159,18 @@ class Template:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 # A directory's own entry, which some archivers write, is no part.
-                self.data = {
-                    name: archive.read(name)
-                    for name in archive.namelist()
-                    if not name.endswith("/")
-                }
+                names = [n for n in archive.namelist() if not n.endswith("/")]
+                self.data = {name: archive.read(name) for name in names}
         # Whatever zipfile and its decompressors raise for an archive they cannot read,
         # which differs by damage and by Python release, is this template's one report.
         except Exception as error:
             raise Unreadable(f"not a zip: {str(error) or repr(error)}") from error
+        # OPC gives each part one name, matched whatever its ASCII case, and only one of
+        # a name's entries could be read.
+        folded = [n.lower() for n in names]
+        if len(set(folded)) != len(names):
+            twice = next(n for n, f in zip(names, folded) if folded.count(f) > 1)
+            raise Unreadable(f"holds {twice} twice")
         self.parts = sorted(set(self.data) - {CONTENT_TYPES})
         self.roots = {}
         for name, data in self.data.items():
@@ -217,6 +222,9 @@ def content_type_problems(template):
             yield CONTENT_TYPES, problem
         else:
             defaults[default.get("Extension").lower()] = default.get("ContentType")
+    # OPC matches part names whatever their case, as Word does, so each is looked up
+    # by its lower-cased name, while messages keep the name as written.
+    parts = {p.lower(): p for p in template.parts}
     overrides = set()
     for override in types.iter(f"{CT}Override"):
         if problem := missing(override, "PartName"):
@@ -227,15 +235,15 @@ def content_type_problems(template):
             yield CONTENT_TYPES, f"Override for {part} has no ContentType"
         else:
             part = override.get("PartName").lstrip("/")
-            overrides.add(part)
-            if part not in template.parts:
+            overrides.add(part.lower())
+            if (path := parts.get(part.lower())) is None:
                 yield CONTENT_TYPES, f"Override names {part}, which is no part"
-            elif part.endswith(".rels") and override.get("ContentType") != RELS_TYPE:
+            elif path.endswith(".rels") and override.get("ContentType") != RELS_TYPE:
                 yield CONTENT_TYPES, f"Override types {part} as no relationships part"
     for path in template.parts:
         _, dot, extension = posixpath.basename(path).rpartition(".")
         default = defaults.get(extension.lower()) if dot else None
-        if path in overrides:
+        if path.lower() in overrides:
             continue
         if default is None:
             yield path, "has no content type"
@@ -246,6 +254,8 @@ def content_type_problems(template):
 
 
 def relationship_problems(template):
+    # OPC matches a target to a part whatever their case, as content_type_problems does.
+    parts = {p.lower() for p in template.parts}
     if PACKAGE_RELS not in template.data:
         yield PACKAGE_RELS, "is missing, so the package names no document"
     for rels in (p for p in template.parts if p.endswith(".rels")):
@@ -262,7 +272,7 @@ def relationship_problems(template):
                 if target.startswith("/")
                 else posixpath.normpath(posixpath.join(source, target))
             )
-            if resolved not in template.parts:
+            if resolved.lower() not in parts:
                 yield rels, f"{rel.get('Id')} targets {target}, which is no part"
     for path in (p for p in template.parts if p.endswith(".xml")):
         named = {
@@ -480,8 +490,13 @@ def styles_face_problems(path, root, faces):
 
 
 def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
     parser = argparse.ArgumentParser(
-        prog="ooxml-check", description=__doc__.split("\n\n")[0]
+        formatter_class=design_render.UsageFormatter,
+        prog="ooxml-check",
+        description=__doc__.split("\n\n")[0],
     )
     parser.add_argument("--fonts", type=pathlib.Path, metavar="DIR")
     parser.add_argument("--pandoc", action="store_true")
@@ -514,11 +529,11 @@ def main(argv=None):
             checks.append(pandoc_problems)
         for check in checks:
             for part, message in check(template):
-                print(f"{path}: {part}: {message}", file=sys.stderr)
+                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
                 failures += 1
         if faces is not None:
             for part, message in face_problems(template, faces):
-                print(f"{path}: {part}: {message}", file=sys.stderr)
+                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
                 failures += 1
     print(
         f"ooxml-check: checked {len(arguments.templates)} template(s): "

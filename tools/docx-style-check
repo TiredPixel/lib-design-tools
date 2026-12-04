@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Fail unless a Word template holds the character styles Strong and Emphasis.
+
+tools/docx-render runs it before rendering under --character-styles, whose filter,
+tools/docx-styles, puts bold and italic in spans styled Strong and Emphasis. pandoc
+finds a span's style by name and uses that style's id, whatever it is, as a template
+Word saved in another language holds; where the reference document holds no style of
+that name, it adds an empty one, with the id the name makes, so bold and italic would be
+lost without a word, and a style holding that id under another name would be doubled.
+So each needs a character style named Strong, or Emphasis, whatever its id. A problem
+is reported under --prog, which docx-render gives as its own name, so the run reads as
+its own.
+
+Exit status: 0 when the template holds both, 1 when it lacks either or cannot be read,
+and 2 on a usage error.
+"""
+
+import argparse
+import sys
+import warnings
+import xml.etree.ElementTree as ET
+import zipfile
+
+import design_render
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+STYLES = ("Strong", "Emphasis")
+
+
+def missing(path):
+    """The first of STYLES the template at `path` holds no character style named.
+
+    None where it holds both. Raises OSError, zipfile.BadZipFile, KeyError or
+    ET.ParseError where the template, or its styles part, cannot be read.
+    """
+    with zipfile.ZipFile(path) as z:
+        styles = ET.fromstring(z.read("word/styles.xml"))
+    held = {
+        name.get(f"{W}val")
+        for s in styles.iter(f"{W}style")
+        if s.get(f"{W}type") == "character"
+        for name in s.iterfind(f"{W}name")
+    }
+    return next((style for style in STYLES if style not in held), None)
+
+
+def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    parser = argparse.ArgumentParser(
+        formatter_class=design_render.UsageFormatter,
+        prog="docx-style-check",
+        description=__doc__.split("\n\n")[0],
+    )
+    parser.add_argument(
+        "--prog",
+        default="docx-style-check",
+        metavar="NAME",
+        help="the program to report a problem as (default: %(default)s)",
+    )
+    parser.add_argument("template", metavar="DOTX")
+    arguments = parser.parse_args(argv)
+    prog, path = arguments.prog, arguments.template
+    try:
+        style = missing(path)
+    except (OSError, zipfile.BadZipFile, KeyError, ET.ParseError) as e:
+        print(f"{prog}: {path}: {e}", file=sys.stderr)
+        return 1
+    if style is not None:
+        print(
+            f"{prog}: {path}: no character style named {style}, for --character-styles",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
