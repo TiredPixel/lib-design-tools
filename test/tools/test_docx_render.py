@@ -175,16 +175,23 @@ class Case(temp_tree.TempTreeTestCase):
         )
 
     def document(
-        self, docs, title="Guide", category=None, subtitle=None, lang="en", name=None
+        self,
+        docs,
+        title="Guide",
+        category=None,
+        subtitle=None,
+        lang="en",
+        name=None,
+        **more,
     ):
-        """A document whose sidecar carries each field not None.
+        """A document whose sidecar carries each field not None, `more` last.
 
         It is named after its category and title by default, as the script demands.
         """
         if name is None:
             name = " ".join(filter(None, [category, title])).replace(" ", "-")
         fields = {"category": category, "title": title, "subtitle": subtitle}
-        fields["lang"] = lang
+        fields |= {"lang": lang, **more}
         self.write(f"repo/{docs}/{name}.md", "# Body\n")
         self.write(
             f"repo/{docs}/{name}.yml",
@@ -517,6 +524,7 @@ class TestSidecar(Case):
             ("lang", "~", "no lang"),
             ("category", "[a]", "category: a list, not text"),
             ("subtitle", "{a: b}", "subtitle: a mapping, not text"),
+            ("opening", "page", "opening: page, not one of cover, letterhead, none"),
         ]:
             with self.subTest(key=key):
                 fields = {"title": "Guide", "lang": "en", key: value}
@@ -781,6 +789,7 @@ class TestCalls(Case):
                 "--subtitle=How to run it",
                 "--version=1.2",
                 "--date=2026-09-04",
+                "--opening=cover",
             ],
         )
 
@@ -801,6 +810,7 @@ class TestCalls(Case):
                 "--subtitle=",
                 "--version=",
                 "--date=",
+                "--opening=cover",
             ],
         )
         self.assertEqual(self.defaults()["Version"], "")
@@ -871,6 +881,15 @@ class TestCalls(Case):
         ]
         self.assertEqual(self.docx(*flags).returncode, 0)
         self.assertEqual(self.finish_call()[-4:], flags)
+
+    def test_hands_on_the_opening_and_contents_leaving_chapters_to_a_cover(self):
+        self.document("docs", opening="letterhead", contents="false")
+        result = self.docx("--new-page-chapters", "--number-headings")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=letterhead", "--no-contents", "--number-headings"],
+        )
 
     def test_fails_with_pandoc(self):
         self.document("docs")

@@ -367,6 +367,8 @@ def template(styles: str) -> dict:
     )
     title = field('DOCPROPERTY "Title"', "")
     cover = cover_part("".join({**PARAS, "logo": DRAWING_LOGO_P}.values()))
+    # The letterhead a new document opens with, then the paragraph its text starts in.
+    letterhead = DRAWING_LOGO_P.replace('"rId1"', '"rId6"') + PARAS["title"] + "<w:p/>"
     xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     overrides = {
         "/word/document.xml": "template.main+xml",
@@ -396,9 +398,10 @@ def template(styles: str) -> dict:
             ("header", "header1.xml"),
             ("glossaryDocument", "glossary/document.xml"),
             ("fontTable", "fontTable.xml"),
+            ("image", "media/image1.png"),
         ),
         "word/document.xml": (
-            f"{xml}<w:document {NAMESPACES}><w:body><w:p/><w:sectPr>"
+            f"{xml}<w:document {NAMESPACES}><w:body>{letterhead}<w:sectPr>"
             '<w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:body>'
             "</w:document>"
         ),

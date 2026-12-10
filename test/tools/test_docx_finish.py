@@ -139,6 +139,8 @@ class Case(temp_tree.TempTreeTestCase):
             "date": "2026-09-04",
             "list_styles": False,
             "author": None,
+            "opening": "cover",
+            "contents": True,
             **FLAGS,
             **kw,
         }
@@ -286,6 +288,41 @@ class TestCover(Case):
         self.assertEqual(finish.version_line("1.2", ""), "Version 1.2")
         self.assertEqual(finish.version_line("", "2026-09-04"), "4 Sep 2026")
         self.assertEqual(finish.version_line("", ""), "")
+
+
+class TestOpenings(Case):
+    def test_puts_the_letterhead_in_place_of_the_title_block(self):
+        """The template's body, less its section and the paragraph text starts in."""
+        parts = template_parts()
+        parts["word/document.xml"] = (
+            f"<w:document {NAMESPACES}><w:body>{LOGO_P}{PARAS['title']}"
+            f'<w:p><w:pPr><w:jc w:val="left"/></w:pPr></w:p>{SECT_BODY}</w:body>'
+            "</w:document>"
+        )
+        parts["word/_rels/document.xml.rels"] = relationships(
+            ("image", "media/image1.png")
+        )
+        self.finish(template=parts, opening="letterhead")
+        self.assertEqual(
+            self.cover(),
+            canon(
+                LOGO_P.replace('r:embed="rId1"', 'r:embed="rIdLetterhead1"')
+                + control("Title", "title", "User Manual")
+            ),
+        )
+        self.assertEqual(self.read("word/media/letterhead-1.png"), LOGO)
+
+    def test_puts_nothing_in_place_of_the_title_block_with_none(self):
+        self.finish(opening="none")
+        self.assertEqual(self.cover(), "")
+
+    def test_leaves_the_contents_out_with_no_contents(self):
+        self.finish(contents=False)
+        self.assertNotIn("TOCHeading", self.body())
+        self.assertIn(
+            canon(SECT_P) + canon(H1).replace("Heading1", "Heading1NewPage"),
+            self.body(),
+        )
 
 
 class TestNamespaces(Case):

@@ -617,6 +617,23 @@ class EndToEndTest(Repository):
                     [("0", "1")],
                 )
 
+    def test_renders_a_document_opening_with_the_letterhead_without_contents(self):
+        """Its chapters running on, though --new-page-chapters is given."""
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nopening: letterhead\n"
+            "contents: false\n",
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+            logo = z.read("word/media/letterhead-1.png")
+        self.assertEqual(logo, docx_fixture.LOGO)
+        self.assertEqual(
+            [(self.style(p), self.text(p)) for p in body.iter(f"{W}p")][:3],
+            [(None, ""), ("Title", "Guide"), ("Heading1", "Introduction")],
+        )
+
     def test_keeps_the_sidecar_s_title_literal(self):
         """Markdown's emphasis marks, which pandoc would read in a metadata file."""
         name = "Example-*Draft*-_Guide_"

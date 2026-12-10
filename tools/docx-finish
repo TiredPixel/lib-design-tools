@@ -2,20 +2,23 @@
 """Finishes a DOCX pandoc rendered against a Word template with what pandoc cannot.
 
 pandoc's --reference-doc takes the template's styles, numbering, headers and footers but
-not its cover. This puts the cover in place of pandoc's title block, everything in the
-body before the table of contents' content control, so the document must be rendered
-with --toc, and heads the contents Contents. Whatever the flags, it takes the inline
-code style, Verbatim Char, off the runs of code blocks, paragraphs in Source Code, and
-leaves out the character styles pandoc 3.1.11 writes for highlighting code, KeywordTok
-and the rest, where the template defines none of that id and nothing names it. The words
-it writes itself are English and tagged en-GB whatever the document's language, which
-pandoc makes every run's default, so a speller in that language flags none of them. A
-template lacking what a step needs stops the run, since every document is finished from
-the same few parts.
+not its cover or its body. This puts the opening --opening names in place of pandoc's
+title block, everything in the body before the table of contents' content control, so
+the document must be rendered with --toc: the cover, by default, which ends on a section
+break; the letterhead, the template's body, which a new document from the template opens
+with, so the document follows it on the same page; or, with none, nothing. It heads the
+contents Contents or, with --no-contents, leaves them out. Whatever the flags, it takes
+the inline code style, Verbatim Char, off the runs of code blocks, paragraphs in Source
+Code, and leaves out the character styles pandoc 3.1.11 writes for highlighting code,
+KeywordTok and the rest, where the template defines none of that id and nothing names
+it. The words it writes itself are English and tagged en-GB whatever the document's
+language, which pandoc makes every run's default, so a speller in that language flags
+none of them. A template lacking what a step needs stops the run, since every document
+is finished from the same few parts.
 
 What the template must hold, by step:
 
-The cover, always:
+--opening=cover, the default:
 - one building block in the cover-page gallery, <w:gallery w:val="coverPg"/>, in
   word/glossary/document.xml, ending on a paragraph holding its w:sectPr, which names no
   header or footer;
@@ -28,6 +31,11 @@ The cover, always:
 - images by r:embed only, each with a content type in [Content_Types].xml, and no other
   relationship;
 - no footnote, endnote or comment reference.
+
+--opening=letterhead:
+- in the body of word/document.xml, less its w:sectPr and a last paragraph holding
+  nothing but its w:pPr, where a new document's text starts, all the cover must hold but
+  its building block and section break.
 
 --new-page-chapters:
 - the paragraph style Heading1NewPage, which each Heading1 paragraph takes.
@@ -137,7 +145,7 @@ BEFORE_NUMPR = {
 }
 # What follows pPr in a style.
 AFTER_STYLE_PPR = {"rPr", "tblPr", "trPr", "tcPr", "tblStylePr"}
-# What holds paragraphs in a cover, and of those, what must end on one.
+# What holds paragraphs in an opening, and of those, what must end on one.
 BLOCK_HOLDERS = {"docPartBody", "txbxContent", "tc"}
 ENDS_ON_PARAGRAPH = {"txbxContent", "tc"}
 BLOCKS = {"p", "tbl", "sdt", "customXml", "altChunk"}
@@ -473,14 +481,14 @@ def cover_body(glossary):
     return child(found[0], "docPartBody")
 
 
-def binding(sdt):
+def binding(sdt, opening):
     """The value a content control is bound to: category, title or subject."""
     props = child(sdt, "sdtPr")
     bound = None if props is None else child(props, "dataBinding")
     alias = None if props is None else child(props, "alias")
     name = "a content control" if alias is None else f"the content control {val(alias)}"
     if bound is None:
-        fail(f"template's cover holds {name}, bound to nothing docx-finish fills")
+        fail(f"template's {opening} holds {name}, bound to nothing docx-finish fills")
     xpath = bound.getAttributeNS(W, "xpath")
     store = bound.getAttributeNS(W, "storeItemID")
     prefixes = {
@@ -493,7 +501,7 @@ def binding(sdt):
         key = BINDINGS.get((prefixes.get(path.group(2)), path.group(3)))
     if key is None or (store and store.upper() != CORE_STORE):
         fail(
-            f"template's cover holds {name}, bound to {xpath}, "
+            f"template's {opening} holds {name}, bound to {xpath}, "
             "which docx-finish does not fill"
         )
     return key
@@ -549,23 +557,23 @@ def leave_out(gone, top):
     gone.parentNode.removeChild(gone)
 
 
-def fill_controls(body, values):
+def fill_controls(body, values, opening):
     """Each bound control filled, or left out with its paragraph where given no value.
 
     Every control given no value goes before any is filled.
     """
     controls = []
     for sdt in [e for e in walk(body) if is_element(e, "sdt")]:
-        key = binding(sdt)
+        key = binding(sdt, opening)
         content = child(sdt, "sdtContent")
         texts = (
             [] if content is None else [e for e in walk(content) if is_element(e, "t")]
         )
         if not texts:
-            fail(f"template's cover control bound to the {key} holds no text run")
+            fail(f"template's {opening} control bound to the {key} holds no text run")
         controls.append((sdt, key, texts))
     if "title" not in [key for _, key, _ in controls]:
-        fail("template's cover has no content control bound to the title")
+        fail(f"template's {opening} has no content control bound to the title")
     kept = [(sdt, key, texts) for sdt, key, texts in controls if values[key]]
     for sdt, key, _ in controls:
         # Already gone where it shared its paragraph with an empty control before it.
@@ -574,10 +582,10 @@ def fill_controls(body, values):
         gone = own_paragraph(sdt, body)
         held = set(walk(gone))
         if any(is_element(e, "sectPr") for e in held):
-            fail(f"template's cover section break would go with its empty {key}")
+            fail(f"template's {opening} section break would go with its empty {key}")
         for _, other, texts in kept:
             if texts[0] in held:
-                fail(f"template's cover {other} would go with its empty {key}")
+                fail(f"template's {opening} {other} would go with its empty {key}")
         leave_out(gone, body)
     for sdt, key, texts in kept:
         show(texts, values[key])
@@ -589,8 +597,8 @@ def fill_controls(body, values):
                 drop_run_style(style)
 
 
-def fill_version_line(body, line):
-    """The Meta paragraph's runs replaced by the version line, where the cover has one.
+def fill_version_line(body, line, opening):
+    """The Meta paragraph's runs replaced by the version line, where there is one.
 
     Literal text, since a template's own runs there may be fields, which Word shows as
     the template stored them until they are updated, and a date field reads the moment
@@ -613,44 +621,44 @@ def fill_version_line(body, line):
         if not any(is_element(a, "Fallback", MC) for a in ancestors(p, body))
     ]
     if len(counted) > 1:
-        fail(f"template's cover has {len(counted)} Meta paragraphs, not at most 1")
+        fail(f"template's {opening} has {len(counted)} Meta paragraphs, not at most 1")
     for meta in metas:
         if any(is_element(e, "sdt") for e in walk(meta)):
-            fail("template's cover Meta paragraph holds a content control")
+            fail(f"template's {opening} Meta paragraph holds a content control")
         write_english(meta, line)
 
 
-def check_relationships(body, rels):
-    """Stop on any relationship the cover names other than an image it embeds."""
+def check_relationships(body, rels, opening):
+    """Stop on any relationship the opening names other than an image it embeds."""
     for e in walk(body):
         if is_element(e, "headerReference") or is_element(e, "footerReference"):
-            fail("template's cover section names a header or footer")
+            fail(f"template's {opening} section names a header or footer")
     for e in walk(body):
         for a in e.attributes.values():
             if a.namespaceURI != R:
                 continue
             if a.localName != "embed":
                 fail(
-                    f"template's cover names {a.value} by {a.name}, a relationship "
+                    f"template's {opening} names {a.value} by {a.name}, a relationship "
                     "docx-finish cannot carry into the document"
                 )
             rel = rels[a.value]
             if rel.getAttribute("Type") != IMAGE_REL:
-                fail(f"template's cover embeds {a.value}, which is not an image")
+                fail(f"template's {opening} embeds {a.value}, which is not an image")
             if rel.getAttribute("TargetMode") == "External":
-                fail(f"template's cover embeds {a.value}, which is outside it")
+                fail(f"template's {opening} embeds {a.value}, which is outside it")
 
 
-def check_notes(body):
+def check_notes(body, opening):
     for e in walk(body):
         if e.namespaceURI == W and e.localName in NOTE_REFERENCES:
             fail(
-                f"template's cover holds a {e.tagName}, which docx-finish cannot carry "
-                "into the document"
+                f"template's {opening} holds a {e.tagName}, which docx-finish cannot "
+                "carry into the document"
             )
 
 
-def declarations(body):
+def declarations(body, opening):
     """The namespaces `body` uses but does not declare, and those ignorable.
 
     Each as its prefix and URI, as the part holding it binds them, and the prefixes it
@@ -663,7 +671,7 @@ def declarations(body):
         for node in (element, *ancestors(element)):
             if node.hasAttributeNS(XMLNS, key):
                 return node.getAttributeNS(XMLNS, key)
-        fail(f"template's cover names the undeclared prefix {prefix}")
+        fail(f"template's {opening} names the undeclared prefix {prefix}")
 
     def need(element, prefix, uri):
         key = "xmlns" if prefix is None else prefix
@@ -672,7 +680,7 @@ def declarations(body):
         ):
             return
         if needed.setdefault(prefix, uri) != uri:
-            fail(f"template's cover binds the prefix {prefix} to two namespaces")
+            fail(f"template's {opening} binds the prefix {prefix} to two namespaces")
 
     for e in [e for top in body.childNodes for e in walk(top)]:
         if e.namespaceURI is not None:
@@ -694,14 +702,17 @@ def declarations(body):
     return needed, ignorable
 
 
-def declare(root, needed, ignorable):
-    """Declare on the document's root each namespace the cover needs and it lacks."""
+def declare(root, needed, ignorable, opening):
+    """Declare on the document's root each namespace the opening needs and it lacks."""
     added = []
     for prefix, uri in sorted(needed.items(), key=lambda item: item[0] or ""):
         key = "xmlns" if prefix is None else prefix
         if root.hasAttributeNS(XMLNS, key):
             if root.getAttributeNS(XMLNS, key) != uri:
-                fail(f"the document and the template's cover bind {prefix} differently")
+                fail(
+                    f"the document and the template's {opening} bind {prefix} "
+                    "differently"
+                )
             continue
         root.setAttributeNS(
             XMLNS, "xmlns" if prefix is None else f"xmlns:{prefix}", uri
@@ -720,8 +731,8 @@ def declare(root, needed, ignorable):
     root.setAttributeNS(MC, f"{mc}:Ignorable", " ".join(current + listed))
 
 
-def cover(template, values, line):
-    """The template's cover, checked and filled in, and the glossary's relationships."""
+def cover(template):
+    """The body of the template's cover, which ends on its section break."""
     body = cover_body(template.part(GLOSSARY))
     last = next(
         (c for c in reversed(body.childNodes) if c.nodeType == c.ELEMENT_NODE), None
@@ -732,42 +743,71 @@ def cover(template, values, line):
         or not any(children(ppr, "sectPr") for ppr in children(last, "pPr"))
     ):
         fail("template's cover does not end on a paragraph holding its section break")
-    return body, fill_opening(template, GLOSSARY, body, values, line)
+    return body
 
 
-def fill_opening(template, source, body, values, line):
+def letterhead(template):
+    """The template's body, less its section and an empty last paragraph.
+
+    The document keeps its own section, and a last paragraph holding nothing but its
+    w:pPr is where a new document's text starts.
+    """
+    body = child(template.part(DOCUMENT).documentElement, "body")
+    for section in children(body, "sectPr"):
+        body.removeChild(section)
+    last = [c for c in body.childNodes if c.nodeType == c.ELEMENT_NODE][-1]
+    if is_element(last, "p") and all(
+        is_element(c, "pPr") for c in last.childNodes if c.nodeType == c.ELEMENT_NODE
+    ):
+        body.removeChild(last)
+    return body
+
+
+# Each opening but none, as the template's part holding it and what takes its body.
+OPENINGS = {"cover": (GLOSSARY, cover), "letterhead": (DOCUMENT, letterhead)}
+
+
+def fill_opening(template, source, body, values, line, opening):
     """`body`, from the template's part `source`, checked and filled in; its rels."""
     named = any(a.namespaceURI == R for e in walk(body) for a in e.attributes.values())
     rels = relationships(template, source) if named else {}
-    check_relationships(body, rels)
-    check_notes(body)
-    fill_version_line(body, line)
-    fill_controls(body, values)
+    check_relationships(body, rels, opening)
+    check_notes(body, opening)
+    fill_version_line(body, line, opening)
+    fill_controls(body, values, opening)
     return rels
 
 
-def place_opening(out, template, source, body, rels, stem, stories):
-    """`body`, from the template's part `source`, put in place of pandoc's title block.
+def drop_title_block(out):
+    """pandoc's title block, everything before the contents' control, left out.
 
-    Its images are carried in under names and ids made of `stem`, and its drawing and
-    bookmark ids made ones none of the parts `stories` uses.
+    Returns that control.
     """
-    carry_images(out, template, source, body, rels, stem)
-    docs = [out.part(name) for name in stories]
-    number_drawings(body, docs)
-    number_bookmarks(body, docs)
-    needed, ignorable = declarations(body)
-    doc = out.part(DOCUMENT)
-    doc_body = child(doc.documentElement, "body")
+    doc_body = child(out.part(DOCUMENT).documentElement, "body")
     toc = child(doc_body, "sdt")
     if toc is None:
         fail(f"{out.path} has no table of contents, so no title block to replace")
     while doc_body.firstChild is not toc:
         doc_body.removeChild(doc_body.firstChild)
-    for node in list(body.childNodes):
-        doc_body.insertBefore(doc.importNode(node, True), toc)
-    declare(doc.documentElement, needed, ignorable)
     out.touched.add(DOCUMENT)
+    return toc
+
+
+def place_opening(out, template, source, body, rels, opening, stories, toc):
+    """`body`, from the template's part `source`, put before the contents' `toc`.
+
+    Its images are carried in under names and ids made of `opening`, and its drawing and
+    bookmark ids made ones none of the parts `stories` uses.
+    """
+    carry_images(out, template, source, body, rels, opening)
+    docs = [out.part(name) for name in stories]
+    number_drawings(body, docs)
+    number_bookmarks(body, docs)
+    needed, ignorable = declarations(body, opening)
+    doc = out.part(DOCUMENT)
+    for node in list(body.childNodes):
+        toc.parentNode.insertBefore(doc.importNode(node, True), toc)
+    declare(doc.documentElement, needed, ignorable, opening)
 
 
 def head_contents(doc):
@@ -843,7 +883,7 @@ def is_bookmark(e):
 
 
 def number_drawings(body, stories):
-    """Each id among the cover's drawings made one no drawing in `stories` uses.
+    """Each id among the opening's drawings made one no drawing in `stories` uses.
 
     Within one drawing, each id the template gave is given one new one, so a docPr and
     its picture's cNvPr that share an id still do.
@@ -867,7 +907,7 @@ def number_drawings(body, stories):
 
 
 def number_bookmarks(body, stories):
-    """Each of the cover's bookmarks given an id no bookmark in `stories` uses."""
+    """Each of the opening's bookmarks given an id no bookmark in `stories` uses."""
     used = {
         int(e.getAttributeNS(W, "id"))
         for story in stories
@@ -1478,18 +1518,26 @@ def finish(a):
     out = Package(a.input)
 
     values = {"category": a.category, "title": a.title, "subject": a.subtitle}
-    body, rels = cover(template, values, line)
+    if a.opening in OPENINGS:
+        source, take = OPENINGS[a.opening]
+        body = take(template)
+        rels = fill_opening(template, source, body, values, line, a.opening)
 
     stories = [DOCUMENT, *(n for n in out.names if STORY.fullmatch(n))]
-    # The parts holding pandoc's text, before the cover joins it.
+    # The parts holding pandoc's text, before the opening joins it.
     written = [n for n in stories if PANDOC_STORY.fullmatch(n)]
     styles = out.part(STYLES)
     plain_code_blocks(out, written, styles)
     if a.list_styles:
         restyle_lists(out, written, styles, out.part(NUMBERING))
         out.touched.add(NUMBERING)
-    place_opening(out, template, GLOSSARY, body, rels, "cover", stories)
-    head_contents(out.part(DOCUMENT))
+    toc = drop_title_block(out)
+    if a.opening in OPENINGS:
+        place_opening(out, template, source, body, rels, a.opening, stories, toc)
+    if a.contents:
+        head_contents(out.part(DOCUMENT))
+    else:
+        toc.parentNode.removeChild(toc)
 
     if a.new_page_chapters:
         restyle_chapters(out.part(DOCUMENT), styles)
@@ -1538,6 +1586,8 @@ def main(argv=None):
     ap.add_argument("--subtitle", default="")
     ap.add_argument("--version", default="")
     ap.add_argument("--date", default="", type=cli.date_argument)
+    ap.add_argument("--opening", default="cover", choices=[*OPENINGS, "none"])
+    ap.add_argument("--no-contents", dest="contents", action="store_false")
     ap.add_argument("--number-headings", action="store_true")
     ap.add_argument("--new-page-chapters", action="store_true")
     ap.add_argument("--header-title", action="store_true")

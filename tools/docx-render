@@ -2,11 +2,13 @@
 """Render each Markdown document under the roots given to DOCX against a Word template.
 
 A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
-title and lang and, optionally, its category and subtitle, and its images under
-<root>/<name>/. pandoc reads each to its JSON AST, which tools/docx_filter.py changes,
-and writes it to DOCX, which tools/docx-finish finishes and tools/ooxml-check checks
-outside --out; it is moved into --out only once checked, so a run that fails leaves the
-documents before it in place. Both are found beside this script, a link to it resolved.
+title and lang and, optionally, its category and subtitle, its opening, cover,
+letterhead or none, cover where absent, and contents, true or false, true where absent,
+and its images under <root>/<name>/. pandoc reads each to its JSON AST, which
+tools/docx_filter.py changes, and writes it to DOCX, which tools/docx-finish finishes,
+with --new-page-chapters only after a cover, and tools/ooxml-check checks outside --out;
+it is moved into --out only once checked, so a run that fails leaves the documents
+before it in place. Both are found beside this script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -36,6 +38,8 @@ PROG = "docx-render"
 HERE = pathlib.Path(__file__).resolve().parent
 FIELDS = ("category", "title", "subtitle", "lang")
 REQUIRED = ("title", "lang")
+# The keys each taking one of a few values, the first by default.
+CHOICES = {"opening": ("cover", "letterhead", "none"), "contents": ("true", "false")}
 FINISH_FLAGS = (
     "--number-headings",
     "--new-page-chapters",
@@ -190,7 +194,7 @@ def pointers(docx):
 
 
 def sidecar(meta):
-    """The sidecar `meta`'s fields, each the text written, an absent one empty."""
+    """The sidecar `meta`'s fields, each the text written, an absent one its default."""
     with open(meta, encoding="utf-8") as f:
         data = yaml.load(f, Loader=Sidecar)
     if not isinstance(data, dict):
@@ -205,6 +209,12 @@ def sidecar(meta):
         if isinstance(value, list):
             sys.exit(f"{PROG}: {meta}: {key}: a list, not text")
         fields[key] = "" if value is None else value
+    for key, allowed in CHOICES.items():
+        value = data.get(key)
+        value = allowed[0] if value is None else value
+        if value not in allowed:
+            sys.exit(f"{PROG}: {meta}: {key}: {value}, not one of {', '.join(allowed)}")
+        fields[key] = value
     return fields
 
 
@@ -219,9 +229,10 @@ def build_one(arguments, build, built_from, root, name):
     built_from[name] = src
     fields = sidecar(f"{root}/{name}.yml")
     category, title, subtitle, lang = (fields[key] for key in FIELDS)
+    opening = fields["opening"]
 
-    # Nothing else ties the name to the cover, so an edited title would otherwise
-    # ship a document whose name contradicts it.
+    # Nothing else ties the name to the title, so an edited title would otherwise ship a
+    # document whose name contradicts it.
     declared = f"{category} {title}" if category else title
     expect = declared.replace(" ", "-")
     if name != expect:
@@ -293,8 +304,14 @@ def build_one(arguments, build, built_from, root, name):
         f"--subtitle={subtitle}",
         f"--version={arguments.version}",
         f"--date={arguments.date}",
+        f"--opening={opening}",
+        *([] if fields["contents"] == "true" else ["--no-contents"]),
         *author,
-        *arguments.finish,
+        *(
+            f
+            for f in arguments.finish
+            if opening == "cover" or f != "--new-page-chapters"
+        ),
     )
     run(HERE / "ooxml-check", rendered)
 
