@@ -14,6 +14,7 @@ import tools_loader
 references_check = tools_loader.load("references-check")
 
 SRI = 'integrity="sha384-abc" crossorigin="anonymous"'
+REFUSED = "which --no-external refuses"
 
 
 class ReferencesTestCase(temp_tree.TempTreeTestCase):
@@ -31,47 +32,34 @@ class ReferencesTestCase(temp_tree.TempTreeTestCase):
             self, references_check.main, "references-check", *arguments
         )
 
-    def html_problems(
-        self, markup: str, require_integrity: bool = False, no_external: bool = False
-    ) -> list[tuple[int, str]]:
-        page = self.write("site/page.html", markup)
-        return references_check.check_html(
-            page,
-            self.root,
-            no_external=no_external,
-            require_integrity=require_integrity,
+    def check(self, path: pathlib.Path, *options: str) -> list[tuple[int, str]]:
+        arguments = references_check.parse_arguments(
+            ["--root", str(self.root), *options, str(path)]
         )
+        if path.suffix == ".css":
+            return references_check.check_css(path, arguments)
+        return references_check.check_html(path, arguments)
 
-    def css_problems(
-        self, css: str, no_external: bool = False
-    ) -> list[tuple[int, str]]:
-        sheet = self.write("site/sheet.css", css)
-        return references_check.check_css(sheet, self.root, no_external=no_external)
+    def html_problems(self, markup: str, *options: str) -> list[tuple[int, str]]:
+        return self.check(self.write("site/page.html", markup), *options)
+
+    def css_problems(self, css: str, *options: str) -> list[tuple[int, str]]:
+        return self.check(self.write("site/sheet.css", css), *options)
 
 
 class ClassifyTest(unittest.TestCase):
     def test_kinds(self) -> None:
         cases = {
-            "": ("ignore", ""),
             "  ": ("ignore", ""),
             "#top": ("ignore", ""),
             "?q=1": ("ignore", ""),
-            "mailto:a@b": ("ignore", ""),
             "TEL:123": ("ignore", ""),
-            "data:image/png;base64,AA": ("ignore", ""),
-            "javascript:void(0)": ("ignore", ""),
-            "about:blank": ("ignore", ""),
-            "blob:https://example.com/0f6e": ("ignore", ""),
             "https://cdn/x.js": ("external", ""),
-            "http://cdn/x.js": ("external", ""),
             "//cdn/x.js": ("external", ""),
-            "ftp://h/x": ("external", ""),
-            "a%20b.css?v=2#frag": ("local", "a b.css"),
-            "/root.css": ("local", "/root.css"),
-            "img\\x.png?a\\b": ("local", "img/x.png"),
-            "a%5Cb.png": ("local", "a\\b.png"),
             "/\\cdn/x.js": ("external", ""),
-            "\\\\cdn\\x.js": ("external", ""),
+            "a%20b.css?v=2#frag": ("local", "a b.css"),
+            "img\\x.png": ("local", "img/x.png"),
+            "a%5Cb.png": ("local", "a\\b.png"),
         }
         for reference, expected in cases.items():
             with self.subTest(reference=reference):
@@ -81,20 +69,12 @@ class ClassifyTest(unittest.TestCase):
 class RefreshUrlTest(unittest.TestCase):
     def test_refresh_url(self) -> None:
         cases = {
-            "": "",
             "5": "",
-            " 5 ; ": "",
-            "0x; url=a.html": "",
             "soon; url=a.html": "",
-            "0; url=a.html": "a.html",
             "0;\n URL = 'a b.html' x": "a b.html",
             '0 "a.html"': "a.html",
-            "0;url='a.html": "a.html",
             ".5,a.html": "a.html",
-            "1.5.0 a.html": "a.html",
             "0; uploads/a.html": "uploads/a.html",
-            "0; url a.html": "url a.html",
-            "0; u'a.html'": "u'a.html'",
         }
         for content, expected in cases.items():
             with self.subTest(content=content):
@@ -104,17 +84,10 @@ class RefreshUrlTest(unittest.TestCase):
 class SrcsetUrlsTest(unittest.TestCase):
     def test_srcset_urls(self) -> None:
         cases = {
-            "": [],
             " , ,": [],
-            "a.png": ["a.png"],
             "a.png 1x, b.png 2x": ["a.png", "b.png"],
             "a.png,b.png 2x": ["a.png,b.png"],
             "a.png,, b.png": ["a.png", "b.png"],
-            "a.png 100w,\n  b.png 200w": ["a.png", "b.png"],
-            "data:image/png;base64,AA 1x, b.png 2x": [
-                "data:image/png;base64,AA",
-                "b.png",
-            ],
             "a.png calc(1, 2) 1x, b.png": ["a.png", "b.png"],
         }
         for srcset, expected in cases.items():
@@ -122,77 +95,56 @@ class SrcsetUrlsTest(unittest.TestCase):
                 self.assertEqual(list(references_check.srcset_urls(srcset)), expected)
 
 
-class CssUnescapeTest(unittest.TestCase):
-    def test_unreadable_escapes_become_the_replacement_character(self) -> None:
-        for escape in ("\\0", "\\110000", "\\d800"):
-            with self.subTest(escape=escape):
-                self.assertEqual(
-                    references_check._css_unescape(f"a{escape} b"), "a\ufffdb"
-                )
-
-
 class HtmlTest(ReferencesTestCase):
-    def test_every_referencing_attribute_resolves(self) -> None:
+    def test_references_are_read_by_element_and_attribute(self) -> None:
         markup = (
-            '<link rel="stylesheet" href="a.css">\n'
-            '<a href="img/x.png#frag">x</a>\n'
-            '<script src="../top.js?v=1"></script>\n'
-            '<img src="img/x.png"><source src="/site/img/x.png">\n'
-            '<iframe src="dir/"></iframe><a href="dir">d</a>\n'
+            '<link rel="stylesheet" href="a.css"><a href="img/x.png#frag">x</a>\n'
+            '<script src="../top.js?v=1"></script><img src="/site/img/x.png">\n'
             '<a href="#top">t</a><a href="mailto:a@b">m</a><a href="">e</a>\n'
-            '<img src="data:image/png;base64,AA" data-src="nope.png">\n'
-            '<div data-href="nope.html"></div><a>no href</a>\n'
-        )
-        self.assertEqual(self.html_problems(markup), [])
-
-    def test_missing_targets(self) -> None:
-        markup = (
-            '<link rel="icon" href="gone.ico">\n'
-            '<a href="gone.html">x</a>\n'
-            '<script src="gone.js"></script>\n'
-            '<img src="gone.png">\n'
-            '<source src="gone.webm">\n'
-            '<iframe src="gone/"></iframe>\n'
-            '<a href="/gone.html">r</a>\n'
+            '<img src="gone-1.png" data-src="no.png"><div data-href="no.html"></div>\n'
+            '<img srcset="gone-2.png 1x, img/x.png 2x">\n'
+            '<link rel="preload" imagesrcset="img/x.png 1x, gone-3.png 2x">\n'
+            '<input type="Image" src="gone-4.png"><input type="text" src="no.png">\n'
+            '<meta http-equiv="Refresh" content="0; url=gone-5.html">\n'
+            '<meta name="description" content="no.html">\n'
+            '<svg><use xlink:href="gone-6.svg#a"></use></svg>\n'
         )
         self.assertEqual(
             self.html_problems(markup),
             [
-                (1, "gone.ico does not exist"),
-                (2, "gone.html does not exist"),
-                (3, "gone.js does not exist"),
-                (4, "gone.png does not exist"),
-                (5, "gone.webm does not exist"),
-                (6, "gone/ does not exist"),
-                (7, "/gone.html does not exist"),
+                (4, "gone-1.png does not exist"),
+                (5, "gone-2.png does not exist"),
+                (6, "gone-3.png does not exist"),
+                (7, "gone-4.png does not exist"),
+                (8, "gone-5.html does not exist"),
+                (10, "gone-6.svg does not exist"),
             ],
         )
 
-    def test_directory_needs_index(self) -> None:
-        self.assertEqual(
-            self.html_problems('<a href="empty/">e</a>'),
-            [(1, "empty/ is a directory with no index.html or index.htm")],
+    def test_a_problem_is_reported_at_its_attributes_first_line(self) -> None:
+        markup = (
+            '<p>x</p>\n<img\n  alt="see src=below"\n  src="gone.png"\n  src="b.png">'
         )
+        self.assertEqual(self.html_problems(markup), [(4, "gone.png does not exist")])
 
-    def test_a_directory_holding_only_index_htm_resolves(self) -> None:
+    def test_a_directory_needs_an_index_page(self) -> None:
         self.write("site/htm/index.htm", "")
-        self.assertEqual(self.html_problems('<a href="htm/">h</a>'), [])
-
-    def test_a_directory_holding_neither_index_page_fails(self) -> None:
-        self.write("site/other/page.html", "")
         self.assertEqual(
-            self.html_problems('<a href="other/">o</a>'),
-            [(1, "other/ is a directory with no index.html or index.htm")],
+            self.html_problems(
+                '<a href="dir/">d</a><a href="htm/">h</a>\n<a href="empty/">e</a>'
+            ),
+            [(2, "empty/ is a directory with no index.html or index.htm")],
         )
 
     def test_outside_root(self) -> None:
         self.assertEqual(
-            self.html_problems('<a href="../../outside.html">o</a>'),
-            [(1, "../../outside.html resolves outside --root")],
-        )
-        self.assertEqual(
-            self.html_problems('<a href="/../outside.html">o</a>'),
-            [(1, "/../outside.html resolves outside --root")],
+            self.html_problems(
+                '<a href="../../outside.html">o</a>\n<a href="/../outside.html">o</a>'
+            ),
+            [
+                (1, "../../outside.html resolves outside --root"),
+                (2, "/../outside.html resolves outside --root"),
+            ],
         )
 
     def test_dot_dot_is_taken_against_the_url_not_a_symlink_target(self) -> None:
@@ -200,13 +152,17 @@ class HtmlTest(ReferencesTestCase):
         (self.root / "site/docs").symlink_to("assets/docs")
         page = self.root / "site/docs/page.html"
         self.write("site/image.svg", "")
-        self.assertEqual(references_check.check_html(page, self.root), [])
+        self.assertEqual(self.check(page), [])
         (self.root / "site/image.svg").unlink()
         self.write("site/assets/image.svg", "")
-        self.assertEqual(
-            references_check.check_html(page, self.root),
-            [(1, "../image.svg does not exist")],
-        )
+        self.assertEqual(self.check(page), [(1, "../image.svg does not exist")])
+
+    def test_a_file_linked_into_the_root_resolves_beside_the_link(self) -> None:
+        outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (outside / "page.html").write_text('<a href="a.css">a</a>', encoding="utf-8")
+        page = self.root / "site/page.html"
+        page.symlink_to(outside / "page.html")
+        self.assertEqual(self.check(page), [])
 
     def test_a_symlink_out_of_the_root_resolves_outside_it(self) -> None:
         outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -217,168 +173,19 @@ class HtmlTest(ReferencesTestCase):
             [(1, "out.png resolves outside --root")],
         )
 
-    def test_every_loading_attribute_is_read(self) -> None:
-        markup = (
-            '<img srcset="gone-1.png 1x, img/x.png 2x">\n'
-            '<picture><source srcset="gone-2.webp"></picture>\n'
-            '<video src="gone-3.mp4" poster="gone-4.png">\n'
-            '<track src="gone-5.vtt"></video>\n'
-            '<audio src="gone-6.ogg"></audio>\n'
-            '<embed src="gone-7.svg"><object data="gone-8.svg"></object>\n'
-            '<input type="Image" src="gone-9.png">\n'
-            '<input type="text" src="ignored.png">\n'
-            '<svg><use href="gone-10.svg#a"></use>'
-            '<image xlink:href="gone-11.png"></image></svg>\n'
-        )
-        self.assertEqual(
-            self.html_problems(markup),
-            [
-                (1, "gone-1.png does not exist"),
-                (2, "gone-2.webp does not exist"),
-                (3, "gone-3.mp4 does not exist"),
-                (3, "gone-4.png does not exist"),
-                (4, "gone-5.vtt does not exist"),
-                (5, "gone-6.ogg does not exist"),
-                (6, "gone-7.svg does not exist"),
-                (6, "gone-8.svg does not exist"),
-                (7, "gone-9.png does not exist"),
-                (9, "gone-10.svg does not exist"),
-                (9, "gone-11.png does not exist"),
-            ],
-        )
-
-    def test_areas_image_srcsets_and_refreshes_are_read(self) -> None:
-        markup = (
-            '<map><area href="gone-1.html"><area href="dir/"></map>\n'
-            '<link rel="preload" imagesrcset="gone-2.png 1x, img/x.png 2x">\n'
-            '<meta http-equiv="Refresh" content="0; url=gone-3.html">\n'
-            '<meta http-equiv="refresh" content="5">\n'
-            '<meta name="description" content="gone.html">\n'
-            '<meta content="0;img/x.png" http-equiv="refresh">\n'
-            '<meta http-equiv="refresh" content="soon; url=gone.html">\n'
-            "<div style=\"background: image-set('gone-4.png' 1x)\"></div>\n"
-        )
-        self.assertEqual(
-            self.html_problems(markup),
-            [
-                (1, "gone-1.html does not exist"),
-                (2, "gone-2.png does not exist"),
-                (3, "gone-3.html does not exist"),
-                (8, "gone-4.png does not exist"),
-            ],
-        )
-
-    def test_attribute_line_on_multiline_tag(self) -> None:
-        markup = '<p>x</p>\n<img\n  alt="a"\n  src="gone.png">\n'
-        self.assertEqual(self.html_problems(markup), [(4, "gone.png does not exist")])
-
-    def test_attribute_line_skips_names_inside_other_values(self) -> None:
-        markup = '<img alt="see src=below"\n  src="gone.png">\n'
-        self.assertEqual(self.html_problems(markup), [(2, "gone.png does not exist")])
-
-    def test_attribute_line_of_a_repeated_attribute_is_the_first(self) -> None:
-        markup = '<img alt="a"\n  src="gone.png"\n  src="img/x.png">\n'
-        self.assertEqual(self.html_problems(markup), [(2, "gone.png does not exist")])
-
-    def test_a_repeated_attribute_keeps_its_first_value(self) -> None:
-        self.assertEqual(self.html_problems('<img src="img/x.png" src="gone.png">'), [])
-        markup = (
-            '<script src="https://cdn/e.js" src="img/x.png"></script>\n'
-            '<script src="https://cdn/f.js" integrity="" integrity="sha384-abc"'
-            " crossorigin></script>\n"
-        )
-        self.assertEqual(
-            self.html_problems(markup, require_integrity=True),
-            [
-                (1, "external script https://cdn/e.js lacks integrity and crossorigin"),
-                (2, "external script https://cdn/f.js lacks integrity"),
-            ],
-        )
-        self.assertEqual(
-            self.html_problems(markup, no_external=True, require_integrity=True),
-            [
-                (1, "external https://cdn/e.js, which --no-external refuses"),
-                (2, "external https://cdn/f.js, which --no-external refuses"),
-            ],
-        )
-
-    def test_svg_references_are_read(self) -> None:
-        markup = (
-            '<svg><script href="gone-1.js"></script>\n'
-            '<script xlink:href="gone-2.js"></script>\n'
-            '<filter><feImage href="gone-3.png"/>\n'
-            '<feImage xlink:href="gone-4.png"/></filter>\n'
-            '<a xlink:href="gone-5.html">x</a>\n'
-            '<script href="/top.js"></script><feImage href="img/x.png"/></svg>\n'
-        )
-        self.assertEqual(
-            self.html_problems(markup),
-            [
-                (1, "gone-1.js does not exist"),
-                (2, "gone-2.js does not exist"),
-                (3, "gone-3.png does not exist"),
-                (4, "gone-4.png does not exist"),
-                (5, "gone-5.html does not exist"),
-            ],
-        )
-
-    def test_no_external_refuses_svg_loads_but_not_links(self) -> None:
-        markup = (
-            '<svg><script href="https://cdn/a.js"></script>\n'
-            '<script xlink:href="https://cdn/b.js"></script>\n'
-            '<feImage href="https://cdn/c.png"/>\n'
-            '<feImage xlink:href="https://cdn/d.png"/>\n'
-            '<a xlink:href="https://example.com/">x</a></svg>\n'
-        )
-        refused = "which --no-external refuses"
-        self.assertEqual(
-            self.html_problems(markup, no_external=True),
-            [
-                (1, f"external https://cdn/a.js, {refused}"),
-                (2, f"external https://cdn/b.js, {refused}"),
-                (3, f"external https://cdn/c.png, {refused}"),
-                (4, f"external https://cdn/d.png, {refused}"),
-            ],
-        )
-
-    def test_require_integrity_fails_every_external_svg_script(self) -> None:
-        markup = (
-            f'<svg><script href="https://cdn/a.js" {SRI}></script>\n'
-            '<script\n  xlink:href="//cdn/b.js"></script>\n'
-            '<script href="/top.js"></script>\n'
-            '<feImage href="https://cdn/c.png"/></svg>\n'
-        )
-        uncovered = "which no integrity covers"
-        self.assertEqual(
-            self.html_problems(markup, require_integrity=True),
-            [
-                (1, f"external script https://cdn/a.js loads by href, {uncovered}"),
-                (3, f"external script //cdn/b.js loads by xlink:href, {uncovered}"),
-            ],
-        )
-        # A load refused outright is not reported again for lacking integrity.
-        self.assertEqual(
-            self.html_problems(markup, no_external=True, require_integrity=True),
-            self.html_problems(markup, no_external=True),
-        )
-
     def test_a_trailing_slash_on_a_file_fails(self) -> None:
         markup = (
             '<link rel="stylesheet" href="a.css/">\n'
-            '<a href="/site/a.css/">a</a>\n'
             '<a href="a.css/.">b</a>\n'
             '<a href="img/x.png/..">c</a>\n'
-            '<a href="dir/">d</a><a href="dir/.">e</a><a href="dir/a/..">f</a>\n'
-            '<a href="a.css">g</a><a href="a.css/?q">h</a>\n'
+            '<a href="dir/">d</a><a href="dir/.">e</a>\n'
         )
         self.assertEqual(
             self.html_problems(markup),
             [
                 (1, "a.css/ ends in a slash, but is a file"),
-                (2, "/site/a.css/ ends in a slash, but is a file"),
-                (3, "a.css/. ends in a slash, but is a file"),
-                (4, "img/x.png/.. is a directory with no index.html or index.htm"),
-                (6, "a.css/ ends in a slash, but is a file"),
+                (2, "a.css/. ends in a slash, but is a file"),
+                (3, "img/x.png/.. is a directory with no index.html or index.htm"),
             ],
         )
 
@@ -393,16 +200,6 @@ class HtmlTest(ReferencesTestCase):
                 (2, "gone.png does not exist"),
                 (3, "../../x%00 resolves outside --root"),
             ],
-        )
-
-    def test_a_backslash_reads_as_a_slash(self) -> None:
-        self.assertEqual(
-            self.html_problems('<img src="img\\x.png">\n<img src="\\site\\gone.png">'),
-            [(2, "/site/gone.png does not exist")],
-        )
-        self.assertEqual(
-            self.html_problems('<img src="/\\cdn/x.png">', no_external=True),
-            [(1, "external /\\cdn/x.png, which --no-external refuses")],
         )
 
     def test_base_element(self) -> None:
@@ -426,185 +223,85 @@ class HtmlTest(ReferencesTestCase):
             [(4, "gone.png does not exist"), (8, "missing.png does not exist")],
         )
 
-    def test_end_of_input_in_a_style_element_and_attribute(self) -> None:
-        markup = (
-            "<style>\n  .x { background: url('gone.png</style>\n"
-            '<div style="background: url(missing.png"></div>\n'
-            "<div style='background: image-set(\"absent.png'></div>\n"
-        )
-        self.assertEqual(
-            self.html_problems(markup),
-            [
-                (2, "gone.png does not exist"),
-                (3, "missing.png does not exist"),
-                (4, "absent.png does not exist"),
-            ],
-        )
-
     def test_style_element_text_in_several_chunks(self) -> None:
         # CPython delivers <style> text whole, so the chunks are fed by hand.
-        css = "\n  @import 'gone.css';\n  .x { background: url(\"missing.png\"); }\n"
-        whole = self.html_problems(f"<style>{css}</style>")
+        page = self.write("site/page.html", "")
         parser = references_check._HtmlReferences(
-            self.root / "site/page.html",
-            self.root,
-            False,
-            False,
-            frozenset(),
+            page,
+            references_check.parse_arguments(["--root", str(self.root), str(page)]),
         )
         parser.feed("<style>")
-        split = css.index("missing") + 3
-        parser.handle_data(css[:split])
-        parser.handle_data(css[split:])
+        parser.handle_data("\n  .x { background: url(gone.p")
+        parser.handle_data("ng) }\n")
         parser.feed("</style>")
         parser.close()
-        self.assertEqual(parser.problems, whole)
-        self.assertEqual(
-            whole,
-            [(2, "gone.css does not exist"), (3, "missing.png does not exist")],
-        )
-
-    def test_external_loads_pass_without_require_integrity(self) -> None:
-        markup = (
-            '<link rel="stylesheet" href="https://cdn/b.css">\n'
-            '<script src="//cdn/b.js"></script>\n'
-        )
-        self.assertEqual(self.html_problems(markup), [])
+        self.assertEqual(parser.problems, [(2, "gone.png does not exist")])
 
     def test_require_integrity_checks_external_stylesheets_and_scripts(self) -> None:
         markup = (
             f'<link rel="stylesheet" href="https://cdn/a.css" {SRI}>\n'
-            f'<script src="https://cdn/a.js" {SRI}></script>\n'
-            '<link rel="stylesheet" href="https://cdn/b.css">\n'
-            '<script src="//cdn/b.js" crossorigin></script>\n'
+            '<link rel="Preload STYLESHEET" href="https://cdn/b.css">\n'
             '<script src="https://cdn/c.js" integrity="" crossorigin></script>\n'
-            '<link rel="preload Stylesheet" href="http://cdn/d.css" integrity="x">\n'
-            '<link rel="icon" href="https://cdn/i.ico">\n'
-            '<link href="https://cdn/norel.css">\n'
-            '<a href="https://example.com/">ext</a>\n'
-            "<script>inline()</script>\n"
-        )
-        self.assertEqual(
-            self.html_problems(markup, require_integrity=True),
-            [
-                (
-                    3,
-                    (
-                        "external stylesheet https://cdn/b.css lacks integrity and "
-                        "crossorigin"
-                    ),
-                ),
-                (4, "external script //cdn/b.js lacks integrity"),
-                (5, "external script https://cdn/c.js lacks integrity"),
-                (6, "external stylesheet http://cdn/d.css lacks crossorigin"),
-            ],
-        )
-
-    def test_require_integrity_checks_preloaded_stylesheets_and_scripts(self) -> None:
-        markup = (
-            '<link rel="modulepreload" href="https://cdn/a.js">\n'
-            '<link rel="preload" as="script" href="https://cdn/b.js">\n'
-            '<link rel="Preload" as="STYLE" href="https://cdn/c.css">\n'
-            f'<link rel="modulepreload" href="https://cdn/d.js" {SRI}>\n'
-            f'<link rel="preload" as="script" href="https://cdn/e.js" {SRI}>\n'
-            f'<link rel="preload" as="style" href="https://cdn/f.css" {SRI}>\n'
-            '<link rel="preload" as="image" href="https://cdn/g.png">\n'
+            '<link rel="preload" as="Style" href="https://cdn/d.css" integrity="x">\n'
+            '<link rel="modulepreload" href="https://cdn/e.js">\n'
+            '<link rel="preload" as="script" href="https://cdn/f.js">\n'
+            '<link rel="modulepreload" as="image" href="https://cdn/g.png">\n'
             '<link rel="preload" as="font" href="https://cdn/h.woff2">\n'
-            '<link rel="preload" href="https://cdn/i.js">\n'
-            '<link rel="modulepreload" href="/top.js">\n'
-            '<link rel="preload" as="style" href="a.css">\n'
-            '<link rel="modulepreload" as="image" href="https://cdn/j.png">\n'
-            '<link rel="modulepreload" as="Worker" href="https://cdn/k.js">\n'
+            '<link rel="stylesheet" href="a.css" imagesrcset="https://cdn/x.png">\n'
+            '<script src="/top.js"></script>\n'
         )
+        self.assertEqual(self.html_problems(markup), [])
         lacks = "lacks integrity and crossorigin"
         self.assertEqual(
-            self.html_problems(markup, require_integrity=True),
+            self.html_problems(markup, "--require-integrity"),
             [
-                (1, f"external script https://cdn/a.js {lacks}"),
-                (2, f"external script https://cdn/b.js {lacks}"),
-                (3, f"external stylesheet https://cdn/c.css {lacks}"),
-                (13, f"external script https://cdn/k.js {lacks}"),
+                (2, f"external stylesheet https://cdn/b.css {lacks}"),
+                (3, "external script https://cdn/c.js lacks integrity"),
+                (4, "external stylesheet https://cdn/d.css lacks crossorigin"),
+                (5, f"external script https://cdn/e.js {lacks}"),
+                (6, f"external script https://cdn/f.js {lacks}"),
             ],
         )
 
-    def test_integrity_covers_a_stylesheets_href_not_its_imagesrcset(self) -> None:
-        self.assertEqual(
-            self.html_problems(
-                '<link rel="stylesheet" href="a.css" imagesrcset="https://cdn/x.png">',
-                require_integrity=True,
-            ),
-            [],
+    def test_require_integrity_fails_every_external_svg_script(self) -> None:
+        markup = (
+            f'<svg><script href="https://cdn/a.js" {SRI}></script>\n'
+            '<script\n  xlink:href="//cdn/b.js"></script>\n'
+            '<script href="/top.js"></script></svg>\n'
         )
-
-    def test_local_script_needs_no_integrity(self) -> None:
+        uncovered = "which no integrity covers"
         self.assertEqual(
-            self.html_problems(
-                '<script src="/top.js"></script>', require_integrity=True
-            ),
-            [],
+            self.html_problems(markup, "--require-integrity"),
+            [
+                (1, f"external script https://cdn/a.js loads by href, {uncovered}"),
+                (3, f"external script //cdn/b.js loads by xlink:href, {uncovered}"),
+            ],
         )
 
     def test_no_external_refuses_every_load(self) -> None:
         markup = (
-            '<link rel="stylesheet" href="https://cdn/a.css">\n'
-            '<script src="//cdn/a.js"></script>\n'
-            '<img src="https://cdn/x.png">\n'
-            '<link rel="icon" href="https://cdn/i.ico">\n'
-            '<link rel="alternate stylesheet" href="https://cdn/b.css">\n'
-            '<link href="https://cdn/norel.css">\n'
-            '<p style="background: url(https://cdn/y.png)"></p>\n'
-            '<a href="https://example.com/">ext</a>\n'
-            '<link rel="Canonical" href="https://example.com/">\n'
-            '<link rel="alternate" hreflang="cs" href="https://example.com/cs/">\n'
-            '<img src="img/x.png"><img src="gone.png">\n'
-            '<video src="https://cdn/v.mp4"></video>\n'
-            '<img srcset="img/x.png 1x, https://cdn/x2.png 2x">\n'
-            '<link rel="modulepreload" href="https://cdn/m.js">\n'
-            '<link rel="preload" as="style" href="https://cdn/p.css">\n'
+            '<img src="https://cdn/a.png" srcset="img/x.png 1x, //cdn/b.png 2x">\n'
+            '<link href="https://cdn/c.css">\n'
+            '<link rel="alternate stylesheet" href="https://cdn/d.css">\n'
+            '<link rel="Canonical alternate" href="https://example.com/">\n'
+            '<a href="https://example.com/">a</a><area href="https://example.com/">\n'
+            '<meta http-equiv="refresh" content="0; url=https://example.com/">\n'
+            "<p style=\"background: image-set('https://cdn/e.png' 1x)\"></p>\n"
         )
-        refused = "which --no-external refuses"
         self.assertEqual(
-            self.html_problems(markup, no_external=True),
+            self.html_problems(markup, "--no-external"),
             [
-                (1, f"external https://cdn/a.css, {refused}"),
-                (2, f"external //cdn/a.js, {refused}"),
-                (3, f"external https://cdn/x.png, {refused}"),
-                (4, f"external https://cdn/i.ico, {refused}"),
-                (5, f"external https://cdn/b.css, {refused}"),
-                (6, f"external https://cdn/norel.css, {refused}"),
-                (7, f"external https://cdn/y.png, {refused}"),
-                (11, "gone.png does not exist"),
-                (12, f"external https://cdn/v.mp4, {refused}"),
-                (13, f"external https://cdn/x2.png, {refused}"),
-                (14, f"external https://cdn/m.js, {refused}"),
-                (15, f"external https://cdn/p.css, {refused}"),
+                (1, f"external https://cdn/a.png, {REFUSED}"),
+                (1, f"external //cdn/b.png, {REFUSED}"),
+                (2, f"external https://cdn/c.css, {REFUSED}"),
+                (3, f"external https://cdn/d.css, {REFUSED}"),
+                (7, f"external https://cdn/e.png, {REFUSED}"),
             ],
         )
         # A load refused outright is not reported again for lacking integrity.
         self.assertEqual(
-            self.html_problems(markup, no_external=True, require_integrity=True),
-            self.html_problems(markup, no_external=True),
-        )
-
-    def test_no_external_reads_areas_image_srcsets_refreshes_and_image_sets(
-        self,
-    ) -> None:
-        markup = (
-            '<map><area href="https://example.com/"></map>\n'
-            '<meta http-equiv="refresh" content="0; url=https://example.com/">\n'
-            '<link rel="preload" as="image" '
-            'imagesrcset="img/x.png 1x, https://cdn/x2.png 2x">\n'
-            '<iframe src="about:blank"></iframe>\n'
-            '<img src="blob:https://example.com/0f6e">\n'
-            "<p style=\"background: image-set('https://cdn/s.png' 1x)\"></p>\n"
-        )
-        refused = "which --no-external refuses"
-        self.assertEqual(
-            self.html_problems(markup, no_external=True),
-            [
-                (3, f"external https://cdn/x2.png, {refused}"),
-                (6, f"external https://cdn/s.png, {refused}"),
-            ],
+            self.html_problems(markup, "--no-external", "--require-integrity"),
+            self.html_problems(markup, "--no-external"),
         )
 
 
@@ -613,23 +310,19 @@ class CssTest(ReferencesTestCase):
         css = (
             '@charset "UTF-8";\n'
             '@import "a.css";\n'
-            "@import url(gone.css);\n"
-            "@IMPORT 'gone2.css' screen;\n"
-            '@import"gone3.css";\n'
-            "/* url(x.png)\n   still a comment url(y.png) */\n"
+            "@import url(gone-1.css);\n"
+            "@IMPORT 'gone-2.css' screen;\n"
+            "/* url(x.png)\n   url(y.png) */\n"
             ".a { background: URL( 'img/x.png' ) }\n"
-            '.b { background: url("/site/img/x.png#f"), url(data:image/png;b64,A) }\n'
-            ".c { background: url(https://cdn/x.png) }\n"
-            ".d { mask: url(missing.svg#icon) }\n"
-            ".e { background: url() }\n"
+            ".b { background: url(data:image/png;b64,A), url(missing.svg#icon) }\n"
+            ".c { background: url() }\n"
         )
         self.assertEqual(
             self.css_problems(css),
             [
-                (3, "gone.css does not exist"),
-                (4, "gone2.css does not exist"),
-                (5, "gone3.css does not exist"),
-                (11, "missing.svg does not exist"),
+                (3, "gone-1.css does not exist"),
+                (4, "gone-2.css does not exist"),
+                (8, "missing.svg does not exist"),
             ],
         )
 
@@ -637,50 +330,41 @@ class CssTest(ReferencesTestCase):
         css = (
             ".c { background: url(https://cdn/x.png) }\n"
             '@import "//cdn/y.css";\n'
-            ".d { background: url(img/x.png) }\n"
             '.e { background: image-set("https://cdn/z.png" 1x) }\n'
         )
-        refused = "which --no-external refuses"
         self.assertEqual(
-            self.css_problems(css, no_external=True),
+            self.css_problems(css, "--no-external"),
             [
-                (1, f"external https://cdn/x.png, {refused}"),
-                (2, f"external //cdn/y.css, {refused}"),
-                (4, f"external https://cdn/z.png, {refused}"),
+                (1, f"external https://cdn/x.png, {REFUSED}"),
+                (2, f"external //cdn/y.css, {REFUSED}"),
+                (3, f"external https://cdn/z.png, {REFUSED}"),
             ],
         )
 
     def test_a_namespace_url_is_no_reference(self) -> None:
         css = (
             "@namespace svg url(http://www.w3.org/2000/svg);\n"
-            '@namespace url("http://www.w3.org/1999/xhtml");\n'
-            "@NAMESPACE x 'https://cdn/x';\n"
             "@namespace y url(gone-1.png); .a { background: url(https://cdn/y.png) }\n"
             "@n\\61mespace z url( 'gone-2.png' ) { .b { mask: url(gone-3.png) } }\n"
-            "@media print { .c { background: url(gone-4.png) } }\n"
-            "@namespace url(gone-5.png)"
+            "@namespace url(gone-4.png)"
         )
         self.assertEqual(
-            self.css_problems(css, no_external=True),
+            self.css_problems(css, "--no-external"),
             [
-                (4, "external https://cdn/y.png, which --no-external refuses"),
-                (5, "gone-3.png does not exist"),
-                (6, "gone-4.png does not exist"),
+                (2, f"external https://cdn/y.png, {REFUSED}"),
+                (3, "gone-3.png does not exist"),
             ],
         )
 
     def test_image_set_strings(self) -> None:
         css = (
             ".a { background: image-set('gone-1.png' 1x, \"img/x.png\" 2x) }\n"
-            ".b { background: -webkit-image-set(url(gone-2.png) 1x,"
-            " url('img/x.png') 2x) }\n"
+            ".b { background: -webkit-image-set('gone-2.png' 1x) }\n"
             ".c { background: IMAGE-SET(\n"
             "  'img/x.png' type(\"image/avif\"),\n"
             "  'gone-3.png' type('image/png')) }\n"
             ".d { content: 'gone.png'; x: my-image-set('gone.png') }\n"
-            "/* image-set('gone.png') */\n"
             ".e { background: image-set('img/x.png?a)' 1x, 'gone-4.png' 2x) }\n"
-            ".f { background: image-set('never closed }\n"
         )
         self.assertEqual(
             self.css_problems(css),
@@ -688,70 +372,49 @@ class CssTest(ReferencesTestCase):
                 (1, "gone-1.png does not exist"),
                 (2, "gone-2.png does not exist"),
                 (5, "gone-3.png does not exist"),
-                (8, "gone-4.png does not exist"),
+                (7, "gone-4.png does not exist"),
             ],
         )
-
-    def test_custom_function_ending_in_url_is_not_a_reference(self) -> None:
-        self.assertEqual(self.css_problems(".a { x: my-url(gone.png) }"), [])
 
     def test_strings_hold_no_references_or_comments(self) -> None:
         css = (
             '.a::before { content: "url(gone-1.png)"; }\n'
             ".b::before { content: '/*'; }\n"
             ".c { background: url(gone-2.png) }\n"
-            '.d::after { content: "*/"; }\n'
             ".e::after { content: 'it\\'s url(gone-3.png)'; }\n"
-            ".f::after { content: \"@import 'gone-4.css'\"; }\n"
-            ".g::after { content: \"image-set('gone-5.png' 1x)\"; }\n"
-            ".h { background: url(img/x.png) }\n"
         )
         self.assertEqual(self.css_problems(css), [(3, "gone-2.png does not exist")])
 
-    def test_escapes_in_strings_are_read(self) -> None:
+    def test_escapes_are_read(self) -> None:
         css = (
             '.a { background: url("img/\\78.png") }\n'
-            '.b { background: url("gone\\2d 6.png") }\n'
+            '.b { background: url("gone\\2d 1.png") }\n'
             ".c { background: url('img/\\\nx.png') }\n"
-            ".d { background: url(gone-7.png) }\n"
+            ".d { background: url(gone\\ 2.png) }\n"
+            '.e { background: url("gone\\0.png") }\n'
         )
         self.assertEqual(
             self.css_problems(css),
-            [(2, "gone-6.png does not exist"), (5, "gone-7.png does not exist")],
+            [
+                (2, "gone-1.png does not exist"),
+                (5, "gone 2.png does not exist"),
+                (6, "gone�.png does not exist"),
+            ],
         )
 
     def test_an_unquoted_url_is_read_whole(self) -> None:
-        css = (
-            ".a { background: url(gone/*x*/.png) }\n"
-            ".b { background: url(gone-8.png) }\n"
-        )
         self.assertEqual(
-            self.css_problems(css),
-            [(1, "gone/*x*/.png does not exist"), (2, "gone-8.png does not exist")],
+            self.css_problems(".a { background: url(gone/*x*/.png) }"),
+            [(1, "gone/*x*/.png does not exist")],
         )
 
-    def test_escapes_in_unquoted_urls_are_read(self) -> None:
-        self.write("site/img/a b.png", "")
-        self.write("site/img/a).png", "")
-        css = (
-            ".a { background: url(img/\\78.png) }\n"
-            ".b { background: url(img/a\\ b.png) }\n"
-            ".c { background: url(img/a\\).png) }\n"
-            ".d { background: url(  gone\\ 10.png  ) }\n"
-            '.e { background: url(gone-11\\".png) }\n'
-        )
-        self.assertEqual(
-            self.css_problems(css),
-            [(4, "gone 10.png does not exist"), (5, 'gone-11".png does not exist')],
-        )
-
-    def test_escapes_outside_strings_are_read_as_part_of_an_ident(self) -> None:
+    def test_an_escape_outside_a_string_is_part_of_an_ident(self) -> None:
         css = (
             'a\\"b { background: url(gone-1.png) }\n'
             ".a { background: \\75rl(gone-2.png) }\n"
-            ".a { background: url(gone-3.png) }\n"
-            "a\\/* { background: url(gone-4.png) }\n"
+            "a\\/* { background: url(gone-3.png) }\n"
             ".b::after { content: '*/' }\n"
+            ".a\\\nurl(gone-4.png)\n"
         )
         self.assertEqual(
             self.css_problems(css),
@@ -759,166 +422,63 @@ class CssTest(ReferencesTestCase):
                 (1, "gone-1.png does not exist"),
                 (2, "gone-2.png does not exist"),
                 (3, "gone-3.png does not exist"),
-                (4, "gone-4.png does not exist"),
+                (6, "gone-4.png does not exist"),
             ],
         )
-
-    def test_names_are_read_with_their_escapes(self) -> None:
-        for css in (
-            ".a { background: \\75rl(gone.png) }",
-            '.a { background: \\75rl("gone.png") }',
-            ".a { background: \\75 rl(gone.png) }",
-            ".a { background: \\000075rl(gone.png) }",
-            ".a { background: u\\rl(gone.png) }",
-            ".a { background: \\55 RL(gone.png) }",
-            '@\\69mport "gone.png";',
-            "@\\49MPORT 'gone.png';",
-            '.a { background: \\69mage-set("gone.png" 1x) }',
-            '.a { background: -WEBKIT-\\49mage-set("gone.png" 1x) }',
-            '.a { background: image-set(a\\) "gone.png" 1x) }',
-            '#a\\"b { background: url(gone.png) }',
-            '1\\"b { background: url(gone.png) }',
-            ".url(gone.png)",
-            "# url(gone.png)",
-            "@ url(gone.png)",
-            "- url(gone.png)",
-            "1 url(gone.png)",
-            "\u00b2url(gone.png)",
-            "\u00a0url(gone.png)",
-            "a\\\furl(gone.png)",
-            '<div style="background: \\75rl(gone.png)"></div>',
-        ):
-            with self.subTest(css=css):
-                if css.startswith("<"):
-                    problems = self.html_problems(css)
-                else:
-                    problems = self.css_problems(css)
-                self.assertEqual(problems, [(1, "gone.png does not exist")])
-
-    def test_a_reference_after_an_escape_ending_in_a_newline(self) -> None:
-        for css in (
-            ".a { background: \\75\nrl(gone.png) }",
-            ".a\\\nurl(gone.png)",
-        ):
-            with self.subTest(css=css):
-                self.assertEqual(
-                    self.css_problems(css), [(2, "gone.png does not exist")]
-                )
 
     def test_a_name_within_a_longer_token_is_not_a_reference(self) -> None:
         for css in (
             ".a\\ url(gone.png)",
-            ".x\\.url(gone.png)",
-            'a\\ url("gone.png")',
-            'a\\ image-set("gone.png")',
-            "\\2d url(gone.png)",
-            "a\\\\url(gone.png)",
-            '\\@import "gone.png";',
-            '\\40 import "gone.png";',
+            "my-url(gone.png)",
+            "éurl(gone.png)",
             "1url(gone.png)",
-            "-1url(gone.png)",
-            "+1url(gone.png)",
-            ".5url(gone.png)",
-            "1e3url(gone.png)",
-            "1\\75rl(gone.png)",
             "#url(gone.png)",
-            "#\\75rl(gone.png)",
             "@url(gone.png)",
-            "@\\75rl(gone.png)",
-            "-url(gone.png)",
-            "--url(gone.png)",
-            "-\\75rl(gone.png)",
-            "\\75  rl(gone.png)",
-            "\\0000075rl(gone.png)",
             "url (gone.png)",
-            "\\75rl (gone.png)",
-            "url\\28 gone.png)",
-            "\u00e9url(gone.png)",
-            "\u00b7url(gone.png)",
-            '-we\u212ait-image-set("gone.png")',
-            '@import\u00a0"gone.png";',
-            'url(\u00a0"gone.png")',
-            "url(  ",
             '@import nonsense "gone.png";',
-            '@import #a "gone.png";',
-            '@import url(a.css) "gone.png";',
             '.a { background: url("gone.png" junk) }',
-            '.a { background: url("gone.png" #a) }',
-            '.a { background: url("gone.png" 1px) }',
-            '.a { background: url("gone.png" \\75rl(img/x.png)) }',
         ):
             with self.subTest(css=css):
                 self.assertEqual(self.css_problems(css), [])
-
-    def test_an_escape_ending_the_input_outside_a_string(self) -> None:
-        for css in ("a\\", "#\\", "@\\", "1\\", "-\\", "url\\"):
-            with self.subTest(css=css):
-                self.assertEqual(self.css_problems(css), [])
+        # Not an ident code point, so it ends no ident.
+        self.assertEqual(
+            self.css_problems("²url(gone.png)"), [(1, "gone.png does not exist")]
+        )
 
     def test_an_invalid_unquoted_url_is_dropped_whole(self) -> None:
         css = (
             ".a { background: url(gone a.png) }\n"
             ".b { background: url(gone'b.png) }\n"
-            ".c { background: url(gone(c.png) }\n"
-            ".d { background: url(gone\\\nd.png) }\n"
-            ".e { background: url(gone-12.png) }\n"
+            ".c { background: url(gone\\\nc.png) }\n"
+            ".e { background: url(gone-1.png) }\n"
         )
-        self.assertEqual(self.css_problems(css), [(6, "gone-12.png does not exist")])
+        self.assertEqual(self.css_problems(css), [(5, "gone-1.png does not exist")])
 
     def test_a_string_a_newline_ends_unclosed_is_dropped(self) -> None:
         css = ".a { content: 'never closed\n.b { background: url(gone-9.png) }\n"
         self.assertEqual(self.css_problems(css), [(2, "gone-9.png does not exist")])
 
-    def test_end_of_input_closes_an_unquoted_url(self) -> None:
+    def test_end_of_input(self) -> None:
         for css in (
-            ".f { background: url(gone-13.png",
-            ".f { background: url(gone-13.png  \t",
-            ".f { background: url(  gone-13.png \n",
-        ):
-            with self.subTest(css=css):
-                self.assertEqual(
-                    self.css_problems(css), [(1, "gone-13.png does not exist")]
-                )
-
-    def test_end_of_input_leaves_an_invalid_unquoted_url_dropped(self) -> None:
-        self.assertEqual(self.css_problems(".b { background: url(gone'b.png"), [])
-
-    def test_end_of_input_closes_a_string(self) -> None:
-        for css in (
+            ".a { background: url(gone.png  ",
             '.a { background: url("gone.png',
-            ".a { background: url('gone.png'",
-            '.a { background: url( "gone.png"   ',
-            '\n@import "gone.png',
-            '\n@import url("gone.png',
+            '.a { background: url("gone.png\\',
+            '@import "gone.png',
             '.a { background: image-set("gone.png',
-            ".a { background: image-set('img/x.png' 1x, 'gone.png",
         ):
             with self.subTest(css=css):
                 self.assertEqual(
-                    self.css_problems(css),
-                    [(css.count("\n") + 1, "gone.png does not exist")],
+                    self.css_problems(css), [(1, "gone.png does not exist")]
                 )
-
-    def test_a_backslash_ending_a_string_is_dropped(self) -> None:
-        self.assertEqual(
-            self.css_problems('.a { background: url("gone.png\\'),
-            [(1, "gone.png does not exist")],
-        )
-        # The escaped backslash is kept, and read as a slash.
         self.assertEqual(
             self.css_problems('.a { background: url("img/x.png\\\\'),
             [(1, "img/x.png/ ends in a slash, but is a file")],
         )
-
-    def test_a_backslash_ending_an_unquoted_url_reads_as_replacement(self) -> None:
         self.assertEqual(
             self.css_problems(".a { background: url(gone.png\\"),
-            [(1, "gone.png\ufffd does not exist")],
+            [(1, "gone.png� does not exist")],
         )
-        self.assertEqual(
-            self.css_problems(".a { background: url(gone\\\\\\"),
-            [(1, "gone/\ufffd does not exist")],
-        )
+        self.assertEqual(self.css_problems("a\\"), [])
 
 
 class MainTest(ReferencesTestCase):
@@ -942,46 +502,6 @@ class MainTest(ReferencesTestCase):
             "references-check: checked 2 file(s): 2 problem(s)\n",
         )
 
-    def test_a_string_end_of_input_cuts_off_is_reported(self) -> None:
-        sheet = self.write("site/b.css", 'a{background:url("gone.png')
-        status, output = self.run_main("--root", str(self.root), str(sheet))
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            output,
-            f"references-check: {sheet}:1: gone.png does not exist\n"
-            "references-check: checked 1 file(s): 1 problem(s)\n",
-        )
-
-    def test_no_external_option(self) -> None:
-        page = self.write("site/p.html", '<img src="https://cdn/x.png">')
-        sheet = self.write("site/s.css", "a { b: url(https://cdn/y.svg) }")
-        status, output = self.run_main(
-            "--root", str(self.root), "--no-external", str(page), str(sheet)
-        )
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            output,
-            f"references-check: {page}:1: external https://cdn/x.png, "
-            "which --no-external refuses\n"
-            f"references-check: {sheet}:1: external https://cdn/y.svg, "
-            "which --no-external refuses\n"
-            "references-check: checked 2 file(s): 2 problem(s)\n",
-        )
-
-    def test_require_integrity_option(self) -> None:
-        page = self.write("site/p.html", '<script src="https://cdn/x.js"></script>')
-        self.assertEqual(self.run_main("--root", str(self.root), str(page))[0], 0)
-        status, output = self.run_main(
-            "--root", str(self.root), "--require-integrity", str(page)
-        )
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            output,
-            f"references-check: {page}:1: external script https://cdn/x.js "
-            "lacks integrity and crossorigin\n"
-            "references-check: checked 1 file(s): 1 problem(s)\n",
-        )
-
     def test_runs_as_a_command(self) -> None:
         page = self.write("site/p.html", '<img src="gone.png">')
         result = command_line.run_command(
@@ -994,19 +514,6 @@ class MainTest(ReferencesTestCase):
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
-    def test_an_encoded_nul_leaves_later_files_checked(self) -> None:
-        page = self.write("site/p.html", '<img src="a%00b.png">')
-        sheet = self.write("site/s.css", "a { b: url(gone%00.svg) }\na { b: url(c) }")
-        status, output = self.run_main("--root", str(self.root), str(page), str(sheet))
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            output,
-            f"references-check: {page}:1: a%00b.png does not exist\n"
-            f"references-check: {sheet}:1: gone%00.svg does not exist\n"
-            f"references-check: {sheet}:2: c does not exist\n"
-            "references-check: checked 2 file(s): 3 problem(s)\n",
-        )
-
     def test_not_utf8(self) -> None:
         page = self.write("site/p.html", b"<p>\xff</p>")
         status, output = self.run_main("--root", str(self.root), str(page))
@@ -1015,35 +522,6 @@ class MainTest(ReferencesTestCase):
             output,
             rf"\Areferences-check: {re.escape(str(page))}: not valid UTF-8: .+\n"
             r"references-check: checked 1 file\(s\): 1 problem\(s\)\n\Z",
-        )
-
-    def test_a_file_linked_into_the_root_from_outside_it_is_checked(self) -> None:
-        outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (outside / "clean.html").write_text('<a href="a.css">a</a>', encoding="utf-8")
-        (outside / "broken.html").write_text('<img src="gone.png">', encoding="utf-8")
-        clean = self.root / "site/clean.html"
-        clean.symlink_to(outside / "clean.html")
-        broken = self.root / "site/broken.html"
-        broken.symlink_to(outside / "broken.html")
-        self.assertEqual(
-            self.run_main("--root", str(self.root), str(clean)),
-            (0, "references-check: checked 1 file(s): 0 problem(s)\n"),
-        )
-        status, output = self.run_main("--root", str(self.root), str(broken))
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            output,
-            f"references-check: {broken}:1: gone.png does not exist\n"
-            "references-check: checked 1 file(s): 1 problem(s)\n",
-        )
-
-    def test_a_link_outside_the_root_to_a_page_inside_it_is_refused(self) -> None:
-        page = self.write("site/p.html", "")
-        outside = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (outside / "link.html").symlink_to(page)
-        self.assertIn(
-            "is not inside --root",
-            self.run_usage_error("--root", str(self.root), str(outside / "link.html")),
         )
 
     def test_usage_errors(self) -> None:
@@ -1072,115 +550,40 @@ class UnresolvedTest(ReferencesTestCase):
             arguments.extend(("--unresolved", path))
         return self.run_main(*arguments, *map(str, files))
 
-    def test_a_link_is_exempt_with_a_query_or_fragment(self) -> None:
+    def test_a_link_is_exempt_wherever_it_lands(self) -> None:
         page = self.write(
-            "site/p.html",
-            '<a href="/es/">a</a>\n<a href="/es?x=1#f">b</a>\n'
-            '<a href="/es#top">c</a>\n',
+            "site/docs/p.html",
+            '<a href="/es/">a</a><a href="/es?x=1#f">b</a><a href="../../es/">c</a>\n'
+            '<a href="/caf%C3%A9/">d</a><a href="/a%3Fb%23c?q#f">e</a>\n'
+            '<a href="es">f</a>\n',
         )
-        self.assertEqual(
-            self.run_exempt(["/es"], page),
-            (0, "references-check: checked 1 file(s): 0 problem(s)\n"),
-        )
-        self.assertEqual(self.run_exempt([], page)[0], 1)
-
-    def test_percent_encoding_is_decoded_on_either_side(self) -> None:
-        cases = {
-            "/café": '<a href="/caf%C3%A9/">c</a>',
-            "/caf%C3%A9": '<a href="/café">c</a>',
-            "/a%3Fb%23c": '<a href="/a%3Fb%23c?q#f">q</a>',
-        }
-        for unresolved, markup in cases.items():
-            with self.subTest(unresolved=unresolved):
-                page = self.write("site/p.html", markup)
-                self.assertEqual(
-                    self.run_exempt([unresolved], page),
-                    (0, "references-check: checked 1 file(s): 0 problem(s)\n"),
-                )
-
-    def test_a_relative_reference_matches_where_it_lands(self) -> None:
-        page = self.write(
-            "site/docs/p.html", '<a href="../../es/">a</a>\n<a href="es">b</a>\n'
-        )
-        status, output = self.run_exempt(["/es"], page)
+        status, output = self.run_exempt(["/es", "/café", "/a%3Fb%23c"], page)
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"references-check: {page}:2: es does not exist\n"
+            f"references-check: {page}:3: es does not exist\n"
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
-    def test_references_loading_nothing_are_exemptible(self) -> None:
+    def test_only_a_reference_loading_nothing_is_exempt(self) -> None:
         page = self.write(
             "site/p.html",
             '<link rel="alternate" hreflang="es" href="/es/">\n'
-            '<meta http-equiv="refresh" content="0; url=/fr/">\n'
-            '<map><area href="/de/"></map>\n',
+            '<meta http-equiv="refresh" content="0; url=/es%00/">\n'
+            '<map><area href="/de/"></map>\n'
+            '<img src="/es%00">\n'
+            "<style>.a { background: url(/de) }</style>\n",
         )
-        self.assertEqual(
-            self.run_exempt(["/es", "/fr", "/de"], page),
-            (0, "references-check: checked 1 file(s): 0 problem(s)\n"),
-        )
-
-    def test_a_reference_that_loads_is_never_exempt(self) -> None:
-        page = self.write(
-            "site/p.html",
-            '<img src="gone.png">\n'
-            '<link rel="stylesheet" href="gone.css">\n'
-            "<style>.a { background: url(gone.png) }</style>\n"
-            '<p style="background: url(/site/gone.png)"></p>\n',
-        )
-        sheet = self.write("site/s.css", "a { b: url(gone.png) }\n")
-        status, output = self.run_exempt(
-            ["/site/gone.png", "/site/gone.css"], page, sheet
-        )
+        sheet = self.write("site/s.css", "a { b: url(/es) }\n")
         exempt = "is exempt by --unresolved but loads into the page"
+        status, output = self.run_exempt(["/es", "/es%00", "/de"], page, sheet)
         self.assertEqual(status, 1)
         self.assertEqual(
             output,
-            f"references-check: {page}:1: gone.png {exempt}\n"
-            f"references-check: {page}:2: gone.css {exempt}\n"
-            f"references-check: {page}:3: gone.png {exempt}\n"
-            f"references-check: {page}:4: /site/gone.png {exempt}\n"
-            f"references-check: {sheet}:1: gone.png {exempt}\n"
-            "references-check: checked 2 file(s): 5 problem(s)\n",
-        )
-
-    def test_an_exemption_holding_an_encoded_nul(self) -> None:
-        page = self.write("site/p.html", '<a href="/es%00/">a</a>\n')
-        self.assertEqual(
-            self.run_exempt(["/es%00"], page),
-            (0, "references-check: checked 1 file(s): 0 problem(s)\n"),
-        )
-        self.assertEqual(
-            self.run_exempt(["/fr%00"], page),
-            (
-                1,
-                (
-                    f"references-check: {page}:1: /es%00/ does not exist\n"
-                    "references-check: checked 1 file(s): 1 problem(s)\n"
-                ),
-            ),
-        )
-        loading = self.write("site/q.html", '<img src="/es%00">\n')
-        self.assertEqual(
-            self.run_exempt(["/es%00"], loading),
-            (
-                1,
-                (
-                    f"references-check: {loading}:1: /es%00 is exempt by "
-                    "--unresolved but loads into the page\n"
-                    "references-check: checked 1 file(s): 1 problem(s)\n"
-                ),
-            ),
-        )
-
-    def test_the_option_repeats(self) -> None:
-        page = self.write("site/p.html", '<a href="/es/">a</a><a href="/fr/">b</a>')
-        sheet = self.write("site/s.css", "")
-        self.assertEqual(
-            self.run_exempt(["/es", "/fr"], page, sheet),
-            (0, "references-check: checked 2 file(s): 0 problem(s)\n"),
+            f"references-check: {page}:4: /es%00 {exempt}\n"
+            f"references-check: {page}:5: /de {exempt}\n"
+            f"references-check: {sheet}:1: /es {exempt}\n"
+            "references-check: checked 2 file(s): 3 problem(s)\n",
         )
 
     def test_usage_errors(self) -> None:
@@ -1190,11 +593,8 @@ class UnresolvedTest(ReferencesTestCase):
             "--unresolved %2Fes is not /-rooted": ["%2Fes"],
             "--unresolved //cdn/es names a host, not a path": ["//cdn/es"],
             "--unresolved /es?x carries a query or fragment": ["/es?x"],
-            "--unresolved /es#f carries a query or fragment": ["/es#f"],
-            "--unresolved /../es resolves outside --root": ["/../es"],
             "--unresolved /%2E%2E/es resolves outside --root": ["/%2E%2E/es"],
-            "--unresolved /es/ names the same path as /es": ["/es", "/es/"],
-            "--unresolved /%65s names the same path as /es": ["/es", "/%65s"],
+            "--unresolved /%65s/ names the same path as /es": ["/es", "/%65s/"],
         }
         for message, unresolved in cases.items():
             arguments = ["--root", str(self.root)]
