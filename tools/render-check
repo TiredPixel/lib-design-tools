@@ -10,8 +10,6 @@ Exit status: 0 when every page is clean, 1 when any page fails, 2 on a usage err
 when Chromium cannot be found.
 """
 
-from __future__ import annotations
-
 import argparse
 import math
 import pathlib

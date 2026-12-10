@@ -3,8 +3,7 @@
 Every colour is an opaque sRGB hex string, ``#RGB`` or ``#RRGGBB`` in either case; any
 other string, an alpha form included, raises ValueError, since a translucent colour has
 no contrast or Lab value until it is composited over a ground. ``flatten`` alone takes
-the alpha forms, ``#RGBA`` and ``#RRGGBBAA``, and composites them. Nothing here reads a
-file.
+the alpha forms, ``#RGBA`` and ``#RRGGBBAA``, and composites them.
 """
 
 import itertools

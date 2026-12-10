@@ -7,12 +7,7 @@ the first child of ``<head>``, ahead of anything the page loads, which records f
 resource loads, uncaught errors, unhandled rejections and ``console.error`` calls into a
 ``data-render-errors`` attribute on ``<html>``. Chromium's ``--dump-dom`` then hands
 back the DOM after scripts have run, attribute included.
-
-Only the Chromium call itself needs a browser, so everything else can be tested without
-one.
 """
-
-from __future__ import annotations
 
 import contextlib
 import dataclasses
@@ -38,26 +33,15 @@ DEFAULT_BUDGET_MS = 5000
 DEFAULT_TIMEOUT_S = 60
 GROUP_EXIT_TIMEOUT_S = 10
 
-# Installed before anything else on the page runs. The `error` listener is in the
-# capture phase because a failed <link>, <script> or <img> load fires a non-bubbling
-# `error` event at the element, which only a capturing listener on window sees. The
-# attribute is written as `[]` up front so that its absence from the dumped DOM proves
-# the script never ran.
-#
-# Loads a stylesheet starts, such as @font-face fonts, background images and @import,
-# fire no event at the element that needs them, so failed responses are also read from
-# Resource Timing. Initiators whose failures an `error` event already reports, or whose
-# responses the page's own script sees, are skipped there, and so is a beacon, which
-# renders nothing and whose failure the page never sees. A failed @import does fire
-# `error` at a <style>, but with no URL, so that event is left to Resource Timing. A
-# no-cors response from another origin reports status 0, so its failure stays unseen. A
-# browser without `responseStatus` is recorded as unable to check, rather than passing
-# pages it could not check.
-#
-# Headless Chromium fetches the page's icon, the one an icon link names or else
-# /favicon.ico, and that fetch shows in the page's Resource Timing, but whether before
-# or after the DOM is dumped varies from run to run, so it is skipped rather than
-# failing a page only some of the time.
+# The `error` listener captures, since a failed <link>, <script> or <img> load fires a
+# non-bubbling `error` at the element. The attribute starts as `[]`, so its absence
+# proves the script never ran. Loads a stylesheet starts, such as fonts, background
+# images and @import, fire no event at an element, so their failures are read from
+# Resource Timing, which skips initiators an `error` event or the page's own script
+# already reports, and beacons. A failed @import's `error` at a <style> carries no URL,
+# so it is left to Resource Timing. A browser without `responseStatus` is recorded as
+# unable to check. The icon headless Chromium fetches reaches Resource Timing before or
+# after the DOM is dumped, varying by run, so it is skipped.
 CAPTURE_SCRIPT = """<script>(function () {
   var root = document.documentElement;
   var errors = [];
@@ -150,11 +134,7 @@ def _offset(starts: list[int], position: tuple[int, int]) -> int:
 
 
 class _InsertionPoint(html.parser.HTMLParser):
-    """Find where the first child of ``<head>`` goes, by real markup only.
-
-    A parser rather than a pattern, so that ``<header>``, or ``<head>`` inside a comment
-    or a script, is never mistaken for the element.
-    """
+    """Find where the first child of ``<head>`` goes, as a parser sees the markup."""
 
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=True)
@@ -288,10 +268,9 @@ def find_marked(dom: str, class_name: str) -> list[tuple[str, int]]:
 def refused(directory: str, url: str, path: str) -> bool:
     """Whether a server of ``directory`` refuses ``url``, which it maps to ``path``.
 
-    The tree served is usually a whole repository, so a segment starting ``.``, as
-    ``.git`` and ``.env`` have, is refused in the URL and in the real path, symlinks
-    followed, that the file is reached by, as is a real path outside ``directory``. A
-    directory is judged by the index it would be answered with, where it has one.
+    The tree served is usually a whole repository, so a segment starting ``.``, as in
+    ``.git``, is refused in the URL or the real path, as is a real path outside
+    ``directory``. A directory is judged by its index, where it has one.
     """
     segments = urllib.parse.unquote(urllib.parse.urlsplit(url).path).split("/")
     if any(segment.startswith(".") for segment in segments):
@@ -364,10 +343,8 @@ def serve(root: pathlib.Path) -> Iterator[str]:
 def served_path(root: pathlib.Path, page: pathlib.Path) -> str:
     """Return the path ``page`` is served at below ``root``, in POSIX form.
 
-    A symlinked page keeps its own path, so that it is requested where the link is and
-    its relative references resolve beside the link, not its target. Where ``root`` is
-    named through a symlink, or the page's directory through one, their real paths are
-    compared instead. Raises ValueError when ``page`` is not inside ``root``.
+    A symlinked page keeps its own path, so its relative references resolve beside the
+    link. Raises ValueError when ``page`` is not inside ``root``.
     """
     page_path = pathlib.Path(os.path.abspath(page))
     real_root = root.resolve()
@@ -389,55 +366,69 @@ def page_url(base_url: str, root: pathlib.Path, page: pathlib.Path) -> str:
 
 def _chromium(
     url: str,
-    action: list[str],
+    flags: list[str],
+    output: tuple[str, str, str] | None = None,
     *,
-    profile: str,
-    chromium: str,
-    budget_ms: int,
-    timeout_s: float,
-) -> str:
-    """Run headless Chromium on ``url`` with ``action``; return its stdout."""
-    command = [
-        chromium,
-        "--headless",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        f"--user-data-dir={profile}",
-        f"--virtual-time-budget={budget_ms}",
-        *action,
-        url,
-    ]
-    try:
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-    except FileNotFoundError as error:
-        raise RenderError(f"cannot run {chromium!r}: {error}") from error
-    try:
-        stdout, stderr = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired as error:
-        raise RenderError(
-            f"{chromium} did not finish {url} within {timeout_s}s"
-        ) from error
-    finally:
-        _end_group(process, chromium)
-    if process.returncode != 0:
-        detail = stderr.strip() or "no output on stderr"
-        raise RenderError(f"{chromium} exited {process.returncode} on {url}: {detail}")
-    return stdout
+    chromium: str = DEFAULT_CHROMIUM,
+    budget_ms: int = DEFAULT_BUDGET_MS,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> str | bytes:
+    """Run headless Chromium on ``url`` with ``flags``; return its stdout.
+
+    Given ``output``, a flag that writes a file, the file's name and what to say when
+    it is missing, return the file's bytes instead.
+    """
+    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
+        if output is not None:
+            flag, name, missing = output
+            out = pathlib.Path(profile) / name
+            flags = [*flags, f"{flag}={out}"]
+        command = [
+            chromium,
+            "--headless",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            f"--user-data-dir={profile}",
+            f"--virtual-time-budget={budget_ms}",
+            *flags,
+            url,
+        ]
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        except FileNotFoundError as error:
+            raise RenderError(f"cannot run {chromium!r}: {error}") from error
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired as error:
+            raise RenderError(
+                f"{chromium} did not finish {url} within {timeout_s}s"
+            ) from error
+        finally:
+            _end_group(process, chromium)
+        if process.returncode != 0:
+            detail = stderr.strip() or "no output on stderr"
+            raise RenderError(
+                f"{chromium} exited {process.returncode} on {url}: {detail}"
+            )
+        if output is None:
+            return stdout
+        if not out.is_file():
+            raise RenderError(f"{chromium} {missing} {url}")
+        return out.read_bytes()
 
 
 def _end_group(process: subprocess.Popen, chromium: str) -> None:
     """Kill the process group ``process`` leads, and wait until it is gone.
 
-    Chromium's renderer, GPU and crashpad processes outlive the browser process, and go
-    on writing to the profile, whose removal would then fail. Once the leader is reaped,
-    the group's other members are reaped by whatever adopts them. Waiting for the leader
-    and then for the group to be gone share one bound of ``GROUP_EXIT_TIMEOUT_S``.
+    Chromium's renderer, GPU and crashpad processes outlive the browser process and go
+    on writing to the profile, whose removal would then fail. Waiting for the leader and
+    then for the group share one bound of ``GROUP_EXIT_TIMEOUT_S``.
     """
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
@@ -461,82 +452,37 @@ def _end_group(process: subprocess.Popen, chromium: str) -> None:
         time.sleep(0.05)
 
 
-def dump_dom(
-    url: str,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> str:
+def dump_dom(url: str, **options: object) -> str:
     """Load ``url`` in headless Chromium and return the DOM it settles on."""
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        return _chromium(
-            url,
-            ["--dump-dom"],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
+    return _chromium(url, ["--dump-dom"], **options)
 
 
-def print_pdf(
-    url: str,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> bytes:
-    """Print ``url`` as headless Chromium's print does, and return the PDF.
+def print_pdf(url: str, **options: object) -> bytes:
+    """Print ``url`` in headless Chromium and return the PDF.
 
     The header and footer Chromium prints by default are left out.
     """
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        out = pathlib.Path(profile) / "print.pdf"
-        _chromium(
-            url,
-            ["--no-pdf-header-footer", f"--print-to-pdf={out}"],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
-        if not out.is_file():
-            raise RenderError(f"{chromium} printed no PDF for {url}")
-        return out.read_bytes()
+    return _chromium(
+        url,
+        ["--no-pdf-header-footer"],
+        ("--print-to-pdf", "print.pdf", "printed no PDF for"),
+        **options,
+    )
 
 
-def screenshot(
-    url: str,
-    width: int,
-    height: int,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> bytes:
-    """Load ``url`` in headless Chromium and return a screenshot of it as a PNG.
-
-    The window is ``width`` by ``height`` pixels, and the ground transparent.
-    """
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        out = pathlib.Path(profile) / "screenshot.png"
-        _chromium(
-            url,
-            [
-                f"--screenshot={out}",
-                f"--window-size={width},{height}",
-                "--hide-scrollbars",
-                "--default-background-color=00000000",
-            ],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
-        if not out.is_file():
-            raise RenderError(f"{chromium} took no screenshot of {url}")
-        return out.read_bytes()
+def screenshot(url: str, width: int, height: int, **options: object) -> bytes:
+    """Return a PNG of ``url`` in a ``width`` by ``height`` window, ground clear."""
+    flags = [
+        f"--window-size={width},{height}",
+        "--hide-scrollbars",
+        "--default-background-color=00000000",
+    ]
+    return _chromium(
+        url,
+        flags,
+        ("--screenshot", "screenshot.png", "took no screenshot of"),
+        **options,
+    )
 
 
 def sheet_count(pdf: bytes) -> int:
@@ -556,10 +502,6 @@ def render_url(url: str, **chromium_options: object) -> Render:
 def render(
     root: pathlib.Path, page: pathlib.Path, **chromium_options: object
 ) -> Render:
-    """Serve ``root``, render ``page`` from it, and return the result.
-
-    For tests that assert on a single page's DOM; checking many pages is cheaper with
-    one ``serve`` around repeated ``render_url`` calls.
-    """
+    """Serve ``root``, render ``page`` from it, and return the result."""
     with serve(root) as base_url:
         return render_url(page_url(base_url, root, page), **chromium_options)

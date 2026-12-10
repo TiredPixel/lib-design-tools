@@ -1,7 +1,5 @@
 """TrueType files holding only the tables a test gives, as the font tools read them."""
 
-from __future__ import annotations
-
 import struct
 
 
