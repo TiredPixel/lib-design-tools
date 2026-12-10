@@ -319,26 +319,26 @@ def colour(name: str, declared: dict[str, list]) -> str:
     return ink[1:]
 
 
+def followed(owner: str, nodes: list, declared: dict[str, list]) -> tuple[str, list]:
+    """Token ``owner``'s value ``nodes`` followed through any var(), with its token."""
+    if (reference := var_reference(nodes)) is not None:
+        target, fallback = reference
+        if target in declared or fallback is None:
+            return followed(target, token_value(target, declared), declared)
+        return followed(owner, fallback, declared)
+    return owner, nodes
+
+
 def tracking_em(name: str, declared: dict[str, list]) -> float:
     """Letter-spacing token ``name`` in em, followed through any var()."""
-
-    def length(owner: str, nodes: list) -> float:
-        if (reference := var_reference(nodes)) is not None:
-            target, fallback = reference
-            if target in declared or fallback is None:
-                return length(target, token_value(target, declared))
-            return length(owner, fallback)
-        node = nodes[0] if len(nodes) == 1 else None
-        if node is not None and (
-            (node.type == "dimension" and node.lower_unit == "em")
-            or (node.type == "number" and node.value == 0)
-        ):
-            return float(node.value)
-        raise BuildError(
-            f"{owner} is {tinycss2.serialize(nodes)!r}, not a length in em"
-        )
-
-    return length(name, token_value(name, declared))
+    owner, nodes = followed(name, token_value(name, declared), declared)
+    node = nodes[0] if len(nodes) == 1 else None
+    if node is not None and (
+        (node.type == "dimension" and node.lower_unit == "em")
+        or (node.type == "number" and node.value == 0)
+    ):
+        return float(node.value)
+    raise BuildError(f"{owner} is {tinycss2.serialize(nodes)!r}, not a length in em")
 
 
 def based_chain(
