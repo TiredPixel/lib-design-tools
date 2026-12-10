@@ -139,6 +139,45 @@ class TestRaw(unittest.TestCase):
         self.assertEqual(refused(node), [("html5", "<!-- x -->")])
 
 
+class TestLanguage(unittest.TestCase):
+    def tagged(self, tag, lang, *content):
+        return {"t": tag, "c": [["", [], [["lang", lang]]], list(content)]}
+
+    def test_makes_a_span_of_a_passage_between_span_tags(self):
+        node = element(
+            "Para",
+            WORD,
+            raw("RawInline", "html", '<span lang="cs">'),
+            WORD,
+            raw("RawInline", "html", "</span>"),
+        )
+        self.assertEqual(
+            docx_filter.transform(node, character_styles=True),
+            (element("Para", WORD, self.tagged("Span", "cs", WORD)), []),
+        )
+
+    def test_makes_a_div_of_blocks_between_div_tags(self):
+        node = [
+            raw("RawBlock", "html", '<div lang="de">\n'),
+            element("Para", WORD),
+            raw("RawBlock", "html", "</div>\n"),
+        ]
+        self.assertEqual(
+            docx_filter.transform(node, character_styles=True),
+            ([self.tagged("Div", "de", element("Para", WORD))], []),
+        )
+
+    def test_refuses_a_tag_without_its_pair(self):
+        node = element(
+            "Para",
+            raw("RawInline", "html", "</span>"),
+            raw("RawInline", "html", '<span lang="cs">'),
+        )
+        self.assertEqual(
+            refused(node), [("html", "</span>"), ("html", '<span lang="cs">')]
+        )
+
+
 class TestWalk(unittest.TestCase):
     def test_reaches_every_element_wherever_it_stands(self):
         def nested(*blocks):

@@ -761,6 +761,17 @@ class EndToEndTest(Repository):
             (1, b"", message),
         )
 
+    def test_renders_a_passage_tagged_with_its_language_in_it(self):
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + '\nBy <span lang="cs">Dvořák</span>.\n',
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        [run] = [r for r in body.iter(f"{W}r") if self.text(r) == "Dvořák"]
+        self.assertEqual(run.find(f"{W}rPr/{W}lang").get(f"{W}val"), "cs")
+
     def test_renders_html_comments_as_nothing(self):
         self.write(
             "docs/Example-Guide.md",
