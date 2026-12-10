@@ -660,6 +660,37 @@ class EndToEndTest(Repository):
             r"that owns it\n\Z",
         )
 
+    def test_refuses_raw_html(self):
+        """An HTML block run on to its text, which the DOCX writer drops whole."""
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + '\n<div lang="de">\nNicht getrennt.\n</div>\n',
+        )
+        result = self.build(*VERSION)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        # pandoc's report of the failed filter, after it, is pandoc's to word.
+        stderr = result.stderr.decode()
+        self.assertTrue(
+            stderr.startswith(
+                "docx-raw: raw html, which the DOCX writer drops: "
+                '"<div lang=\\"de\\">\\nNicht getrennt.\\n</div>\\n"\n'
+            ),
+            stderr,
+        )
+
+    def test_renders_html_comments_as_nothing(self):
+        self.write(
+            "docs/Example-Guide.md",
+            "<!-- mdformat-ignore -->\n\n" + DOCUMENT + "\nEnd <!-- a note --> here.\n",
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            text = self.text(ET.fromstring(z.read("word/document.xml")))
+        self.assertIn("End  here.", text)
+        self.assertNotIn("mdformat-ignore", text)
+        self.assertNotIn("a note", text)
+
     def style(self, paragraph):
         style = paragraph.find(f"{W}pPr/{W}pStyle")
         return None if style is None else style.get(f"{W}val")

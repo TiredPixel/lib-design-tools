@@ -18,11 +18,12 @@
 # and italic in the template's character styles Strong and Emphasis, through
 # tools/docx-styles, once tools/docx-style-check finds the template holds both.
 # Every document's code blocks are left plain, as the template's Source Code
-# style sets them, through tools/docx-code, whatever the flags, and each
-# rendered document's images are checked by tools/docx-lfs-media. Each document
-# it writes is reported by name. It runs the docx-finish, docx-code,
-# docx-styles, docx-style-check and docx-lfs-media beside it, wherever a link to
-# it lies.
+# style sets them, through tools/docx-code, whatever the flags; a document
+# holding raw markup the DOCX writer would drop, HTML comments aside, fails,
+# through tools/docx-raw; and each rendered document's images are checked by
+# tools/docx-lfs-media. Each document it writes is reported by name. It runs the
+# docx-finish, docx-code, docx-styles, docx-style-check, docx-raw and
+# docx-lfs-media beside it, wherever a link to it lies.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -143,6 +144,10 @@ if [ -n "$character_styles" ]; then
     style_check=$here/docx-style-check
     [ -x "$style_check" ] || die "$style_check: no such executable"
 fi
+# Last, so it checks the document the writer is handed.
+raw_check=$here/docx-raw
+[ -x "$raw_check" ] || die "$raw_check: no such executable"
+pandoc_filters+=(--filter="$raw_check")
 lfs_media=$here/docx-lfs-media
 [ -x "$lfs_media" ] || die "$lfs_media: no such executable"
 
@@ -307,7 +312,8 @@ build_one() {
     # putting that root on the resource path resolves them. It is the document's
     # own root, since each root's documents resolve against their own. Every
     # warning pandoc emits here is a real defect that otherwise ships in
-    # silence.
+    # silence, as is any raw markup the writer drops, which it reports at most
+    # as INFO, so tools/docx-raw refuses that.
     pandoc \
         --fail-if-warnings \
         --from=gfm \

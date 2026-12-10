@@ -24,6 +24,7 @@ SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
 FILTER = tools_loader.TOOLS / "docx-styles"
 PLAIN_CODE = tools_loader.TOOLS / "docx-code"
+RAW = tools_loader.TOOLS / "docx-raw"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
@@ -364,8 +365,15 @@ class TestArguments(Case):
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
-    def test_refuses_to_run_without_the_media_check_beside_it(self):
+    def test_refuses_to_run_without_the_raw_markup_filter_beside_it(self):
         tools = self.copy_script("docx-finish", "docx-code")
+        result = self.docx()
+        message = f"docx-render: {tools}/docx-raw: no such executable\n"
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_to_run_without_the_media_check_beside_it(self):
+        tools = self.copy_script("docx-finish", "docx-code", "docx-raw")
         result = self.docx()
         message = f"docx-render: {tools}/docx-lfs-media: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
@@ -801,7 +809,11 @@ class TestCharacterStyles(Case):
         )
         self.assertEqual(self.docx("--character-styles").returncode, 0)
         [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
+        # The raw markup filter last, so it checks what the writer is handed.
+        self.assertEqual(
+            [a for a in call if a.startswith("--filter")],
+            [f"--filter={PLAIN_CODE}", f"--filter={FILTER}", f"--filter={RAW}"],
+        )
 
     def test_takes_each_style_by_name_whatever_its_id(self):
         # As a template Word saved in another language holds them.
@@ -816,11 +828,12 @@ class TestCharacterStyles(Case):
         [call] = self.calls("pandoc")
         self.assertIn(f"--filter={FILTER}", call)
 
-    def test_hands_pandoc_only_the_code_filter_unasked(self):
+    def test_hands_pandoc_only_the_code_and_raw_markup_filters_unasked(self):
         self.assertEqual(self.docx().returncode, 0)
         [call] = self.calls("pandoc")
         self.assertEqual(
-            [a for a in call if a.startswith("--filter")], [f"--filter={PLAIN_CODE}"]
+            [a for a in call if a.startswith("--filter")],
+            [f"--filter={PLAIN_CODE}", f"--filter={RAW}"],
         )
 
     def test_refuses_a_template_lacking_either_style_before_rendering(self):
@@ -898,6 +911,7 @@ class TestCharacterStyles(Case):
         [call] = self.calls("pandoc")
         self.assertIn(f"--filter={FILTER}", call)
         self.assertIn(f"--filter={PLAIN_CODE}", call)
+        self.assertIn(f"--filter={RAW}", call)
         self.assertEqual(len(self.calls("finish")), 1)
 
 
@@ -927,6 +941,7 @@ class TestCalls(Case):
                 "--reference-doc=Template.dotx",
                 "--resource-path=.:docs",
                 f"--filter={PLAIN_CODE}",
+                f"--filter={RAW}",
                 "--toc",
                 "--toc-depth=2",
                 "-o",

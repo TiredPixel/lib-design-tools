@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""A pandoc JSON filter refusing raw markup the DOCX writer would drop.
+
+pandoc's DOCX writer keeps raw markup only where its format is openxml and drops any
+other without a warning, so --fail-if-warnings lets it through, and an HTML block run on
+to its text drops that text with it. Each such element fails the run, quoted on stderr.
+Raw html holding only comments and whitespace passes, for the writer to drop.
+tools/docx-render runs it after every other filter, so it sees what the writer is
+handed, and the document is written back byte for byte as read.
+"""
+
+import json
+import re
+import sys
+import warnings
+
+PROG = "docx-raw"
+RAW = {"RawBlock", "RawInline"}
+# The one format the DOCX writer writes rather than drops.
+KEPT = "openxml"
+# An HTML comment, ended as HTML5 and pandoc's reader end it, so <!--> and <!---> are
+# whole comments and --!> ends one.
+COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
+
+
+def dropped(node):
+    """Yield the format and text of each raw element in `node` the writer would drop.
+
+    A dict is an element only where its "t" is a string, since metadata maps are keyed
+    by the document's own names.
+    """
+    if isinstance(node, list):
+        for item in node:
+            yield from dropped(item)
+        return
+    if not isinstance(node, dict):
+        return
+    tag = node.get("t")
+    if isinstance(tag, str) and tag in RAW:
+        raw_format, text = node["c"]
+        comment = raw_format == "html" and not COMMENT.sub("", text).strip()
+        if raw_format != KEPT and not comment:
+            yield raw_format, text
+        return
+    for value in node.values():
+        yield from dropped(value)
+
+
+def main():
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    text = sys.stdin.read()
+    refused = list(dropped(json.loads(text)))
+    for raw_format, raw in refused:
+        quoted = json.dumps(raw, ensure_ascii=False)
+        print(
+            f"{PROG}: raw {raw_format}, which the DOCX writer drops: {quoted}",
+            file=sys.stderr,
+        )
+    if refused:
+        sys.exit(1)
+    sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    main()
