@@ -20,6 +20,7 @@ from xml.parsers import expat
 import cli
 import design_colour
 import design_render
+import design_ttf
 import tinycss2
 
 LOGO_PNG = "word/media/image1.png"
@@ -36,6 +37,9 @@ GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
 MERGED = ("word/styles.xml", "word/numbering.xml")
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# The w:spacing attributes a token can give: the character spacing in a w:rPr and the
+# line in a w:pPr.
+_SPACING = {"val": "rPr", "line": "pPr"}
 
 # A custom property's name in CSS's name characters, its case significant.
 _NAME = r"--[-0-9A-Za-z_\u0080-\U0010FFFF]+"
@@ -341,6 +345,34 @@ def tracking_em(name: str, declared: dict[str, list]) -> float:
     raise BuildError(f"{owner} is {tinycss2.serialize(nodes)!r}, not a length in em")
 
 
+def leading(name: str, declared: dict[str, list]) -> float:
+    """Line-height token ``name``, a plain number of em, followed through any var()."""
+    owner, nodes = followed(name, token_value(name, declared), declared)
+    if len(nodes) == 1 and nodes[0].type == "number":
+        return float(nodes[0].value)
+    raise BuildError(f"{owner} is {tinycss2.serialize(nodes)!r}, not a plain number")
+
+
+def single_line(fonts: pathlib.Path, family: str) -> float:
+    """``family``'s single line in em, from its TrueType faces in ``fonts``.
+
+    A multiple holds on every platform only where every table of every face gives the
+    same line.
+    """
+    lines = set()
+    for path in fonts.glob("*.ttf"):
+        data = path.read_bytes()
+        if design_ttf.names(data)[design_ttf.FAMILY] == family:
+            lines.update(design_ttf.single_lines(data))
+    if len(lines) > 1:
+        raise BuildError(
+            f"{family}'s fonts give single lines of {sorted(lines)} em, where a "
+            "multiple needs one"
+        )
+    (line,) = lines
+    return line
+
+
 def based_chain(
     by_id: dict[str, ET.Element], style: ET.Element | None
 ) -> list[ET.Element]:
@@ -357,80 +389,109 @@ def based_chain(
     return chain
 
 
-def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) -> int:
-    """Style ``style_id``'s font size in half-points, inherited as Word does."""
-    for style in based_chain(by_id, by_id[style_id]):
-        size = style.find(f"{W}rPr/{W}sz")
-        if size is not None:
-            return int(size.get(W + "val"))
-    size = styles.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}sz")
-    return int(size.get(W + "val"))
+def inherited(
+    styles: ET.Element,
+    by_id: dict[str, ET.Element],
+    style_id: str | None,
+    conditions: tuple[str, ...],
+    path: str,
+) -> ET.Element | None:
+    """The element at ``path`` style ``style_id``, or for None the defaults, takes.
 
-
-def conditional_formatting(
-    by_id: dict[str, ET.Element], style_id: str
-) -> tuple[dict[str, int], set[str]]:
-    """Table style ``style_id``'s conditional formatting along its basedOn chain.
-
-    As each type's size in half-points, from the nearest w:tblStylePr of that type
-    setting one, and the types some w:tblStylePr gives a character spacing.
+    Conditional formatting of each type in ``conditions``, the first winning, along the
+    basedOn chain wins over the chain's own properties, which win over the document
+    defaults. None where none sets it.
     """
-    sizes = {}
-    spaced = set()
+    chain = based_chain(by_id, by_id.get(style_id))
+    holders = [
+        conditional
+        for condition in conditions
+        for style in chain
+        for conditional in style.iterfind(W + "tblStylePr")
+        if conditional.get(W + "type") == condition
+    ]
+    holders += [*chain, *styles.iterfind(f"{W}docDefaults/*")]
+    found = (holder.find(path) for holder in holders)
+    return next((element for element in found if element is not None), None)
+
+
+def basis(
+    styles: ET.Element,
+    by_id: dict[str, ET.Element],
+    style_id: str | None,
+    conditions: tuple[str, ...],
+    attribute: str,
+) -> int | str:
+    """What a style's w:spacing ``attribute`` is worked out from, found by inherited().
+
+    A multiple line, its w:lineRule auto or unset, takes the w:rFonts w:ascii face, and
+    any other spacing the size in half-points.
+    """
+    where = styles, by_id, style_id, conditions
+    rule = inherited(*where, f"{W}pPr/{W}spacing[@{W}lineRule]")
+    if attribute == "line" and (rule is None or rule.get(W + "lineRule") == "auto"):
+        return inherited(*where, f"{W}rPr/{W}rFonts[@{W}ascii]").get(W + "ascii")
+    return int(inherited(*where, f"{W}rPr/{W}sz").get(W + "val"))
+
+
+def shown(worked: int | str) -> str:
+    """A size as w:sz names it, or a face."""
+    return f"sz {worked}" if isinstance(worked, int) else worked
+
+
+def token_basis(
+    styles: ET.Element,
+    by_id: dict[str, ET.Element],
+    style_id: str | None,
+    condition: str | None,
+    token: str,
+    attribute: str,
+) -> int | str:
+    """What the w:spacing ``attribute`` ``token`` is worked out from, as basis() has it.
+
+    In conditional formatting of type ``condition``, else the style's own properties, or
+    for None the document defaults'. It is refused where a cell the token reaches could
+    take another, any two types being taken as able to share a cell.
+    """
+    conditions = () if condition is None else (condition,)
+    own = basis(styles, by_id, style_id, conditions, attribute)
+    if style_id is None or by_id[style_id].get(W + "type") != "table":
+        return own
+    spacing = f"{W}{_SPACING[attribute]}/{W}spacing[@{W}{attribute}]"
+    kinds = {}
     for style in based_chain(by_id, by_id[style_id]):
         for conditional in style.iterfind(W + "tblStylePr"):
             kind = conditional.get(W + "type")
-            size = conditional.find(f"{W}rPr/{W}sz")
-            if size is not None and kind not in sizes:
-                sizes[kind] = int(size.get(W + "val"))
-            if conditional.find(f"{W}rPr/{W}spacing") is not None:
-                spaced.add(kind)
-    return sizes, spaced
-
-
-def token_size(
-    styles: ET.Element,
-    by_id: dict[str, ET.Element],
-    style_id: str,
-    condition: str | None,
-    token: str,
-) -> int:
-    """The size in half-points the spacing ``token`` is worked out from.
-
-    In conditional formatting of type ``condition`` it is that type's size, else the
-    style's. It is refused where a cell the token reaches could take another size, any
-    two types being taken as able to share a cell.
-    """
-    if condition is None and by_id[style_id].get(W + "type") != "table":
-        return style_size(styles, by_id, style_id)
-    sizes, spaced = conditional_formatting(by_id, style_id)
-    if condition is None:
-        whole = style_size(styles, by_id, style_id)
-        for kind, size in sizes.items():
-            if size != whole and kind not in spaced:
-                raise BuildError(
-                    f"{token} is worked out for sz {whole}, but its {kind} formatting "
-                    "sets another size and no spacing of its own"
-                )
-        return whole
-    if condition in sizes:
-        size = sizes[condition]
-    else:
-        size = style_size(styles, by_id, style_id)
-    for kind, other in sizes.items():
-        if kind != condition and other != size:
+            spaced = conditional.find(spacing) is not None
+            kinds[kind] = kinds.get(kind, False) or spaced
+    for kind, spaced in kinds.items():
+        if kind == condition or (condition is None and spaced):
+            continue
+        other = basis(styles, by_id, style_id, (kind, *conditions), attribute)
+        if other == own:
+            continue
+        if condition is None:
             raise BuildError(
-                f"{token} in its {condition} formatting is worked out for sz {size}, "
-                f"but its {kind} formatting, which can share a cell with it, sets sz "
-                f"{other}"
+                f"{token} is worked out for {shown(own)}, but its {kind} formatting "
+                f"takes {shown(other)} and no spacing of its own"
             )
-    return size
+        raise BuildError(
+            f"{token} in its {condition} formatting is worked out for {shown(own)}, "
+            f"but its {kind} formatting, which can share a cell with it, takes "
+            f"{shown(other)}"
+        )
+    return own
 
 
-def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
-    """Each w:spacing tag in a w:style whose only attribute is a ``{--name}`` w:val.
+def spacing_tags(
+    source: bytes,
+) -> list[tuple[int, int, str | None, str | None, str, str]]:
+    """Each w:val or w:line of a w:spacing tag in styles.xml that is a ``{--name}``.
 
-    As its (start byte, end byte, style id, w:tblStylePr type or None, token name).
+    A w:val counts as a tag's only attribute in a w:style, and a w:line in the w:pPr of
+    a style, its w:tblStylePr or w:pPrDefault. As its value's (start byte, end byte),
+    style id or None for w:pPrDefault, w:tblStylePr type or None, attribute and token
+    name.
     """
     found = []
     open_styles = []
@@ -444,29 +505,51 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
         open_elements.append((name, attributes))
         if name == f"{W[1:]}style":
             open_styles.append(attributes.get(f"{W[1:]}styleId"))
-        elif name == f"{W[1:]}spacing" and open_styles and open_styles[-1] is not None:
-            value = attributes.get(f"{W[1:]}val", "")
-            if len(attributes) == 1 and (token := _TOKEN.fullmatch(value)):
-                begin = parser.CurrentByteIndex
-                end = _START_TAG.match(source, begin).end()
-                # One written with a character reference is no placeholder.
-                if token.group(0).encode() in source[begin:end]:
-                    # A paragraph's w:spacing takes no w:val, and a w:rPrChange's
-                    # records formatting since changed.
-                    if parent != f"{W[1:]}rPr" or grandparent not in (
-                        f"{W[1:]}style",
-                        f"{W[1:]}tblStylePr",
-                    ):
-                        raise BuildError(
-                            f"{open_styles[-1]}: {token.group(0)} is in a w:spacing "
-                            "outside the w:rPr of a style or its w:tblStylePr"
-                        )
-                    condition = None
-                    if grandparent == f"{W[1:]}tblStylePr":
-                        condition = grandparent_attributes.get(f"{W[1:]}type")
-                    found.append(
-                        (begin, end, open_styles[-1], condition, token.group(1))
-                    )
+        if name != f"{W[1:]}spacing":
+            return
+        begin = parser.CurrentByteIndex
+        end = _START_TAG.match(source, begin).end()
+
+        def token(attribute: str) -> tuple[int, int, str] | None:
+            match = _TOKEN.fullmatch(attributes.get(f"{W[1:]}{attribute}", ""))
+            if match is None:
+                return None
+            # One written with a character reference is no placeholder.
+            written = re.compile(
+                rb":%b\s*=\s*([\"'])(%b)\1"
+                % (attribute.encode(), re.escape(match.group(0).encode()))
+            ).search(source, begin, end)
+            if written is None:
+                return None
+            return *written.span(2), match.group(1)
+
+        style_id = open_styles[-1] if open_styles else None
+        in_style = style_id is not None and grandparent in (
+            f"{W[1:]}style",
+            f"{W[1:]}tblStylePr",
+        )
+        condition = None
+        if grandparent == f"{W[1:]}tblStylePr":
+            condition = grandparent_attributes.get(f"{W[1:]}type")
+        tracking = token("val")
+        if style_id is not None and len(attributes) == 1 and tracking is not None:
+            start, stop, tracked = tracking
+            # A paragraph's w:spacing takes no w:val, and a w:rPrChange's records
+            # formatting since changed.
+            if parent != f"{W[1:]}rPr" or not in_style:
+                raise BuildError(
+                    f"{style_id}: {{{tracked}}} is in a w:spacing outside the w:rPr "
+                    "of a style or its w:tblStylePr"
+                )
+            found.append((start, stop, style_id, condition, "val", tracked))
+        line = token("line")
+        if (
+            line is not None
+            and parent == f"{W[1:]}pPr"
+            and (in_style or grandparent == f"{W[1:]}pPrDefault")
+        ):
+            start, stop, lined = line
+            found.append((start, stop, style_id, condition, "line", lined))
 
     def end_element(name: str) -> None:
         open_elements.pop()
@@ -480,12 +563,14 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
 
 
 def spacing_source(
-    by_id: dict[str, ET.Element], style_id: str, condition: str | None
+    by_id: dict[str, ET.Element], style_id: str, condition: str | None, attribute: str
 ) -> str | None:
-    """The nearest style along ``style_id``'s chain setting the spacing it takes.
+    """The nearest style along ``style_id``'s chain setting the w:spacing ``attribute``.
 
-    In conditional formatting of type ``condition``, or the run properties for None.
+    In conditional formatting of type ``condition``, or the style's own properties for
+    None. None where no style sets it.
     """
+    spacing = f"{W}{_SPACING[attribute]}/{W}spacing[@{W}{attribute}]"
     for style in based_chain(by_id, by_id[style_id]):
         if condition is None:
             holders = [style]
@@ -495,59 +580,85 @@ def spacing_source(
                 for conditional in style.iterfind(W + "tblStylePr")
                 if conditional.get(W + "type") == condition
             ]
-        if any(h.find(f"{W}rPr/{W}spacing") is not None for h in holders):
+        if any(h.find(spacing) is not None for h in holders):
             return style.get(W + "styleId")
     return None
 
 
-def check_inherited_tracking(
+def check_inherited_spacing(
     styles: ET.Element,
     by_id: dict[str, ET.Element],
-    tracked: dict[tuple[str, str | None], tuple[str, int]],
+    spaced: dict[tuple[str | None, str | None, str], tuple[str, int | str]],
 ) -> None:
-    """Refuse a style that inherits tracking worked out for another size.
+    """Refuse a style that inherits a spacing worked out for another size or face.
 
-    ``tracked`` maps each (style id, conditional formatting type) naming a spacing token
-    to the token and the size it was worked out from, since Word inherits the twips.
+    ``spaced`` maps each (style id or None for w:pPrDefault, conditional formatting
+    type, attribute) naming a token to the token and what it was worked out from, since
+    Word inherits the twips, and the w:lineRule apart from them.
     """
-    for derived in by_id:
-        if derived is None:
-            continue
-        for (base, condition), (token, size) in tracked.items():
-            if derived == base or spacing_source(by_id, derived, condition) != base:
+    for derived, style in by_id.items():
+        for (base, condition, attribute), (token, worked) in spaced.items():
+            if derived == base or (
+                spacing_source(by_id, derived, condition, attribute) != base
+            ):
                 continue
-            where = base if condition is None else f"{base}'s {condition} formatting"
+            # A character or numbering style takes no line.
+            if base is None and style.get(W + "type") in ("character", "numbering"):
+                continue
+            if base is None:
+                where = "w:pPrDefault"
+            elif condition is None:
+                where = base
+            else:
+                where = f"{base}'s {condition} formatting"
             try:
-                own = token_size(styles, by_id, derived, condition, token)
-                if own != size:
+                own = token_basis(styles, by_id, derived, condition, token, attribute)
+                if own != worked:
                     raise BuildError(
-                        f"it takes {token} from {where}, worked out for sz {size}, "
-                        f"but has sz {own}, so needs the token itself"
+                        f"it takes {token} from {where}, worked out for "
+                        f"{shown(worked)}, but has {shown(own)}, so needs the token "
+                        "itself"
                     )
             except BuildError as error:
                 raise BuildError(f"{derived}: {error}") from error
 
 
-def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
-    """styles.xml with each ``{--name}`` character spacing in twips."""
+def resolve_spacing(
+    styles: str, declared: dict[str, list], fonts: pathlib.Path | None
+) -> str:
+    """styles.xml with each ``{--name}`` character spacing and line in twips."""
     source = styles.encode()
     root = ET.fromstring(source)
-    by_id = {style.get(W + "styleId"): style for style in root.iter(W + "style")}
-    tracked = {}
+    by_id = {
+        style_id: style
+        for style in root.iter(W + "style")
+        if (style_id := style.get(W + "styleId")) is not None
+    }
+    lines = {}
+    spaced = {}
     pieces = []
     position = 0
-    for begin, end, style_id, condition, name in spacing_tags(source):
+    for begin, end, style_id, condition, attribute, name in spacing_tags(source):
+        token = f"{{{name}}}"
         try:
-            size = token_size(root, by_id, style_id, condition, f"{{{name}}}")
-            tracked[style_id, condition] = (f"{{{name}}}", size)
-            em = tracking_em(name, declared)
-            twips = round(em * size * 10)
+            worked = token_basis(root, by_id, style_id, condition, token, attribute)
+            # Word's single line is 240 of a multiple, and a size in half-points is 10
+            # twips an em.
+            if attribute == "val":
+                value = round(tracking_em(name, declared) * worked * 10)
+            elif isinstance(worked, str):
+                if worked not in lines:
+                    lines[worked] = single_line(fonts, worked)
+                value = round(leading(name, declared) / lines[worked] * 240)
+            else:
+                value = round(leading(name, declared) * worked * 10)
         except BuildError as error:
-            raise BuildError(f"{style_id}: {error}") from error
-        pieces.append(source[position:begin])
-        pieces.append(source[begin:end].replace(f"{{{name}}}".encode(), b"%d" % twips))
+            owner = "w:pPrDefault" if style_id is None else style_id
+            raise BuildError(f"{owner}: {error}") from error
+        spaced[style_id, condition, attribute] = (token, worked)
+        pieces += [source[position:begin], b"%d" % value]
         position = end
-    check_inherited_tracking(root, by_id, tracked)
+    check_inherited_spacing(root, by_id, spaced)
     pieces.append(source[position:])
     return b"".join(pieces).decode()
 
@@ -568,7 +679,11 @@ def literal_colours(part: str) -> list[str]:
 
 
 def resolve(
-    path: str, part: str, declared: dict[str, list], literals: frozenset[str]
+    path: str,
+    part: str,
+    declared: dict[str, list],
+    literals: frozenset[str],
+    fonts: pathlib.Path | None,
 ) -> str:
     """Source part ``path`` with every token resolved, writing only ``literals``."""
     refused = [c for c in literal_colours(part) if c.upper() not in literals]
@@ -576,7 +691,7 @@ def resolve(
         raise BuildError(f"{path} writes colour literals {refused}; name tokens")
     try:
         if path == "word/styles.xml":
-            part = resolve_tracking(part, declared)
+            part = resolve_spacing(part, declared, fonts)
         return _TOKEN.sub(lambda token: colour(token.group(1), declared), part)
     except BuildError as error:
         raise BuildError(f"{path}: {error}") from error
@@ -722,15 +837,19 @@ def parts(
     declared: dict[str, list],
     literals: dict[str, frozenset[str]],
     logo: tuple[bytes, bytes] | None,
+    fonts: pathlib.Path | None,
 ) -> dict[str, bytes]:
-    """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG)."""
+    """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
+
+    ``fonts`` is the directory of TrueType files a multiple line's face is read from.
+    """
     built = {}
     written_literals = {}
     for path, source in sources(layers).items():
         part = source.decode()
         written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
-        built[path] = resolve(path, part, declared, allowed).encode()
+        built[path] = resolve(path, part, declared, allowed, fonts).encode()
     # Refused like an unused suppression, so a stale one cannot hide a later literal.
     unused = [
         f"{path}={hex_colour}"
@@ -788,6 +907,11 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--logo", help="the logo's SVG in the design system")
     parser.add_argument(
+        "--fonts",
+        help="the directory of TrueType files in the design system a multiple line's "
+        "face is read from",
+    )
+    parser.add_argument(
         "--literal",
         action="append",
         default=[],
@@ -807,8 +931,11 @@ def build(options: argparse.Namespace) -> bytes:
     if options.logo is not None:
         svg = options.design_system / options.logo
         logo = svg.read_bytes(), render_png(svg, LOGO_PNG_WIDTH)
+    fonts = None
+    if options.fonts is not None:
+        fonts = options.design_system / options.fonts
     layers = options.source or [pathlib.Path("src")]
-    built = parts(layers, declared, literals, logo)
+    built = parts(layers, declared, literals, logo, fonts)
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 

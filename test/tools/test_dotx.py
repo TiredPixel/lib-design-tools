@@ -1,15 +1,18 @@
 """tools/dotx.py and bin/build-dotx, on a template and design system built per test."""
 
 import io
+import struct
 import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 
 import command_line
 import consumer
+import design_ttf
 import dotx
 import temp_tree
 from child import WAIT_S
+from ttf_fixture import font, name_table
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 PARTS = {
@@ -590,7 +593,7 @@ class TableStyleTest(Template):
                 (
                     "Grid: {--wide} in its firstRow formatting is worked out for sz "
                     "16, but its firstCol formatting, which can share a cell with it, "
-                    "sets sz 18"
+                    "takes sz 18"
                 ),
             ),
             (
@@ -598,7 +601,7 @@ class TableStyleTest(Template):
                 + self.conditional("firstRow", '<w:sz w:val="16"/>'),
                 (
                     "Grid: {--wide} is worked out for sz 24, but its firstRow "
-                    "formatting sets another size and no spacing of its own"
+                    "formatting takes sz 16 and no spacing of its own"
                 ),
             ),
         ):
@@ -644,13 +647,132 @@ class TableStyleTest(Template):
                 (
                     "Table: {--wide} in its firstRow formatting is worked out for sz "
                     "16, but its firstCol formatting, which can share a cell with it, "
-                    "sets sz 18"
+                    "takes sz 18"
                 ),
             ),
         ):
             with self.subTest(message=message):
                 self.tables(grid, ("Table", "Grid", derived))
                 self.assertRefused(f"word/styles.xml: {message}")
+
+
+def face(family, windows=(900, 300)):
+    """A TrueType face of FAMILY whose single line is 1.2 em.
+
+    Save where WINDOWS, its Windows ascent and descent in thousandths of an em, give
+    another.
+    """
+    return font(
+        {
+            b"head": struct.pack(">18xH", 1000),
+            b"hhea": struct.pack(">4x3h", 800, -200, 200),
+            b"OS/2": struct.pack(">68x3h2H", 700, -300, 200, *windows),
+            b"name": name_table((3, 1, 0x409, design_ttf.FAMILY, family)),
+        }
+    )
+
+
+class LeadingTest(Template):
+    """Lines from leading tokens, design/fonts holding a face of Sans."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("design/fonts/Sans-Regular.ttf", face("Sans"))
+        self.write(
+            "design/tokens.css",
+            TOKENS + ":root { --leading: 1.5; --body: var(--leading); --tight: 1.25 }",
+        )
+
+    def defaults(self, line, *styles):
+        """styles.xml whose defaults take Sans and the paragraph spacing LINE."""
+        self.write(
+            "src/word__styles.xml",
+            f"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr>"
+            '<w:rFonts w:ascii="Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>'
+            f"<w:pPrDefault><w:pPr>{line}</w:pPr></w:pPrDefault></w:docDefaults>"
+            f"{''.join(styles)}</w:styles>",
+        )
+
+    def test_a_multiple_line(self):
+        self.defaults(
+            '<w:spacing w:after="120" w:line="{--body}"/>',
+            '<w:style w:type="paragraph" w:styleId="Tight"><w:pPr>'
+            '<w:spacing w:line="{--tight}" w:lineRule="auto"/></w:pPr></w:style>',
+            '<w:style w:type="table" w:styleId="Grid"><w:tblStylePr w:type="firstRow">'
+            '<w:pPr><w:spacing w:line="{--leading}"/></w:pPr></w:tblStylePr></w:style>',
+            # A character style takes no line, whatever its face.
+            '<w:style w:type="character" w:styleId="Code"><w:rPr>'
+            '<w:rFonts w:ascii="Mono"/></w:rPr></w:style>',
+        )
+        styles = self.part(self.built("--fonts", "fonts"), "word/styles.xml")
+        # 1.5 and 1.25 em over Sans's 1.2 em line, in 240ths.
+        self.assertIn('<w:spacing w:after="120" w:line="300"/>', styles)
+        self.assertIn('<w:spacing w:line="250" w:lineRule="auto"/>', styles)
+        self.assertIn(
+            '<w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:line="300"/>', styles
+        )
+
+    def test_an_exact_line(self):
+        self.styles(
+            '<w:style w:type="paragraph" w:styleId="Caption"><w:pPr>'
+            '<w:spacing w:line="{--leading}" w:lineRule="exact"/></w:pPr>'
+            '<w:rPr><w:sz w:val="24"/></w:rPr></w:style>'
+        )
+        # 1.5 of a 12 pt size, in twips, with no face read.
+        self.assertIn(
+            '<w:spacing w:line="360" w:lineRule="exact"/>',
+            self.part(self.built(), "word/styles.xml"),
+        )
+
+    def test_a_face_whose_tables_disagree(self):
+        self.write("design/fonts/Sans-Bold.ttf", face("Sans", windows=(900, 400)))
+        self.defaults('<w:spacing w:line="{--leading}"/>')
+        self.assertRefused(
+            "word/styles.xml: w:pPrDefault: Sans's fonts give single lines of [1.2, "
+            "1.3] em, where a multiple needs one",
+            "--fonts",
+            "fonts",
+        )
+
+    def test_a_token_in_another_spacing_attribute(self):
+        self.defaults('<w:spacing w:before="{--leading}" w:line="{--leading}"/>')
+        self.assertRefused(
+            "word/styles.xml: --leading is '1.5', which is not a colour Word can take",
+            "--fonts",
+            "fonts",
+        )
+
+    def test_a_style_inheriting_a_line_for_another_face_or_rule(self):
+        for kind, inner, has in (
+            ("paragraph", '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr>', "Serif"),
+            ("table", '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr>', "Serif"),
+            ("paragraph", '<w:pPr><w:spacing w:lineRule="exact"/></w:pPr>', "sz 22"),
+        ):
+            with self.subTest(kind=kind, inner=inner):
+                self.defaults(
+                    '<w:spacing w:line="{--leading}"/>',
+                    f'<w:style w:type="{kind}" w:styleId="S">{inner}</w:style>',
+                )
+                self.assertRefused(
+                    "word/styles.xml: S: it takes {--leading} from w:pPrDefault, "
+                    f"worked out for Sans, but has {has}, so needs the token itself",
+                    "--fonts",
+                    "fonts",
+                )
+
+    def test_a_cell_that_could_take_another_face(self):
+        self.defaults(
+            "",
+            '<w:style w:type="table" w:styleId="Grid"><w:pPr>'
+            '<w:spacing w:line="{--leading}"/></w:pPr><w:tblStylePr w:type="firstRow">'
+            '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr></w:tblStylePr></w:style>',
+        )
+        self.assertRefused(
+            "word/styles.xml: Grid: {--leading} is worked out for Sans, but its "
+            "firstRow formatting takes Serif and no spacing of its own",
+            "--fonts",
+            "fonts",
+        )
 
 
 class RunnerTest(Template, consumer.ConsumerTestCase):

@@ -1,4 +1,4 @@
-"""The tables and names of a TrueType font, read from its bytes.
+"""The tables, single lines and names of a TrueType font, read from its bytes.
 
 Names are read from the Windows Unicode BMP US English records, platform 3, encoding 1
 and language 0x409, the ones Word reads.
@@ -21,6 +21,21 @@ def tables(data: bytes) -> tuple[bytes, dict[bytes, bytes]]:
         tag, _, offset, length = struct.unpack_from(">4sIII", data, 12 + 16 * index)
         found[tag] = data[offset : offset + length]
     return version, found
+
+
+def single_lines(data: bytes) -> tuple[float, float, float]:
+    """The face's single line in em by its hhea, OS/2 typo and OS/2 win metrics."""
+    found = tables(data)[1]
+    (units,) = struct.unpack_from(">H", found[b"head"], 18)
+    ascender, descender, gap = struct.unpack_from(">3h", found[b"hhea"], 4)
+    typo_ascender, typo_descender, typo_gap, win_ascent, win_descent = (
+        struct.unpack_from(">3h2H", found[b"OS/2"], 68)
+    )
+    return (
+        (ascender - descender + gap) / units,
+        (typo_ascender - typo_descender + typo_gap) / units,
+        (win_ascent + win_descent) / units,
+    )
 
 
 def names(data: bytes) -> dict[int, str]:
