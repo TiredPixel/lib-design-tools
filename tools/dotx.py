@@ -32,6 +32,8 @@ PAGE = "FFFFFF"
 
 GLOSSARY_DOCUMENT = "word/glossary/document.xml"
 GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
+# The parts a later layer adds its elements to, rather than replacing.
+MERGED = ("word/styles.xml", "word/numbering.xml")
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -620,8 +622,103 @@ def modified_date(core: str) -> datetime.date:
     return datetime.date.fromisoformat(match[1])
 
 
+def outline(
+    part: bytes,
+) -> tuple[int, dict[str | None, str], int, list[tuple[str, int, int]]]:
+    """A part's root as (start byte, namespace declarations, content end, children).
+
+    Its content ends where its end tag starts, or at the ``/>`` of an empty root, as
+    ``<w:numbering/>``. Each child is (tag, start byte, start byte of what follows).
+    """
+    start = None
+    namespaces = {}
+    starts = []
+    depth = 0
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start_namespace(prefix: str | None, uri: str) -> None:
+        if depth == 0:
+            namespaces[prefix] = uri
+
+    def start_element(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal depth, start
+        depth += 1
+        if depth == 1:
+            start = parser.CurrentByteIndex
+        elif depth == 2:
+            starts.append((name, parser.CurrentByteIndex))
+
+    def end_element(_name: str) -> None:
+        nonlocal depth
+        depth -= 1
+        if depth == 0:
+            end = parser.CurrentByteIndex
+            starts.append((None, end if part.startswith(b"</", end) else end - 2))
+
+    parser.StartNamespaceDeclHandler = start_namespace
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.Parse(part, True)
+    elements = [
+        (tag, begin, after) for (tag, begin), (_, after) in itertools.pairwise(starts)
+    ]
+    return start, namespaces, starts[-1][1], elements
+
+
+def merged(path: str, below: bytes, layer: bytes) -> bytes:
+    """Part ``below`` with each child of ``layer``'s root after the last of its kind.
+
+    One of a kind not below goes at the end of the root. The layer's root may declare
+    only what the root below does, so that each prefix keeps its namespace.
+    """
+    start, namespaces, end, elements = outline(below)
+    _, declared, _, added = outline(layer)
+    undeclared = [
+        f"xmlns:{prefix}" if prefix else "xmlns"
+        for prefix, uri in declared.items()
+        if namespaces.get(prefix) != uri
+    ]
+    if undeclared:
+        raise BuildError(
+            f"{path}: a layer's root declares {', '.join(undeclared)} other than the "
+            "root below"
+        )
+    if not below.startswith(b"</", end):
+        name = re.match(rb"<([^\s/>]+)", below[start:])[1]
+        below = b"%s></%s>%s" % (below[:end], name, below[end + 2 :])
+        end += 1
+    ends = {tag: after for tag, _, after in elements}
+    insertions = sorted(
+        ((ends.get(tag, end), layer[begin:after]) for tag, begin, after in added),
+        key=lambda insertion: insertion[0],
+    )
+    pieces = []
+    position = 0
+    for at, element in insertions:
+        pieces += [below[position:at], element]
+        position = at
+    pieces.append(below[position:])
+    return b"".join(pieces)
+
+
+def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
+    """Each source part, by path, a later layer's replacing or merging into the last."""
+    found = {}
+    for layer in layers:
+        for file in sorted(layer.iterdir()):
+            path = part_name(file.name)
+            for twin in GLOSSARY_TWINS:
+                if path == f"word/glossary/{twin}":
+                    raise BuildError(f"{path} is built from word/{twin}")
+            part = file.read_bytes()
+            if path in MERGED and path in found:
+                part = merged(path, found[path], part)
+            found[path] = part
+    return found
+
+
 def parts(
-    source: pathlib.Path,
+    layers: list[pathlib.Path],
     declared: dict[str, list],
     literals: dict[str, frozenset[str]],
     logo: tuple[bytes, bytes] | None,
@@ -629,12 +726,8 @@ def parts(
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG)."""
     built = {}
     written_literals = {}
-    for file in sorted(source.iterdir()):
-        path = part_name(file.name)
-        for twin in GLOSSARY_TWINS:
-            if path == f"word/glossary/{twin}":
-                raise BuildError(f"{path} is built from word/{twin}")
-        part = file.read_bytes().decode()
+    for path, source in sources(layers).items():
+        part = source.decode()
         written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
         built[path] = resolve(path, part, declared, allowed).encode()
@@ -681,9 +774,10 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--source",
+        action="append",
         type=pathlib.Path,
-        default=pathlib.Path("src"),
-        help="the directory holding the template's parts, src by default",
+        help="a directory of the template's parts, once per layer from the base, src "
+        "by default",
     )
     parser.add_argument("--design-system", type=pathlib.Path, required=True)
     parser.add_argument(
@@ -713,7 +807,8 @@ def build(options: argparse.Namespace) -> bytes:
     if options.logo is not None:
         svg = options.design_system / options.logo
         logo = svg.read_bytes(), render_png(svg, LOGO_PNG_WIDTH)
-    built = parts(options.source, declared, literals, logo)
+    layers = options.source or [pathlib.Path("src")]
+    built = parts(layers, declared, literals, logo)
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 

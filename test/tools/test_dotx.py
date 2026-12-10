@@ -2,6 +2,7 @@
 
 import io
 import subprocess
+import xml.etree.ElementTree as ET
 import zipfile
 
 import command_line
@@ -63,6 +64,13 @@ LOGO = (
 )
 
 
+def lists(*ids):
+    """numbering.xml's abstractNum and num elements for list IDS."""
+    return "".join(f'<w:abstractNum w:abstractNumId="{i}"/>' for i in ids) + "".join(
+        f'<w:num w:numId="{i}"><w:abstractNumId w:val="{i}"/></w:num>' for i in ids
+    )
+
+
 class Template(temp_tree.TempTreeTestCase):
     def setUp(self):
         super().setUp()
@@ -70,13 +78,12 @@ class Template(temp_tree.TempTreeTestCase):
             self.write(f"src/{name}", text)
         self.write("design/tokens.css", TOKENS)
 
-    def build(self, *arguments):
-        """The template built from src/ and design/tokens.css, ARGUMENTS added."""
+    def build(self, *arguments, layers=("src",)):
+        """The template built from LAYERS and design/tokens.css, ARGUMENTS added."""
         return dotx.build(
             dotx.arguments(
                 [
-                    "--source",
-                    str(self.root / "src"),
+                    *(f"--source={self.root / layer}" for layer in layers),
                     "--design-system",
                     str(self.root / "design"),
                     "--tokens",
@@ -86,8 +93,8 @@ class Template(temp_tree.TempTreeTestCase):
             )
         )
 
-    def built(self, *arguments):
-        return zipfile.ZipFile(io.BytesIO(self.build(*arguments)))
+    def built(self, *arguments, layers=("src",)):
+        return zipfile.ZipFile(io.BytesIO(self.build(*arguments, layers=layers)))
 
     def nest_source(self):
         """Move the parts to src/word/, beside another kind's src/other/."""
@@ -112,9 +119,9 @@ class Template(temp_tree.TempTreeTestCase):
             "src/word__styles.xml", f"<w:styles {W}>{''.join(styles)}</w:styles>"
         )
 
-    def assertRefused(self, message, *arguments):
+    def assertRefused(self, message, *arguments, layers=("src",)):
         with self.assertRaises(dotx.BuildError) as refusal:
-            self.build(*arguments)
+            self.build(*arguments, layers=layers)
         self.assertIn(message, str(refusal.exception))
 
 
@@ -334,7 +341,54 @@ class BuildTest(Template):
     def test_builds_from_another_source(self):
         expected = self.build()
         self.nest_source()
-        self.assertEqual(self.build("--source", str(self.root / "src/word")), expected)
+        self.assertEqual(self.build(layers=("src/word",)), expected)
+
+    def test_a_layer_replaces_parts_and_adds_styles_and_lists(self):
+        self.write(
+            "src/word__numbering.xml", f"<w:numbering {W}>{lists(1)}</w:numbering>"
+        )
+        self.write(
+            "layer/word__numbering.xml", f"<w:numbering {W}>{lists(2, 3)}</w:numbering>"
+        )
+        self.write(
+            "layer/word__styles.xml",
+            f'<w:styles {W}><w:style w:type="paragraph" w:styleId="Clause">'
+            '<w:basedOn w:val="Title"/><w:rPr><w:spacing w:val="{--wide}"/></w:rPr>'
+            "</w:style></w:styles>",
+        )
+        self.write(
+            "layer/word__document.xml",
+            f'<w:document {W}><w:color w:val="{{--alias}}"/></w:document>',
+        )
+        archive = self.built(layers=("src", "layer"))
+        self.assertEqual(
+            self.part(archive, "word/document.xml"),
+            f'<w:document {W}><w:color w:val="112233"/></w:document>',
+        )
+        styles = ET.fromstring(archive.read("word/styles.xml"))
+        self.assertEqual(
+            [s.get(f"{dotx.W}styleId") for s in styles.iter(f"{dotx.W}style")],
+            ["Title", "Subtitle", "Clause"],
+        )
+        spacing = styles.find(
+            f"*[@{dotx.W}styleId='Clause']/{dotx.W}rPr/{dotx.W}spacing"
+        )
+        # 0.05em of Title's 20pt, in twips.
+        self.assertEqual(spacing.get(f"{dotx.W}val"), "20")
+        self.assertEqual(
+            self.part(archive, "word/numbering.xml"),
+            f"<w:numbering {W}>{lists(1, 2, 3)}</w:numbering>",
+        )
+
+    def test_a_layer_adds_lists_to_a_base_without_any(self):
+        self.write(
+            "layer/word__numbering.xml", f"<w:numbering {W}>{lists(1)}</w:numbering>"
+        )
+        archive = self.built(layers=("src", "layer"))
+        self.assertEqual(
+            self.part(archive, "word/numbering.xml"),
+            f"<w:numbering {W}>{lists(1)}</w:numbering>",
+        )
 
     def test_an_exempt_literal_passes(self):
         self.write(
@@ -356,6 +410,13 @@ class RefusalTest(Template):
     def test_a_glossary_twin_in_src(self):
         self.write("src/word__glossary__styles.xml", PARTS["word__styles.xml"])
         self.assertRefused("word/glossary/styles.xml is built from word/styles.xml")
+
+    def test_a_layer_declaring_a_namespace_the_base_does_not(self):
+        self.write("layer/word__styles.xml", f'<styles {W} xmlns="{dotx.W[1:-1]}"/>')
+        self.assertRefused(
+            "word/styles.xml: a layer's root declares xmlns other than the root below",
+            layers=("src", "layer"),
+        )
 
     def test_a_colour_literal(self):
         self.write(
