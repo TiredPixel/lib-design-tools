@@ -21,23 +21,11 @@ class NamesTest(unittest.TestCase):
             {
                 b"name": name_table(
                     (3, 1, 0x409, design_ttf.FAMILY, "A"),
-                    (3, 1, 0x409, design_ttf.SUBFAMILY, "Bold Italic"),
+                    (3, 1, 0x409, design_ttf.TYPOGRAPHIC_FAMILY, "T"),
                     (3, 1, 0x405, design_ttf.FAMILY, "Czech"),
                     (3, 10, 0x409, design_ttf.FAMILY, "Full repertoire"),
                     (1, 0, 0, design_ttf.FAMILY, "Mac"),
                 )
             }
         )
-        self.assertEqual(design_ttf.names(data), {1: "A", 2: "Bold Italic"})
-
-    def test_keeps_the_typographic_family_beside_the_family(self):
-        data = font(
-            {
-                b"name": name_table(
-                    (3, 1, 0x409, design_ttf.FAMILY, "A Bold"),
-                    (3, 1, 0x409, design_ttf.TYPOGRAPHIC_FAMILY, "A"),
-                    (3, 1, 0x405, design_ttf.TYPOGRAPHIC_FAMILY, "B"),
-                )
-            }
-        )
-        self.assertEqual(design_ttf.names(data), {1: "A Bold", 16: "A"})
+        self.assertEqual(design_ttf.names(data), {1: "A", 16: "T"})

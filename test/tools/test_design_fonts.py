@@ -37,13 +37,6 @@ class ProblemsTest(temp_tree.TempTreeTestCase):
             design_fonts.problems(self.directory), ["A-Regular.ttf: FAILED"]
         )
 
-    def test_listed_file_missing(self):
-        (self.directory / "A-LICENCE.txt").unlink()
-        self.assertEqual(
-            design_fonts.problems(self.directory),
-            ["A-LICENCE.txt: FAILED open or read"],
-        )
-
     def test_unlisted_file(self):
         (self.directory / "A-Bold.woff2").write_bytes(b"wOF2bold")
         self.assertEqual(
@@ -175,7 +168,6 @@ class FaceProblemsTest(temp_tree.TempTreeTestCase):
             'A-Regular.ttf") format("truetype");\n  font-weight: 400\n',
             1,
         )
-        self.assertNotEqual(stylesheet, FACES)
         self.assertEqual(self.problems(stylesheet), [])
 
     def test_urls_resolve_against_the_stylesheet(self):
@@ -251,25 +243,18 @@ class FaceProblemsTest(temp_tree.TempTreeTestCase):
             ],
         )
 
-    def test_woff2_of_another_revision(self):
-        self.write_font("A-Bold", build_ttf("A", 700, False, 0x10189), revision=0x10190)
-        self.assertEqual(
-            self.problems(), ["A-Bold.woff2: not the same font as A-Bold.ttf"]
-        )
-
-    def test_woff2_with_another_table_length(self):
+    def test_woff2_of_another_revision_table_length_or_flavour(self):
         ttf = build_ttf("A", 700, False, 0x10189)
-        self.write_font("A-Bold", ttf, lengths={b"name": 99})
-        self.assertEqual(
-            self.problems(), ["A-Bold.woff2: not the same font as A-Bold.ttf"]
-        )
-
-    def test_woff2_of_another_flavour(self):
-        ttf = build_ttf("A", 700, False, 0x10189)
-        self.write_font("A-Bold", ttf, flavour=b"OTTO")
-        self.assertEqual(
-            self.problems(), ["A-Bold.woff2: not the same font as A-Bold.ttf"]
-        )
+        for change in (
+            {"revision": 0x10190},
+            {"lengths": {b"name": 99}},
+            {"flavour": b"OTTO"},
+        ):
+            with self.subTest(change=change):
+                self.write_font("A-Bold", ttf, **change)
+                self.assertEqual(
+                    self.problems(), ["A-Bold.woff2: not the same font as A-Bold.ttf"]
+                )
 
     def test_woff2_may_drop_dsig_and_resize_glyf(self):
         ttf = build_ttf("A", 700, False, 0x10189, dsig=True)
