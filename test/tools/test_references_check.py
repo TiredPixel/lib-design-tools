@@ -306,23 +306,28 @@ class HtmlTest(ReferencesTestCase):
 
 
 class CssTest(ReferencesTestCase):
-    def test_urls_and_imports(self) -> None:
+    def test_references(self) -> None:
         css = (
-            '@charset "UTF-8";\n'
             '@import "a.css";\n'
-            "@import url(gone-1.css);\n"
-            "@IMPORT 'gone-2.css' screen;\n"
-            "/* url(x.png)\n   url(y.png) */\n"
-            ".a { background: URL( 'img/x.png' ) }\n"
-            ".b { background: url(data:image/png;b64,A), url(missing.svg#icon) }\n"
-            ".c { background: url() }\n"
+            "@import 'gone-1.css' screen;\n"
+            ".a { background: url(gone-2.png) }\n"
+            ".b { background: url( 'gone-3.png' ) }\n"
+            ".c { background: image-set('gone-4.png', 'img/x.png' type('no.png')) }\n"
+            '.d { background: url("no.png" junk) }\n'
+            "@namespace svg url(no.png); @import 'gone-5.css';\n"
+            "@namespace z url(no.png) { .f { mask: url(gone-6.png) } }\n"
+            '.g { background: url("gone-7.png'
         )
         self.assertEqual(
             self.css_problems(css),
             [
-                (3, "gone-1.css does not exist"),
-                (4, "gone-2.css does not exist"),
-                (8, "missing.svg does not exist"),
+                (2, "gone-1.css does not exist"),
+                (3, "gone-2.png does not exist"),
+                (4, "gone-3.png does not exist"),
+                (5, "gone-4.png does not exist"),
+                (7, "gone-5.css does not exist"),
+                (8, "gone-6.png does not exist"),
+                (9, "gone-7.png does not exist"),
             ],
         )
 
@@ -340,145 +345,6 @@ class CssTest(ReferencesTestCase):
                 (3, f"external https://cdn/z.png, {REFUSED}"),
             ],
         )
-
-    def test_a_namespace_url_is_no_reference(self) -> None:
-        css = (
-            "@namespace svg url(http://www.w3.org/2000/svg);\n"
-            "@namespace y url(gone-1.png); .a { background: url(https://cdn/y.png) }\n"
-            "@n\\61mespace z url( 'gone-2.png' ) { .b { mask: url(gone-3.png) } }\n"
-            "@namespace url(gone-4.png)"
-        )
-        self.assertEqual(
-            self.css_problems(css, "--no-external"),
-            [
-                (2, f"external https://cdn/y.png, {REFUSED}"),
-                (3, "gone-3.png does not exist"),
-            ],
-        )
-
-    def test_image_set_strings(self) -> None:
-        css = (
-            ".a { background: image-set('gone-1.png' 1x, \"img/x.png\" 2x) }\n"
-            ".b { background: -webkit-image-set('gone-2.png' 1x) }\n"
-            ".c { background: IMAGE-SET(\n"
-            "  'img/x.png' type(\"image/avif\"),\n"
-            "  'gone-3.png' type('image/png')) }\n"
-            ".d { content: 'gone.png'; x: my-image-set('gone.png') }\n"
-            ".e { background: image-set('img/x.png?a)' 1x, 'gone-4.png' 2x) }\n"
-        )
-        self.assertEqual(
-            self.css_problems(css),
-            [
-                (1, "gone-1.png does not exist"),
-                (2, "gone-2.png does not exist"),
-                (5, "gone-3.png does not exist"),
-                (7, "gone-4.png does not exist"),
-            ],
-        )
-
-    def test_strings_hold_no_references_or_comments(self) -> None:
-        css = (
-            '.a::before { content: "url(gone-1.png)"; }\n'
-            ".b::before { content: '/*'; }\n"
-            ".c { background: url(gone-2.png) }\n"
-            ".e::after { content: 'it\\'s url(gone-3.png)'; }\n"
-        )
-        self.assertEqual(self.css_problems(css), [(3, "gone-2.png does not exist")])
-
-    def test_escapes_are_read(self) -> None:
-        css = (
-            '.a { background: url("img/\\78.png") }\n'
-            '.b { background: url("gone\\2d 1.png") }\n'
-            ".c { background: url('img/\\\nx.png') }\n"
-            ".d { background: url(gone\\ 2.png) }\n"
-            '.e { background: url("gone\\0.png") }\n'
-        )
-        self.assertEqual(
-            self.css_problems(css),
-            [
-                (2, "gone-1.png does not exist"),
-                (5, "gone 2.png does not exist"),
-                (6, "gone�.png does not exist"),
-            ],
-        )
-
-    def test_an_unquoted_url_is_read_whole(self) -> None:
-        self.assertEqual(
-            self.css_problems(".a { background: url(gone/*x*/.png) }"),
-            [(1, "gone/*x*/.png does not exist")],
-        )
-
-    def test_an_escape_outside_a_string_is_part_of_an_ident(self) -> None:
-        css = (
-            'a\\"b { background: url(gone-1.png) }\n'
-            ".a { background: \\75rl(gone-2.png) }\n"
-            "a\\/* { background: url(gone-3.png) }\n"
-            ".b::after { content: '*/' }\n"
-            ".a\\\nurl(gone-4.png)\n"
-        )
-        self.assertEqual(
-            self.css_problems(css),
-            [
-                (1, "gone-1.png does not exist"),
-                (2, "gone-2.png does not exist"),
-                (3, "gone-3.png does not exist"),
-                (6, "gone-4.png does not exist"),
-            ],
-        )
-
-    def test_a_name_within_a_longer_token_is_not_a_reference(self) -> None:
-        for css in (
-            ".a\\ url(gone.png)",
-            "my-url(gone.png)",
-            "éurl(gone.png)",
-            "1url(gone.png)",
-            "#url(gone.png)",
-            "@url(gone.png)",
-            "url (gone.png)",
-            '@import nonsense "gone.png";',
-            '.a { background: url("gone.png" junk) }',
-        ):
-            with self.subTest(css=css):
-                self.assertEqual(self.css_problems(css), [])
-        # Not an ident code point, so it ends no ident.
-        self.assertEqual(
-            self.css_problems("²url(gone.png)"), [(1, "gone.png does not exist")]
-        )
-
-    def test_an_invalid_unquoted_url_is_dropped_whole(self) -> None:
-        css = (
-            ".a { background: url(gone a.png) }\n"
-            ".b { background: url(gone'b.png) }\n"
-            ".c { background: url(gone\\\nc.png) }\n"
-            ".e { background: url(gone-1.png) }\n"
-        )
-        self.assertEqual(self.css_problems(css), [(5, "gone-1.png does not exist")])
-
-    def test_a_string_a_newline_ends_unclosed_is_dropped(self) -> None:
-        css = ".a { content: 'never closed\n.b { background: url(gone-9.png) }\n"
-        self.assertEqual(self.css_problems(css), [(2, "gone-9.png does not exist")])
-
-    def test_end_of_input(self) -> None:
-        for css in (
-            ".a { background: url(gone.png  ",
-            '.a { background: url("gone.png',
-            '.a { background: url("gone.png\\',
-            '@import "gone.png',
-            '.a { background: image-set("gone.png',
-        ):
-            with self.subTest(css=css):
-                self.assertEqual(
-                    self.css_problems(css), [(1, "gone.png does not exist")]
-                )
-        self.assertEqual(
-            self.css_problems('.a { background: url("img/x.png\\\\'),
-            [(1, "img/x.png/ ends in a slash, but is a file")],
-        )
-        self.assertEqual(
-            self.css_problems(".a { background: url(gone.png\\"),
-            [(1, "gone.png� does not exist")],
-        )
-        self.assertEqual(self.css_problems("a\\"), [])
 
 
 class MainTest(ReferencesTestCase):

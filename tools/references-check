@@ -9,12 +9,10 @@ names nothing.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import html.parser
 import pathlib
 import posixpath
 import re
-import string
 import sys
 import urllib.parse
 import warnings
@@ -22,6 +20,7 @@ from collections.abc import Iterator
 
 import cli
 import design_render
+import tinycss2
 
 # Keyed by tag name as html.parser gives it, lower-cased, so SVG's feImage is
 # "feimage". An element is read the same in HTML and in SVG, where an a and a script
@@ -87,34 +86,11 @@ NON_LOADING_RELATIONS = frozenset(
     }
 )
 
-# The whitespace of HTML and of CSS Syntax once its input is preprocessed.
+# HTML's ASCII whitespace.
 _ASCII_SPACE = " \t\n\r\f"
 _ASCII_SPACE_CLASS = r"[ \t\n\r\f]"
 
-# Matched against _scan_css's masked CSS, so a string's value is read from the strings
-# it records. End of input closes a string or a url(), as CSS Syntax closes them.
-_CSS_STRING = r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))"""
-_CSS_URL_STRING = re.compile(
-    rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}{_ASCII_SPACE_CLASS}*(?:\)|\Z)"
-)
-_CSS_IMPORT_STRING = re.compile(rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}")
 _CSS_IMAGE_SETS = frozenset({"image-set", "-webkit-image-set"})
-_CSS_PRELUDE_END = re.compile(r"[;{]")
-
-_CSS_ESCAPE = re.compile(
-    rf"\\(?:([0-9A-Fa-f]{{1,6}}){_ASCII_SPACE_CLASS}?|(\n)|(.))", re.DOTALL
-)
-# CSS Syntax's non-ASCII ident code points, those of an HTML custom element name.
-_CSS_NON_ASCII_IDENT = (
-    r"\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d"
-    r"\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd"
-    r"\U00010000-\U0010ffff"
-)
-_CSS_IDENT_START = re.compile(rf"[A-Z_a-z{_CSS_NON_ASCII_IDENT}]")
-_CSS_IDENT = re.compile(rf"[-0-9A-Z_a-z{_CSS_NON_ASCII_IDENT}]")
-_CSS_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
-# CSS matches names ASCII case-insensitively, so no other code point folds.
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 _TAG_NAME = re.compile(r"<[^\s/>]+")
 # One attribute of a start tag, its value skipped whole, so that a name inside another
@@ -179,241 +155,51 @@ def refresh_url(content: str) -> str:
     return target
 
 
-def _css_unescape(value: str) -> str:
-    """Return CSS text with its escapes read, as CSS Syntax reads them."""
-
-    def character(match: re.Match) -> str:
-        if match[1] is not None:
-            code = int(match[1], 16)
-            if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
-                return "\ufffd"
-            return chr(code)
-        return "" if match[2] is not None else match[3]
-
-    return _CSS_ESCAPE.sub(character, value)
+def _significant(nodes: list) -> list:
+    # A string cut off by the end of input is still a string.
+    return [
+        node
+        for node in nodes
+        if node.type != "whitespace"
+        and (node.type != "error" or node.kind != "eof-in-string")
+    ]
 
 
-def _css_valid_escape(css: str, index: int) -> bool:
-    """Return whether a valid escape starts at ``index``, as CSS Syntax checks.
-
-    CSS reads a form feed as a newline, which no escape takes.
-    """
-    return css[index : index + 1] == "\\" and css[index + 1 : index + 2] not in (
-        "\n",
-        "\f",
-    )
-
-
-def _css_starts_ident(css: str, index: int) -> bool:
-    """Return whether an ident sequence starts at ``index``, as CSS Syntax checks."""
-    first = css[index : index + 1]
-    if first == "-":
-        second = css[index + 1 : index + 2]
-        return (
-            second == "-"
-            or _CSS_IDENT_START.fullmatch(second) is not None
-            or _css_valid_escape(css, index + 1)
-        )
-    return _CSS_IDENT_START.fullmatch(first) is not None or _css_valid_escape(
-        css, index
-    )
-
-
-def _css_ident_end(css: str, index: int) -> int:
-    """Return the offset where the ident sequence from ``index`` ends."""
-    while index < len(css):
-        if _CSS_IDENT.fullmatch(css[index]) is not None:
-            index += 1
-        elif _css_valid_escape(css, index):
-            escape = _CSS_ESCAPE.match(css, index)
-            # Only a "\" ending the input fails to match.
-            index = len(css) if escape is None else escape.end()
-        else:
-            break
-    return index
-
-
-def _css_name(ident: str) -> str:
-    """Return an ident's value, unescaped and ASCII lower-cased, as names compare."""
-    return _css_unescape(ident).translate(_ASCII_LOWER)
-
-
-@dataclasses.dataclass
-class _ScannedCss:
-    """CSS as ``_scan_css`` reads it, its offsets the same in ``css`` and ``masked``."""
-
-    masked: str
-    strings: dict[int, str]
-    urls: dict[int, str]
-    functions: dict[int, str]
-    at_keywords: dict[int, str]
-
-
-def _scan_css(css: str) -> _ScannedCss:
-    """Return ``css`` masked, with what it names and the values it holds.
-
-    Comments are blanked and strings' contents made spaces; unquoted ``url()``, idents,
-    hashes, at-keywords and units are filled with ``_``, so a token still parts its
-    neighbours. Newlines are kept, so lines still count. Each string's value is keyed by
-    the offset of its opening quote, each unquoted ``url()``'s value by its own offset,
-    each function's name by the offset of its ``(`` and each at-keyword's name by the
-    offset just after it. Tokens are read as CSS Syntax reads them, escapes, end of
-    input and invalid strings and URLs included.
-    """
-    masked = list(css)
-    strings: dict[int, str] = {}
-    urls: dict[int, str] = {}
-    functions: dict[int, str] = {}
-    at_keywords: dict[int, str] = {}
-    position, end = 0, len(css)
-
-    def blank(start: int, stop: int, fill: str = " ") -> None:
-        for index in range(start, stop):
-            if masked[index] != "\n":
-                masked[index] = fill
-
-    def mark(start: int, stop: int) -> None:
-        """Blank a token with a mark that is no whitespace, so it still parts others."""
-        blank(start, stop, "_")
-
-    def skip(index: int, stops: str) -> int:
-        """Return the offset of the first unescaped stop from ``index``, or ``end``."""
-        while index < end and css[index] not in stops:
-            index += 2 if css[index] == "\\" else 1
-        return min(index, end)
-
-    def unquoted_url(name: int, start: int) -> int:
-        """Read the unquoted ``url()`` named at ``name``, its value from ``start``.
-
-        Return the offset after it.
-        """
-        index = start
-        invalid = False
-        while index < end and css[index] not in ")" + _ASCII_SPACE:
-            if css[index] == "\\":
-                invalid = invalid or css[index + 1 : index + 2] == "\n"
-                index += 2
-            else:
-                invalid = invalid or css[index] in "\"'("
-                index += 1
-        # Only a "\" ending the input carries index past end.
-        escaped_end = index > end
-        stop = min(index, end)
-        index = stop
-        while index < end and css[index] in _ASCII_SPACE:
-            index += 1
-        if (index == end or css[index] == ")") and not invalid:
-            if escaped_end:
-                urls[start] = _css_unescape(css[start : stop - 1]) + "\ufffd"
-            else:
-                urls[start] = _css_unescape(css[start:stop])
-        else:
-            index = skip(index, ")")
-        after = min(index + 1, end)
-        mark(name, after)
-        return after
-
-    while position < end:
-        number = _CSS_NUMBER.match(css, position)
-        if css.startswith("/*", position):
-            close = css.find("*/", position + 2)
-            stop = end if close < 0 else close + 2
-            blank(position, stop)
-            position = stop
-        elif css[position] in "\"'":
-            quote = css[position]
-            index = skip(position + 1, quote + "\n")
-            if index < end and css[index] == "\n":
-                blank(position, index)
-                position = index
-            else:
-                value = css[position + 1 : index]
-                if index == end and (len(value) - len(value.rstrip("\\"))) % 2:
-                    value = value[:-1]
-                strings[position] = _css_unescape(value)
-                blank(position + 1, index)
-                position = index + 1
-        elif number is not None:
-            # A dimension's unit names nothing.
-            position = stop = number.end()
-            if _css_starts_ident(css, position):
-                stop = _css_ident_end(css, position)
-            mark(position, stop)
-            position = stop
-        elif css[position] == "#" and (
-            _CSS_IDENT.fullmatch(css[position + 1 : position + 2]) is not None
-            or _css_valid_escape(css, position + 1)
-        ):
-            stop = _css_ident_end(css, position + 1)
-            mark(position, stop)
-            position = stop
-        elif css[position] == "@" and _css_starts_ident(css, position + 1):
-            stop = _css_ident_end(css, position + 1)
-            at_keywords[stop] = _css_name(css[position + 1 : stop])
-            mark(position, stop)
-            position = stop
-        elif _css_starts_ident(css, position):
-            start = position
-            position = _css_ident_end(css, start)
-            name = _css_name(css[start:position])
-            mark(start, position)
-            if css[position : position + 1] == "(":
-                index = position + 1
-                while index < end and css[index] in _ASCII_SPACE:
-                    index += 1
-                if name == "url" and index < end and css[index] not in "\"'":
-                    position = unquoted_url(start, index)
-                else:
-                    functions[position] = name
-                    position += 1
-        else:
-            position += 1
-    return _ScannedCss("".join(masked), strings, urls, functions, at_keywords)
-
-
-def _image_set_strings(scanned: _ScannedCss, paren: int) -> Iterator[tuple[int, str]]:
-    """Yield the offset and value of each string directly in an ``image-set()``.
-
-    Its ``(`` is at ``paren``. A string nested deeper, as in ``type("image/avif")``,
-    names no image.
-    """
-    masked, strings = scanned.masked, scanned.strings
-    position, depth = paren + 1, 1
-    while position < len(masked) and depth:
-        if position in strings:
-            if depth == 1:
-                yield position, strings[position]
-        elif masked[position] == "(":
-            depth += 1
-        elif masked[position] == ")":
-            depth -= 1
-        position += 1
-
-
-def css_references(css: str) -> Iterator[tuple[int, str]]:
-    """Yield the zero-based line and target of each reference in ``css``."""
-    scanned = _scan_css(css)
-    masked, strings = scanned.masked, scanned.strings
-    found = list(scanned.urls.items())
-    for paren, name in scanned.functions.items():
-        if name == "url":
-            match = _CSS_URL_STRING.match(masked, paren + 1)
-            if match is not None:
-                found.append((match.start(1), strings[match.start(1)]))
-        elif name in _CSS_IMAGE_SETS:
-            found.extend(_image_set_strings(scanned, paren))
-    namespaces = []
-    for after, name in scanned.at_keywords.items():
-        match = _CSS_IMPORT_STRING.match(masked, after)
-        if name == "import" and match is not None:
-            found.append((match.start(1), strings[match.start(1)]))
-        elif name == "namespace":
-            # Its URL names a namespace and is never fetched.
-            end = _CSS_PRELUDE_END.search(masked, after)
-            namespaces.append(range(after, len(masked) if end is None else end.start()))
-    for start, target in sorted(found):
-        if not any(start in prelude for prelude in namespaces):
-            yield masked.count("\n", 0, start), target
+def css_references(css: str) -> list[tuple[int, str]]:
+    """Return the line and target of each reference in ``css``, in order."""
+    found = []
+    # A stack of the blocks still to read rather than recursion, as blocks nest to any
+    # depth.
+    pending = [tinycss2.parse_component_value_list(css, skip_comments=True)]
+    while pending:
+        nodes = _significant(pending.pop())
+        # A @namespace's URL names a namespace and is never fetched.
+        in_namespace = False
+        for index, node in enumerate(nodes):
+            if in_namespace:
+                in_namespace = node != ";" and node.type != "{} block"
+                if in_namespace:
+                    continue
+            if node.type == "url":
+                found.append(node)
+            elif node.type == "at-keyword":
+                in_namespace = node.lower_value == "namespace"
+                if node.lower_value == "import":
+                    following = nodes[index + 1 : index + 2]
+                    found.extend(value for value in following if value.type == "string")
+            elif node.type == "function":
+                arguments = _significant(node.arguments)
+                # A string nested deeper, as in image-set's type("image/avif"), names
+                # nothing.
+                if node.lower_name in _CSS_IMAGE_SETS or (
+                    node.lower_name == "url" and len(arguments) == 1
+                ):
+                    found.extend(value for value in arguments if value.type == "string")
+                pending.append(node.arguments)
+            elif node.type in ("() block", "[] block", "{} block"):
+                pending.append(node.content)
+    found.sort(key=lambda node: (node.source_line, node.source_column))
+    return [(node.source_line, node.value) for node in found]
 
 
 def classify(reference: str) -> tuple[str, str]:
@@ -540,8 +326,8 @@ class _HtmlReferences(html.parser.HTMLParser):
             self.problems.append((line, problem))
 
     def _check_css(self, first_line: int, css: str) -> None:
-        for offset, reference in css_references(css):
-            self._check(first_line + offset, reference, True)
+        for line, reference in css_references(css):
+            self._check(first_line + line - 1, reference, True)
 
     def _check_integrity(
         self, tag: str, name: str, attributes: dict[str, str | None]
@@ -650,10 +436,10 @@ def check_css(
     path: pathlib.Path, arguments: argparse.Namespace
 ) -> list[tuple[int, str]]:
     problems = []
-    for offset, reference in css_references(path.read_text(encoding="utf-8")):
+    for line, reference in css_references(path.read_text(encoding="utf-8")):
         problem = _problem(reference, path, arguments, True)
         if problem is not None:
-            problems.append((offset + 1, problem))
+            problems.append((line, problem))
     return problems
 
 
@@ -723,6 +509,9 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     # Strict as the shell scripts are: a warning stops the run.
     warnings.simplefilter("error")
+    # tinycss2 reads each whole number as an int, which Python refuses past a set number
+    # of digits, though no reference is a number.
+    sys.set_int_max_str_digits(0)
 
     arguments = parse_arguments(argv)
     failures = 0
