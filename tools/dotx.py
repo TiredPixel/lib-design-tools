@@ -1,16 +1,6 @@
 """Assemble a Word template from its parts and a design system, writing it to stdout.
 
-Each file in the ``--source`` directory, src/ unless another is named, is a part of
-the package, its path flattened: ``word__styles.xml`` is ``word/styles.xml`` and
-``-Content_Types-.xml`` is ``[Content_Types].xml``. The parts name design-system tokens
-wherever Word needs a literal: ``{--name}`` in a colour attribute, resolved from the
-``--tokens`` stylesheets, and ``{--name}`` as a style's character spacing, resolved
-against that style's size. Word draws text and borders opaque, so a translucent token
-is composited over the white page. Where the source directory holds the glossary
-document, the glossary's styles, numbering and font table are copies of the
-template's, since Word resolves a building block against the glossary's own parts.
-A ``--logo`` is embedded as its SVG, with a PNG fallback rendered from it for a Word
-that cannot draw SVG.
+README.md's *Building a Word template* gives the rules.
 """
 
 import argparse
@@ -37,8 +27,8 @@ LOGO_PNG = "word/media/image1.png"
 LOGO_SVG = "word/media/image2.svg"
 LOGO_PNG_WIDTH = 1600
 
-# Word's page, which translucent tokens are composited over: the one colour a part may
-# write as a literal without an exemption.
+# Word's page, which translucent tokens are composited over, as Word draws text and
+# borders opaque: the one colour a part may write as a literal without an exemption.
 PAGE = "FFFFFF"
 
 GLOSSARY_DOCUMENT = "word/glossary/document.xml"
@@ -46,17 +36,14 @@ GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-# A custom property's name as a part writes it, in CSS's name characters: its case is
-# significant, and anything from U+0080 up counts as a letter.
+# A custom property's name in CSS's name characters, its case significant.
 _NAME = r"--[-0-9A-Za-z_\u0080-\U0010FFFF]+"
 _TOKEN = re.compile(rf"\{{({_NAME})\}}")
-# In any white space and either quote XML allows, so laying a part out again changes
-# nothing.
+# In any white space and quotes, so laying a part out again changes nothing.
 _SPACING = re.compile(rf"""<w:spacing\s+w:val\s*=\s*["']\{{({_NAME})\}}["']\s*/>""")
 # A start tag the XML parser has accepted, so each quote in it opens or closes a value.
 _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
-# SVG's number and the comma or white space between a list's numbers.
 _SVG_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
@@ -125,11 +112,7 @@ def comma_separated(nodes: list) -> list[list]:
 
 
 def is_root_compound(nodes: list) -> bool:
-    """Whether a compound selector matches the root of every page a token styles.
-
-    That is :root, which may repeat, alone or after ``*`` or ``html`` in any namespace,
-    since the root of an HTML page is its ``html``.
-    """
+    """Whether a compound selector is one or more :root, alone or after * or html."""
     rest = nodes[2:] if nodes[:2] == ["*", "|"] else nodes
     if rest and (
         rest[0] == "*" or (rest[0].type == "ident" and rest[0].lower_value == "html")
@@ -150,9 +133,8 @@ def is_root_compound(nodes: list) -> bool:
 def selects_root(prelude: list) -> bool:
     """Whether a rule's selector list holds a selector that always matches the root.
 
-    A compound such as ``.dark:root`` matches only some of the time, so it declares no
-    base token. A semicolon after the previous rule's block, which CSS reads as the
-    start of this prelude, is passed over.
+    A semicolon after the previous rule's block, which CSS reads as the start of this
+    prelude, is passed over.
     """
     selectors = itertools.dropwhile(
         lambda node: node.type == "whitespace" or node == ";", prelude
@@ -170,16 +152,12 @@ def block_items(content: list) -> Iterator:
 
 
 def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> None:
-    """Add the custom properties a stylesheet's :root rules declare to FOUND, by name.
+    """Add the custom properties a stylesheet's root rules declare to FOUND, by name.
 
-    RANKED holds the names declared with @layer or !important, FOUND and RANKED both
-    carrying those of earlier stylesheets, as the cascade spans them all. Each value is
-    its component values, as serialising a deeply nested one would reach the recursion
-    limit whether or not the template names it. @layer always applies, so a rule in one
-    counts, but a token declared more than once with @layer or !important, in this
-    stylesheet or an earlier one, is refused, since the cascade's order between them is
-    not worked out. A rule inside any other at-rule, such as @media, applies only some
-    of the time, so it declares no base token.
+    RANKED holds the names declared with @layer or !important, both carrying those of
+    earlier stylesheets. Values are kept as component values, since serialising a deeply
+    nested one would reach the recursion limit. A rule in any at-rule but @layer applies
+    only some of the time, so declares no base token.
     """
     # tinycss2 reads each whole number as an int, which Python refuses past a set number
     # of digits, whether or not the template names that token.
@@ -191,8 +169,8 @@ def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> Non
         )
     finally:
         sys.set_int_max_str_digits(digits)
-    # The open blocks, innermost last, each as what is left of it and whether it lies
-    # in a :root rule and in a layer: a stack, so layers nested to any depth are read.
+    # The open blocks, innermost last, each with whether it lies in a root rule and in a
+    # layer: a stack, so layers nested to any depth are read.
     blocks = [(iter(rules), False, False)]
     while blocks:
         items, in_root, in_layer = blocks[-1]
@@ -237,9 +215,9 @@ def written(nodes: list) -> str:
 
 
 def var_reference(nodes: list) -> tuple[str, list | None] | None:
-    """The token a value that is one var() names, with its fallback if it has one.
+    """The token a value that is one var() names, and its fallback or None.
 
-    A fallback may be empty, as ``var(--name,)`` is. None for any other value.
+    None for any other value.
     """
     if len(nodes) != 1 or nodes[0].type != "function" or nodes[0].lower_name != "var":
         return None
@@ -284,11 +262,10 @@ def mix_space(nodes: list) -> str | None:
 
 
 def mix_terms(function) -> tuple[str, list[tuple[list, float | None]]] | None:
-    """color-mix()'s colour space and its (colour, percentage) terms.
+    """color-mix()'s colour space and its (colour, percentage) terms, else None.
 
-    CSS Color 5 (Working Draft of 16 November 2026, read 2026-11-23) makes the space
-    optional, defaulting to Oklab, takes one or more terms, and takes a term's
-    percentage on either side of its colour. None for a color-mix() of any other form.
+    As CSS Color 5 (Working Draft of 16 November 2026, read 2026-11-23) has it: the
+    space optional, Oklab by default, and one or more terms.
     """
     arguments = comma_separated(function.arguments)
     space = "oklab"
@@ -318,11 +295,7 @@ def is_transparent(nodes: list) -> bool:
 
 
 def mix_weights(percentages: list[float | None]) -> list[float]:
-    """Each color-mix() term's percentage of the result.
-
-    Terms without one share what the others leave, and percentages over 100 in all are
-    scaled to 100. Under 100 in all, the rest of the result is clear.
-    """
+    """Each color-mix() term's percentage of the result, as CSS Color 5 sets it."""
     given = sum(p for p in percentages if p is not None)
     omitted = percentages.count(None)
     share = max(100 - given, 0) / omitted if omitted else 0
@@ -339,10 +312,6 @@ def blend(inks: list[tuple[str, float]]) -> str:
     what premultiplied sRGB mixing and then flattening would.
     """
     page = "#" + PAGE
-    if not inks:
-        return page
-    if len(inks) == 1:
-        return design_colour.composite(*inks[0], page)
     weights = [weight for _, weight in inks]
     rest = max(100 - sum(weights), 0)
     mixed = (
@@ -362,8 +331,7 @@ def blend(inks: list[tuple[str, float]]) -> str:
 def run(task: Generator) -> str:
     """The result of a generator that yields each sub-task it needs done first.
 
-    A stack of them in place of recursion, so a chain of tokens or nested values of any
-    length resolves.
+    A stack in place of recursion, so a chain of any length resolves.
     """
     stack, result = [task], None
     while stack:
@@ -381,15 +349,12 @@ def run(task: Generator) -> str:
 def colour(name: str, declared: dict[str, list]) -> str:
     """Token ``name`` as an opaque RRGGBB, as Word writes a colour.
 
-    The tokens a var() or color-mix() names are followed, and one that comes back to a
-    token it has passed is refused rather than followed for ever. A fallback is taken
-    only for a token not declared. Each token's ink is kept, so a mix naming one token
-    twice along a long chain takes linear time. ``transparent`` resolves to None, which
-    a color-mix() can take and Word cannot.
+    Each token's ink is kept, so a mix naming one token twice along a chain takes linear
+    time. ``transparent`` resolves to None, which a color-mix() can take and Word
+    cannot.
     """
     inks = {}
-    # Each token being worked out, in order, as a dict's keys keep it while testing in
-    # one step.
+    # Each token being worked out, in order.
     through = {}
 
     def token(target: str) -> Generator:
@@ -432,8 +397,7 @@ def colour(name: str, declared: dict[str, list]) -> str:
                 ink = yield value(owner, colours)
                 if ink is not None:
                     weighted.append((ink, weight))
-            # Mixed only with transparent, a colour keeps its own components whatever
-            # the space, as premultiplying leaves transparent nothing to contribute.
+            # Mixed only with transparent, a colour is the same in any space.
             if len(weighted) <= 1 or space == "srgb":
                 return blend(weighted)
             raise BuildError(
@@ -474,11 +438,7 @@ def tracking_em(name: str, declared: dict[str, list]) -> float:
 
 
 def ancestors(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
-    """Style ``style_id`` and each style along its basedOn chain, nearest first.
-
-    A chain that names no style or loops back is refused once it is reached, since no
-    property can be worked out from it.
-    """
+    """Style ``style_id`` and each style along its basedOn chain, refusing a break."""
     reached = []
     name = style_id
     while True:
@@ -498,10 +458,9 @@ def ancestors(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Elemen
 
 
 def reachable(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
-    """Style ``style_id`` and each style along its basedOn chain, nearest first.
+    """Style ``style_id`` and each style along its basedOn chain, up to any break.
 
-    Unlike ``ancestors``, it ends quietly where the chain names no style or loops back,
-    since a style inherits nothing from beyond the break, which ooxml-check reports.
+    A style inherits nothing from beyond a break, which ooxml-check reports.
     """
     reached = set()
     name = style_id
@@ -526,12 +485,7 @@ def half_points(size: ET.Element) -> int:
 
 
 def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) -> int:
-    """Style ``style_id``'s font size in half-points.
-
-    A style without its own size takes it through its basedOn chain, ending at the
-    document defaults. A chain that ends with no size is refused, as is one
-    ``ancestors`` refuses.
-    """
+    """Style ``style_id``'s font size in half-points, inherited as Word does."""
     for style in ancestors(by_id, style_id):
         size = style.find(f"{W}rPr/{W}sz")
         if size is not None:
@@ -547,13 +501,10 @@ def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) 
 def conditional_formatting(
     by_id: dict[str, ET.Element], style_id: str
 ) -> tuple[dict[str, int], set[str]]:
-    """Table style ``style_id``'s conditional formatting, along its basedOn chain.
+    """Table style ``style_id``'s conditional formatting along its basedOn chain.
 
-    As the size in half-points each type, such as firstRow, takes from the nearest
-    w:tblStylePr of that type setting one, and each type that some w:tblStylePr of it
-    along the chain gives a character spacing. A type is inherited along the chain on
-    its own, as Word and ooxml-check read it, and the chain ends at a break, as
-    ``reachable`` reads it.
+    As each type's size in half-points, from the nearest w:tblStylePr of that type
+    setting one, and the types some w:tblStylePr gives a character spacing.
     """
     sizes = {}
     spaced = set()
@@ -579,12 +530,9 @@ def token_size(
 ) -> int:
     """The size in half-points the spacing ``token`` is worked out from.
 
-    In a table style's conditional formatting of type ``condition`` it is that type's
-    size, else the style's. A size is refused where a cell the token reaches could take
-    another from the table styles: where another type, which can share a cell with
-    ``condition``, sets a different size, or, for a token in the style's own run
-    properties, where a type sets a different size and no spacing of its own. Erring
-    strict, any two types are taken as able to share a cell.
+    In conditional formatting of type ``condition`` it is that type's size, else the
+    style's. It is refused where a cell the token reaches could take another size, any
+    two types being taken as able to share a cell.
     """
     if condition is None and by_id[style_id].get(W + "type") != "table":
         return style_size(styles, by_id, style_id)
@@ -615,11 +563,7 @@ def token_size(
 def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
     """Each w:spacing tag in a w:style whose only attribute is a ``{--name}`` w:val.
 
-    As the (start, end, style id, conditional formatting type, token name) of each,
-    found by parsing, so a tag or style id written in any form XML allows is read as
-    what it is. The type is that of the w:tblStylePr holding the tag's w:rPr, if one
-    does, else None. One outside the w:rPr of a style or of its w:tblStylePr is
-    refused.
+    As its (start byte, end byte, style id, w:tblStylePr type or None, token name).
     """
     found = []
     open_styles = []
@@ -640,10 +584,8 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
                 end = _START_TAG.match(source, begin).end()
                 # One written with a character reference is no placeholder.
                 if token.group(0).encode() in source[begin:end]:
-                    # Only the w:spacing in the run properties of a style or of its
-                    # conditional formatting is the style's character spacing: a
-                    # paragraph's takes no w:val, so twips written there would be
-                    # invalid, and a w:rPrChange's records formatting since changed.
+                    # A paragraph's w:spacing takes no w:val, and a w:rPrChange's
+                    # records formatting since changed.
                     if parent != f"{W[1:]}rPr" or grandparent not in (
                         f"{W[1:]}style",
                         f"{W[1:]}tblStylePr",
@@ -678,11 +620,9 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
 def spacing_source(
     by_id: dict[str, ET.Element], style_id: str, condition: str | None
 ) -> str | None:
-    """The style whose character spacing style ``style_id`` takes.
+    """The nearest style along ``style_id``'s chain setting the spacing it takes.
 
-    For its conditional formatting of type ``condition``, or its own run properties
-    where that is None: the nearest style along its basedOn chain, as ``reachable``
-    reads it, setting one there. None where no style does.
+    In conditional formatting of type ``condition``, or the run properties for None.
     """
     for style in reachable(by_id, style_id):
         if condition is None:
@@ -706,10 +646,7 @@ def check_inherited_tracking(
     """Refuse a style that inherits tracking worked out for another size.
 
     ``tracked`` maps each (style id, conditional formatting type) naming a spacing token
-    to the token and the size it was worked out from. Word inherits the twips along the
-    basedOn chain as they are, so a style taking them from a tracked style, with no
-    spacing of its own, must have the size they were worked out from, by
-    ``token_size``'s reckoning for it.
+    to the token and the size it was worked out from, since Word inherits the twips.
     """
     for derived in by_id:
         if derived is None:
@@ -732,12 +669,8 @@ def check_inherited_tracking(
 def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
     """styles.xml with each ``{--name}`` character spacing in twips.
 
-    Each is worked out from the token and the size it applies to, ``token_size``'s. A
-    size is looked up only for a style that names such a token or takes one through its
-    basedOn chain, and a style that takes one at another size is refused, as is a
-    styleId held by more than one style, since sizes are looked up by id. A
-    self-closed ``w:spacing`` is written in one layout whatever its white space or
-    quotes, and any other form keeps its own, with only the token replaced.
+    A styleId held twice is refused, since sizes are looked up by id. A self-closed
+    ``w:spacing`` is written in one layout, and any other keeps its own.
     """
     source = styles.encode()
     root = ET.fromstring(source)
@@ -792,10 +725,7 @@ def literal_colours(part: str) -> list[str]:
 def resolve(
     path: str, part: str, declared: dict[str, list], literals: frozenset[str]
 ) -> str:
-    """Source part ``path`` with every token it names resolved.
-
-    ``literals`` are the colour literals the part may write.
-    """
+    """Source part ``path`` with every token resolved, writing only ``literals``."""
     refused = [c for c in literal_colours(part) if c.upper() not in literals]
     if refused:
         raise BuildError(f"{path} writes colour literals {refused}; name tokens")
@@ -808,10 +738,7 @@ def resolve(
 
 
 def view_box(svg: str) -> tuple[float, float]:
-    """The width and height of the first viewBox in an SVG, wherever its origin lies.
-
-    SVG separates its four numbers by white space, a comma or both.
-    """
+    """The width and height of the first viewBox in an SVG."""
     try:
         root = ET.fromstring(svg.encode())
     except (ET.ParseError, LookupError) as error:
@@ -915,10 +842,7 @@ def parts(
     literals: dict[str, frozenset[str]],
     logo: tuple[bytes, bytes] | None,
 ) -> dict[str, bytes]:
-    """Every part of the package, by path, in package order.
-
-    ``logo`` is the SVG and the PNG rendered from it.
-    """
+    """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG)."""
     built = {}
     written_literals = {}
     try:
@@ -934,8 +858,7 @@ def parts(
         written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
         built[path] = resolve(path, part, declared, allowed).encode()
-    # An exemption nothing writes is refused like an unused suppression, so a
-    # mistyped or stale one is caught rather than left to hide a later literal.
+    # Refused like an unused suppression, so a stale one cannot hide a later literal.
     unused = [
         f"{path}={hex_colour}"
         for path, allowed in sorted(literals.items())
@@ -952,10 +875,7 @@ def parts(
 
 
 def package(built: dict[str, bytes], date: datetime.date) -> bytes:
-    """A stored zip of ``built`` in its order.
-
-    Every entry is dated ``date``, so the same parts give the same bytes.
-    """
+    """A stored zip of ``built`` in its order, every entry dated ``date``."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         for path, data in built.items():

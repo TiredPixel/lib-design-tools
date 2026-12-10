@@ -2,16 +2,7 @@
 """Checks that the parts of each Word template given agree with each other.
 
 Word refuses a package with a part it has no content type for or a relationship to a
-part that is not there, and quietly drops a reference to a missing style, list or font,
-so each such reference is checked against the part it names: every part has a content
-type, one that only the generic XML default types has an Override, and a relationships
-part has the relationships type; each internal relationship's target is a part; each
-relationship id a part uses is in its .rels; each style, list and font a part names is
-defined in its scope, the glossary's own parts for the glossary, the template's for the
-rest. ``--pandoc`` checks that the template carries each style id pandoc's docx writer
-looks up. ``--fonts DIR`` checks that each style's face, in the template's styles and
-the glossary's, as Word resolves it for each script and table condition, is one a
-TrueType file in DIR names.
+part that is not there, and quietly drops a reference to a missing style, list or font.
 
 Exit status: 0 when every template passes, 1 when any check fails, and 2 on a usage
 error.
@@ -44,8 +35,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # would cover needs an Override of its own.
 GENERIC = "application/xml"
 
-# Word resolves a part's styles, lists and fonts against the parts beside its own
-# document: the glossary's against its own copies.
+# Word resolves a part's styles, lists and fonts against those beside its document.
 SCOPES = ("word/glossary/", "word/")
 
 STYLE_REFERENCES = {
@@ -67,8 +57,7 @@ SCRIPTS = (
     ("eastAsia", "b", "i"),
 )
 # The slot a style may leave unnamed, since a template need not carry East Asian text.
-# The check reads only the slot's own attribute, never a theme attribute such as
-# w:eastAsiaTheme, so a style setting only that names no face here.
+# A theme attribute, such as w:eastAsiaTheme, names no face here.
 OPTIONAL_SLOTS = frozenset({"eastAsia"})
 
 # The style ids pandoc's docx writer looks up.
@@ -114,21 +103,14 @@ def style_type(style):
 
 
 def missing(element, attribute):
-    """A problem where ELEMENT lacks ATTRIBUTE, else None.
-
-    The check reading ATTRIBUTE reports this and passes over ELEMENT.
-    """
+    """A problem where ELEMENT lacks ATTRIBUTE, else None."""
     if element.get(attribute) is not None:
         return None
     return f"{element.tag.rpartition('}')[2]} has no {attribute.replace(W, 'w:')}"
 
 
 def based_chain(style, by_id):
-    """STYLE and each style its basedOn chain reaches, by BY_ID.
-
-    The chain stops at a basedOn naming no style or one already reached, which
-    style_problems reports, so a later check following it neither fails nor loops.
-    """
+    """STYLE and each style its basedOn chain reaches, by BY_ID, up to any break."""
     found = []
     while style is not None and style not in found:
         found.append(style)
@@ -142,11 +124,7 @@ class Unreadable(Exception):
 
 
 class Template:
-    """A template's parts, each XML part parsed once, up front.
-
-    A part that is not XML stops the template before any check runs, not partway
-    through them.
-    """
+    """A template's parts, each XML part parsed before any check runs."""
 
     def __init__(self, path):
         # Read whole, so only a regular file is: a device or a pipe may never end.
@@ -161,12 +139,10 @@ class Template:
                 # A directory's own entry, which some archivers write, is no part.
                 names = [n for n in archive.namelist() if not n.endswith("/")]
                 self.data = {name: archive.read(name) for name in names}
-        # Whatever zipfile and its decompressors raise for an archive they cannot read,
-        # which differs by damage and by Python release, is this template's one report.
+        # What zipfile raises differs by damage and by Python release.
         except Exception as error:
             raise Unreadable(f"not a zip: {str(error) or repr(error)}") from error
-        # OPC gives each part one name, matched whatever its ASCII case, and only one of
-        # a name's entries could be read.
+        # OPC matches a part name whatever its ASCII case.
         folded = [n.lower() for n in names]
         if len(set(folded)) != len(names):
             twice = next(n for n, f in zip(names, folded) if folded.count(f) > 1)
@@ -180,15 +156,9 @@ class Template:
                 except (ET.ParseError, LookupError) as error:
                     raise Unreadable(f"{name}: not XML: {error}") from error
 
-    def root(self, path):
-        return self.roots[path]
-
     def definitions(self, path):
-        """The styles, numbering or font table part at PATH, or an empty one.
-
-        A template with no lists, for one, has no numbering part.
-        """
-        return self.root(path) if path in self.data else ET.Element("none")
+        """The styles, numbering or font table part at PATH, or an empty one."""
+        return self.roots[path] if path in self.data else ET.Element("none")
 
     def scoped(self, directory):
         """The XML parts whose references name DIRECTORY's styles, lists and fonts."""
@@ -215,15 +185,14 @@ def content_type_problems(template):
     if CONTENT_TYPES not in template.data:
         yield CONTENT_TYPES, "is missing, so no part has a content type"
         return
-    types = template.root(CONTENT_TYPES)
+    types = template.roots[CONTENT_TYPES]
     defaults = {}
     for default in types.iter(f"{CT}Default"):
         if problem := missing(default, "Extension"):
             yield CONTENT_TYPES, problem
         else:
             defaults[default.get("Extension").lower()] = default.get("ContentType")
-    # OPC matches part names whatever their case, as Word does, so each is looked up
-    # by its lower-cased name, while messages keep the name as written.
+    # OPC matches part names whatever their case.
     parts = {p.lower(): p for p in template.parts}
     overrides = set()
     for override in types.iter(f"{CT}Override"):
@@ -254,13 +223,12 @@ def content_type_problems(template):
 
 
 def relationship_problems(template):
-    # OPC matches a target to a part whatever their case, as content_type_problems does.
     parts = {p.lower() for p in template.parts}
     if PACKAGE_RELS not in template.data:
         yield PACKAGE_RELS, "is missing, so the package names no document"
     for rels in (p for p in template.parts if p.endswith(".rels")):
         source = posixpath.dirname(posixpath.dirname(rels))
-        for rel in template.root(rels).iter(f"{PR}Relationship"):
+        for rel in template.roots[rels].iter(f"{PR}Relationship"):
             if problem := missing(rel, "Id") or missing(rel, "Target"):
                 yield rels, problem
                 continue
@@ -277,7 +245,7 @@ def relationship_problems(template):
     for path in (p for p in template.parts if p.endswith(".xml")):
         named = {
             value
-            for element in template.root(path).iter()
+            for element in template.roots[path].iter()
             for key, value in element.attrib.items()
             if key.startswith(R)
         }
@@ -286,7 +254,7 @@ def relationship_problems(template):
         directory, name = posixpath.split(path)
         rels = posixpath.join(directory, "_rels", name + ".rels")
         ids = (
-            {r.get("Id") for r in template.root(rels).iter(f"{PR}Relationship")}
+            {r.get("Id") for r in template.roots[rels].iter(f"{PR}Relationship")}
             if rels in template.data
             else set()
         )
@@ -305,7 +273,7 @@ def style_problems(template):
     for directory in template.scopes():
         known = template.styles(directory)
         for path in template.scoped(directory):
-            root = template.root(path)
+            root = template.roots[path]
             for tag, kind in STYLE_REFERENCES.items():
                 for ref in root.iter(f"{W}{tag}"):
                     if problem := wrong(known, val(ref), kind):
@@ -355,7 +323,7 @@ def numbering_problems(template):
             a.get(f"{W}abstractNumId") for a in numbering.iter(f"{W}abstractNum")
         }
         for part in template.scoped(directory):
-            for num_pr in template.root(part).iter(f"{W}numPr"):
+            for num_pr in template.roots[part].iter(f"{W}numPr"):
                 num_id = num_pr.find(f"{W}numId")
                 if num_id is None:
                     continue
@@ -386,7 +354,7 @@ def font_problems(template):
         for path in template.scoped(directory):
             named = {
                 r.get(f"{W}{slot}")
-                for r in template.root(path).iter(f"{W}rFonts")
+                for r in template.roots[path].iter(f"{W}rFonts")
                 for slot in FONT_SLOTS
                 if r.get(f"{W}{slot}")
             }
@@ -396,8 +364,7 @@ def font_problems(template):
 
 def shipped_faces(directory):
     """Every (family, bold, italic) the TrueType files in DIRECTORY give Word."""
-    # A glob of a directory that cannot be listed finds no file, which would report
-    # every face as not shipped, so the directory is listed first for the reason.
+    # Listed first, as a glob finds no file in a directory it cannot list.
     try:
         os.listdir(directory)
     except OSError as error:
@@ -423,7 +390,7 @@ def face_problems(template, faces):
     for directory in SCOPES:
         path = directory + "styles.xml"
         if path in template.data:
-            yield from styles_face_problems(path, template.root(path), faces)
+            yield from styles_face_problems(path, template.roots[path], faces)
 
 
 def styles_face_problems(path, root, faces):
@@ -434,17 +401,9 @@ def styles_face_problems(path, root, faces):
     def chain(style):
         return based_chain(style, by_id)
 
-    # A table style's conditional formatting, such as its first row's, from wherever
-    # along the basedOn chain sets it, then the style's own. Given an attribute, only
-    # an element carrying it counts, as each of rFonts' attributes is inherited on its
-    # own.
-    #
-    # The nearest setting wins, a toggle such as w:b included. Word for Mac, tested on
-    # 2026-11-23 with styles written by hand in XML, kept two and three chained
-    # paragraph styles that each set bold and italic as bold italic, and showed a child
-    # setting both to w:val="0" under a bold italic parent as plain. Toggles combine
-    # only across style types, a bold italic character style on a run of a bold italic
-    # paragraph style showing plain, so a style read on its own never combines them.
+    # The nearest setting, conditional formatting first, wins, a toggle such as w:b
+    # included, as Word for Mac showed on 2026-11-23. Given an attribute, only an
+    # element carrying it counts, as each of rFonts' attributes is inherited on its own.
     def setting(style, tag, condition, attribute=None):
         ancestors = chain(style)
         run_properties = [
@@ -463,11 +422,9 @@ def styles_face_problems(path, root, faces):
         return None if defaults is None else defaults.find(W + tag)
 
     def on(element):
-        # Each value ST_OnOff reads as off; with no value, the element turns it on.
         return element is not None and val(element) not in ("0", "false", "off")
 
     for style_id, style in by_id.items():
-        # A tblStylePr without a type, which style_problems reports, sets no condition.
         conditions = {
             c.get(W + "type")
             for ancestor in chain(style)
@@ -506,8 +463,7 @@ def main(argv=None):
     try:
         faces = None if arguments.fonts is None else shipped_faces(arguments.fonts)
     except Unreadable as error:
-        # Reported, and the faces left unchecked rather than checked against a set
-        # missing this font's.
+        # The faces are left unchecked rather than checked against too few.
         print(f"ooxml-check: {error}", file=sys.stderr)
         failures += 1
         faces = None
