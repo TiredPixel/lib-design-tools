@@ -55,7 +55,6 @@ starting where Word would number it, stops the run.
 """
 
 import argparse
-import datetime
 import os
 import posixpath
 import re
@@ -102,7 +101,6 @@ XPATH = re.compile(
 PREFIX_MAPPING = re.compile(r"xmlns:([^\s=]+)\s*=\s*(['\"])(.*?)\2")
 PLACEHOLDER_STYLE = "PlaceholderText"
 
-DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 # Not strftime's %b, which a Czech locale writes as "zář".
 MONTHS = [
     "Jan",
@@ -315,6 +313,7 @@ class Package:
         with zipfile.ZipFile(path) as z:
             self.names = z.namelist()
             self.data = {n: z.read(n) for n in self.names}
+            self.dates = {i.filename: i.date_time for i in z.infolist()}
         # Only one entry of a name held twice could be read or written back, and
         # zipfile reads the last without complaint.
         if len(self.data) != len(self.names):
@@ -333,6 +332,7 @@ class Package:
         """A new part, its content type `kind` declared where not yet."""
         self.names.append(name)
         self.data[name] = data
+        self.dates[name] = self.dates[DOCUMENT]
         types = self.part(CONTENT_TYPES)
         if content_type(types, name) == kind:
             return
@@ -351,20 +351,23 @@ class Package:
     def write(self):
         """The package written over its file, [Content_Types].xml first.
 
-        Written beside it and moved over it, so a run that fails leaves it as it was,
-        and removes what it wrote. A file in the way that it cannot open is not the
-        run's, so it is left alone.
+        Each entry keeps the date it was read with, and an added one takes
+        word/document.xml's, so the same input gives the same bytes. Written beside it
+        and moved over it, so a run that fails leaves it as it was, and removes what it
+        wrote. A file in the way that it cannot open is not the run's, so it is left
+        alone.
         """
         for name in self.names:
             if name in self.touched:
                 self.data[name] = serialise(self.docs[name])
         order = [CONTENT_TYPES, *(n for n in self.names if n != CONTENT_TYPES)]
         tmp = self.path + ".tmp"
-        z = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
+        z = zipfile.ZipFile(tmp, "w")
         try:
             with z:
                 for n in order:
-                    z.writestr(n, self.data[n])
+                    info = zipfile.ZipInfo(n, self.dates[n])
+                    z.writestr(info, self.data[n], zipfile.ZIP_DEFLATED)
             os.replace(tmp, self.path)
         except BaseException:
             os.remove(tmp)
@@ -412,22 +415,8 @@ def format_date(iso):
 
     Any other form raises ValueError, even one datetime.date.fromisoformat takes.
     """
-    if not iso:
-        return ""
-    if not DATE.fullmatch(iso):
-        raise ValueError(iso)
-    d = datetime.date.fromisoformat(iso)
-    return f"{d.day} {MONTHS[d.month - 1]} {d.year}"
-
-
-def date_argument(value):
-    try:
-        format_date(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"{value!r} is not a YYYY-MM-DD date"
-        ) from None
-    return value
+    d = cli.date(iso)
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d else ""
 
 
 def nonblank(what):
@@ -1517,7 +1506,7 @@ def main(argv=None):
     ap.add_argument("--title", required=True, type=nonblank("title"))
     ap.add_argument("--subtitle", default="")
     ap.add_argument("--version", default="")
-    ap.add_argument("--date", default="", type=date_argument)
+    ap.add_argument("--date", default="", type=cli.date_argument)
     ap.add_argument("--number-headings", action="store_true")
     ap.add_argument("--new-page-chapters", action="store_true")
     ap.add_argument("--header-title", action="store_true")

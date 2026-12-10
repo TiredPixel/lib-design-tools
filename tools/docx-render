@@ -7,9 +7,15 @@ title and lang and, optionally, its category and subtitle, and its images under
 and writes it to DOCX, which tools/docx-finish finishes outside --out; it is moved into
 --out only once finished, so a run that fails leaves the documents before it in place.
 The finisher is found beside this script, a link to it resolved.
+
+Given a --date, pandoc dates the document's properties and the parts it writes at that
+day's midnight UTC, and the finisher keeps each part's date, so the same sources and
+template at the same version and date render to the same bytes. A draft, with an empty
+--date, is dated as it is rendered.
 """
 
 import argparse
+import calendar
 import glob
 import json
 import os
@@ -113,6 +119,7 @@ def parse_arguments(argv):
         "--date",
         required=True,
         action=Once,
+        type=cli.date_argument,
         help="the YYYY-MM-DD date each cover shows, empty for none",
     )
     parser.add_argument(
@@ -253,6 +260,9 @@ def build_one(arguments, build, built_from, root, name):
         for raw_format, text in refused
     )
     rendered = build / f"{name}.docx"
+    env = dict(os.environ)
+    if day := cli.date(arguments.date):
+        env["SOURCE_DATE_EPOCH"] = str(calendar.timegm(day.timetuple()))
     run(
         "pandoc",
         "--fail-if-warnings",
@@ -265,6 +275,7 @@ def build_one(arguments, build, built_from, root, name):
         "-o",
         rendered,
         input=json.dumps(document).encode(),
+        env=env,
     )
     refuse(
         f"{src}: {entry} is a git-lfs pointer, not the image; run git lfs pull in the "

@@ -1,11 +1,12 @@
 """tools/docx-render: what it builds, hands pandoc and the finisher, and refuses.
 
 Each case runs the real script, from a repository holding only what the script reads,
-with stand-ins first on PATH for pandoc, which records how it was called, reads each
-document as a fixed AST and writes a fixed DOCX, and for python3, which the finisher
-starts through env: given the finisher, it records how it was called in its place, and
-it runs the real python3 for anything else, as for the script itself. bin/build-docx,
-the real pandoc and the real finisher are left to test/bin/test_build_docx.py.
+with stand-ins first on PATH for pandoc, which records how it was called and, writing,
+the SOURCE_DATE_EPOCH it was given, reads each document as a fixed AST and writes a
+fixed DOCX, and for python3, which the finisher starts through env: given the finisher,
+it records how it was called in its place, and it runs the real python3 for anything
+else, as for the script itself. bin/build-docx, the real pandoc and the real finisher
+are left to test/bin/test_build_docx.py.
 """
 
 import json
@@ -57,6 +58,7 @@ for arg; do
     fi
 done
 {write}cat > "{record}/pandoc.$n.json"
+printf '%s' "${{SOURCE_DATE_EPOCH-}}" > "{record}/pandoc.$n.epoch"
 while [ $# -gt 0 ]; do
     case $1 in
         -o)
@@ -256,6 +258,14 @@ class TestArguments(Case):
     def test_refuses_a_run_missing_a_required_argument(self):
         given = [x for pair in self.required.items() for x in pair]
         self.assert_usage(self.run_script(*given[:-2]))
+
+    def test_refuses_a_date_not_in_yyyy_mm_dd(self):
+        """Which fromisoformat would take."""
+        result = self.docx(date="20260904")
+        self.assertEqual(
+            self.assert_usage(result),
+            "argument --date: '20260904' is not a YYYY-MM-DD date",
+        )
 
     def test_refuses_an_empty_out(self):
         """Which would otherwise be the working directory."""
@@ -761,7 +771,10 @@ class TestCalls(Case):
         )
 
     def test_hands_the_finisher_an_unstamped_draft_and_the_absent_fields(self):
-        """An empty version and date, which the environment cannot fill."""
+        """An empty version and date, which the environment cannot fill.
+
+        pandoc is given no SOURCE_DATE_EPOCH, so dates the draft by the clock.
+        """
         self.document("docs", title="Guide")
         result = self.docx(version="", date="", VERSION="9.9", DATE="2026-01-01")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -777,6 +790,8 @@ class TestCalls(Case):
             ],
         )
         self.assertEqual(self.defaults()["Version"], "")
+        epoch = self.record / "pandoc.0.epoch"
+        self.assertEqual(epoch.read_text(encoding="utf-8"), "")
 
     def test_hands_the_finisher_a_value_starting_with_a_hyphen_as_a_value(self):
         self.document("docs", title="Guide", subtitle="-beta")

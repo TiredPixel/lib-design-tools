@@ -423,11 +423,15 @@ def template(styles: str) -> dict:
 
 
 def zipped(parts: dict) -> bytes:
-    """A .zip holding PARTS, a package path to its content each."""
+    """A .zip holding PARTS, a package path to its content each.
+
+    Each entry is dated 1980-01-01, ZipInfo's default, rather than by the clock, as a
+    built template is dated by its own properties.
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
         for name, data in parts.items():
-            z.writestr(name, data)
+            z.writestr(zipfile.ZipInfo(name), data)
     return buffer.getvalue()
 
 

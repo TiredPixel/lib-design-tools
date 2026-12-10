@@ -22,6 +22,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 DC = "{http://purl.org/dc/elements/1.1/}"
+DCTERMS = "{http://purl.org/dc/terms/}"
 
 VERSION = ("--version", "1.2", "--date", "2026-09-04")
 USAGE = (
@@ -641,6 +642,21 @@ class EndToEndTest(Repository):
         self.assertEqual(core.find(f"{DC}title").text, "*Draft* _Guide_")
         self.assertIn(("Title", "*Draft* _Guide_"), self.cover(path))
         self.assertIn("*Draft* _Guide_", self.text(header))
+
+    def test_renders_the_same_bytes_from_the_same_version_and_date(self):
+        first = self.render(*VERSION).read_bytes()
+        second = self.render(*VERSION).read_bytes()
+        self.assertEqual(first, second)
+        # Dated by --date, or as the template's entries pandoc copies, rather than by
+        # the clock, which two renders may share.
+        with zipfile.ZipFile(io.BytesIO(first)) as z:
+            dates = {entry.date_time for entry in z.infolist()}
+            core = ET.fromstring(z.read("docProps/core.xml"))
+        self.assertLessEqual(dates, {(2026, 9, 4, 0, 0, 0), (1980, 1, 1, 0, 0, 0)})
+        self.assertEqual(
+            [core.find(f"{DCTERMS}{name}").text for name in ("created", "modified")],
+            ["2026-09-04T00:00:00Z"] * 2,
+        )
 
     def test_renders_an_unstamped_draft(self):
         path = self.render("--version", "", "--date", "")
