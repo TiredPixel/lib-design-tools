@@ -70,8 +70,9 @@ def filled(style, prop, text):
 
 def meta(text):
     return (
-        '<w:p><w:pPr><w:pStyle w:val="Meta"/></w:pPr><w:r>'
-        f'<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Meta"/></w:pPr><w:r><w:rPr>'
+        f'<w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+        "</w:p>"
     )
 
 
@@ -159,7 +160,7 @@ class Case(temp_tree.TempTreeTestCase):
 
     def cover(self):
         body = self.body()
-        return body[: body.index("<w:sdt><w:sdtContent>TOC")]
+        return body[: body.index("<w:sdt><w:sdtContent>")]
 
     def root_element(self):
         return xml.dom.minidom.parseString(

@@ -543,7 +543,6 @@ class TestSidecar(Case):
                 "title": "Guide",
                 "subject": "Release notes",
                 "lang": "en",
-                "toc-title": "Contents",
                 "Version": "1.2",
             },
         )
@@ -714,7 +713,6 @@ class TestCalls(Case):
                 "title": "User Manual",
                 "subject": "How to run it",
                 "lang": "en-GB",
-                "toc-title": "Contents",
                 "Version": "1.2",
             },
         )
@@ -724,7 +722,7 @@ class TestCalls(Case):
         self.assertEqual(self.docx().returncode, 0)
         self.assertEqual(
             self.defaults(),
-            {"title": "Guide", "lang": "fr", "toc-title": "Contents", "Version": "1.2"},
+            {"title": "Guide", "lang": "fr", "Version": "1.2"},
         )
 
     def test_keeps_a_quote_a_backslash_and_an_emoji_in_the_metadata(self):
@@ -745,7 +743,6 @@ class TestCalls(Case):
                 "title": 'A "B" \\ C',
                 "subject": 'say "hi" 🚀',
                 "lang": "en",
-                "toc-title": "Contents",
                 "Version": '1.10"\\',
             },
         )
@@ -845,7 +842,6 @@ class TestCalls(Case):
                         "title": name,
                         "subject": name,
                         "lang": "en",
-                        "toc-title": "Contents",
                         "Version": "1.2",
                     },
                 )

@@ -636,6 +636,32 @@ class EndToEndTest(Repository):
         self.assertIn(("Title", "*Draft* _Guide_"), self.cover(path))
         self.assertIn("*Draft* _Guide_", self.text(header))
 
+    def test_tags_the_finisher_s_own_words_as_english(self):
+        """In a French document, whose every run pandoc makes French by default."""
+        self.write(
+            "docs/Example-Guide.yml", "category: Example\ntitle: Guide\nlang: fr\n"
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+            custom = z.read("docProps/custom.xml").decode()
+        own = {
+            self.style(p): [
+                (self.text(r), r.find(f"{W}rPr/{W}lang").get(f"{W}val"))
+                for r in p.iter(f"{W}r")
+            ]
+            for p in body.iter(f"{W}p")
+            if self.style(p) in {"Meta", "TOCHeading"}
+        }
+        self.assertEqual(
+            own,
+            {
+                "Meta": [("Version 1.2 · 4 Sep 2026", "en-GB")],
+                "TOCHeading": [("Contents", "en-GB")],
+            },
+        )
+        self.assertNotIn("toc-title", custom)
+
     def test_renders_the_same_bytes_from_the_same_version_and_date(self):
         first = self.render(*VERSION).read_bytes()
         second = self.render(*VERSION).read_bytes()

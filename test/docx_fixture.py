@@ -163,7 +163,9 @@ def titled(body: str) -> str:
     """pandoc's title block and table of contents, then `body` and the section."""
     return (
         '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>'
-        f"<w:sdt><w:sdtContent>TOC</w:sdtContent></w:sdt>{body}{SECT_BODY}"
+        '<w:sdt><w:sdtContent><w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr>'
+        "<w:r><w:t>Table of Contents</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        f"{body}{SECT_BODY}"
     )
 
 

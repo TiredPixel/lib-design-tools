@@ -4,11 +4,14 @@
 pandoc's --reference-doc takes the template's styles, numbering, headers and footers but
 not its cover. This puts the cover in place of pandoc's title block, everything in the
 body before the table of contents' content control, so the document must be rendered
-with --toc. Whatever the flags, it takes the inline code style, Verbatim Char, off the
-runs of code blocks, paragraphs in Source Code, and leaves out the character styles
-pandoc 3.1.11 writes for highlighting code, KeywordTok and the rest, where the template
-defines none of that id and nothing names it. A template lacking what a step needs stops
-the run, since every document is finished from the same few parts.
+with --toc, and heads the contents Contents. Whatever the flags, it takes the inline
+code style, Verbatim Char, off the runs of code blocks, paragraphs in Source Code, and
+leaves out the character styles pandoc 3.1.11 writes for highlighting code, KeywordTok
+and the rest, where the template defines none of that id and nothing names it. The words
+it writes itself are English and tagged en-GB whatever the document's language, which
+pandoc makes every run's default, so a speller in that language flags none of them. A
+template lacking what a step needs stops the run, since every document is finished from
+the same few parts.
 
 What the template must hold, by step:
 
@@ -21,7 +24,7 @@ The cover, always:
   and --subtitle; each holds a text run, and one given no value goes with its paragraph,
   which must then hold no filled control's text and no section break;
 - at most one paragraph in Meta, holding no control, which becomes the version line,
-  "Version <version> · <d MMM yyyy>", in English;
+  "Version <version> · <d MMM yyyy>";
 - images by r:embed only, each with a content type in [Content_Types].xml, and no other
   relationship;
 - no footnote, endnote or comment reference.
@@ -100,6 +103,8 @@ XPATH = re.compile(
 )
 PREFIX_MAPPING = re.compile(r"xmlns:([^\s=]+)\s*=\s*(['\"])(.*?)\2")
 PLACEHOLDER_STYLE = "PlaceholderText"
+# The language of the words the finisher writes itself.
+ENGLISH = "en-GB"
 
 # Not strftime's %b, which a Czech locale writes as "zář".
 MONTHS = [
@@ -242,6 +247,22 @@ def run(like, value):
     set_text(t, value)
     r.appendChild(t)
     return r
+
+
+def write_english(p, value):
+    """`p`'s runs replaced by one of `value`, tagged as ENGLISH."""
+    clear_paragraph(p)
+    r = run(p, value)
+    rpr = make(p, "rPr")
+    lang = make(p, "lang")
+    # An attribute without a prefix is in no namespace, so w:val takes the prefix the
+    # paragraph's style names it by, which the elements lack in a part taking
+    # WordprocessingML as its default namespace.
+    prefix = child(child(p, "pPr"), "pStyle").getAttributeNodeNS(W, "val").prefix
+    lang.setAttributeNS(W, f"{prefix}:val", ENGLISH)
+    rpr.appendChild(lang)
+    r.insertBefore(rpr, r.firstChild)
+    p.appendChild(r)
 
 
 def show(texts, value):
@@ -596,8 +617,7 @@ def fill_version_line(body, line):
     for meta in metas:
         if any(is_element(e, "sdt") for e in walk(meta)):
             fail("template's cover Meta paragraph holds a content control")
-        clear_paragraph(meta)
-        meta.appendChild(run(meta, line))
+        write_english(meta, line)
 
 
 def check_relationships(body, rels):
@@ -748,6 +768,16 @@ def place_opening(out, template, source, body, rels, stem, stories):
         doc_body.insertBefore(doc.importNode(node, True), toc)
     declare(doc.documentElement, needed, ignorable)
     out.touched.add(DOCUMENT)
+
+
+def head_contents(doc):
+    """pandoc's contents heading, its one TOCHeading paragraph, as Contents."""
+    [heading] = [
+        p
+        for p in walk(doc)
+        if is_element(p, "p") and paragraph_style(p) == "TOCHeading"
+    ]
+    write_english(heading, "Contents")
 
 
 def carry_images(out, template, source, body, rels, stem):
@@ -1459,6 +1489,7 @@ def finish(a):
         restyle_lists(out, written, styles, out.part(NUMBERING))
         out.touched.add(NUMBERING)
     place_opening(out, template, GLOSSARY, body, rels, "cover", stories)
+    head_contents(out.part(DOCUMENT))
 
     if a.new_page_chapters:
         restyle_chapters(out.part(DOCUMENT), styles)

@@ -232,7 +232,7 @@ def build_one(arguments, build, built_from, root, name):
 
     # Defaults metadata, unlike a metadata file's, is literal text rather than
     # Markdown, and overrides the document's own front matter. JSON is YAML.
-    metadata = {"title": title, "lang": lang, "toc-title": "Contents"}
+    metadata = {"title": title, "lang": lang}
     if category:
         metadata["category"] = category
     if subtitle:
