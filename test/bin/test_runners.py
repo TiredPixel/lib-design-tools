@@ -155,7 +155,7 @@ class DesignPassTest(Repository):
         for args, message in (
             (
                 "gone.yml --prefix x --json p.json --css p.css",
-                "palette-generate: gone.yml: no such file",
+                "No such file or directory: 'gone.yml'",
             ),
             ("p.yml --bogus", "Usage: palette-generate"),
         ):

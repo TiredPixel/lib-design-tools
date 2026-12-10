@@ -7,7 +7,7 @@
 source bin/layer
 
 shell_files() {
-    files_shebang bash bin tools
+    files_shebang bash bin
 }
 
 docker_files() {
