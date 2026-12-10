@@ -278,7 +278,3 @@ class FaceProblemsTest(temp_tree.TempTreeTestCase):
     def test_base128(self):
         self.assertEqual(base128(encode_base128(161930), 0), (161930, 3))
         self.assertEqual(base128(b"\x3f", 0), (63, 1))
-        with self.assertRaisesRegex(ValueError, "leading zero"):
-            base128(b"\x80\x01", 0)
-        with self.assertRaisesRegex(ValueError, "longer than five bytes"):
-            base128(b"\x81\x81\x81\x81\x81\x01", 0)

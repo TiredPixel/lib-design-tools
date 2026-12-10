@@ -6,10 +6,8 @@ no contrast or Lab value until it is composited over a ground. ``flatten`` alone
 the alpha forms, ``#RGBA`` and ``#RRGGBBAA``, and composites them.
 """
 
-import itertools
 import math
 import re
-from collections.abc import Iterable
 
 _HEX = re.compile(r"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})")
 _ALPHA_HEX = re.compile(r"#([0-9A-Fa-f]{4}|[0-9A-Fa-f]{8})")
@@ -25,11 +23,6 @@ SRGB_TO_XYZ = (
 # that white is L* 100 and every grey has a* and b* of 0. The matrix's rounding puts
 # its Y at 1.0000001, so the quoted (0.95047, 1, 1.08883) would give greys a hue.
 D65 = tuple(sum(row) for row in SRGB_TO_XYZ)
-
-# The chroma below which a colour counts as achromatic. A grey's a* and b* come out
-# within float error of 0, under 1e-13; any other 8-bit colour has a chroma of over
-# 0.2.
-ACHROMATIC_CHROMA = 1e-9
 
 
 def _long(digits: str) -> str:
@@ -111,57 +104,6 @@ def lab(hex_colour: str) -> tuple[float, float, float]:
     return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
 
 
-def lightness(hex_colour: str) -> float:
-    """CIELAB L*."""
-    return lab(hex_colour)[0]
-
-
-def chroma(hex_colour: str) -> float:
-    """CIELAB C*ab."""
-    _, a, b = lab(hex_colour)
-    return math.hypot(a, b)
-
-
-def hue(hex_colour: str) -> float:
-    """CIELAB h(ab), in degrees from 0 up to, not including, 360.
-
-    ValueError for an achromatic colour, a grey, black or white, which has no hue.
-    """
-    _, a, b = lab(hex_colour)
-    if math.hypot(a, b) < ACHROMATIC_CHROMA:
-        raise ValueError(f"{hex_colour} is achromatic, so has no hue")
-    return math.degrees(math.atan2(b, a)) % 360
-
-
 def delta_e(a: str, b: str) -> float:
     """CIE76 Delta-E*ab between two colours."""
     return math.dist(lab(a), lab(b))
-
-
-def hue_gap(a: float, b: float) -> float:
-    """The smaller angle between two hue angles, in degrees."""
-    gap = abs(a - b) % 360
-    return min(gap, 360 - gap)
-
-
-def hue_spread(colours: Iterable[str]) -> float:
-    """The widest hue gap between any two of COLOURS.
-
-    ValueError for fewer than two, or for an achromatic colour, as ``hue`` gives: it has
-    no hue to measure a gap from, so a caller leaving greys out filters them first.
-    """
-    pairs = itertools.combinations(colours, 2)
-    return max(hue_gap(hue(a), hue(b)) for a, b in pairs)
-
-
-def hue_between(middle: float, start: float, end: float) -> bool:
-    """Whether hue MIDDLE lies on the shorter arc from hue START to hue END.
-
-    ValueError where START and END are 180 degrees apart, since neither arc is the
-    shorter.
-    """
-    gap = hue_gap(start, end)
-    if math.isclose(gap, 180):
-        raise ValueError(f"hues {start} and {end} are opposite, so no arc is shorter")
-    arc = hue_gap(start, middle) + hue_gap(middle, end)
-    return math.isclose(arc, gap)

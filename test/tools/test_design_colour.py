@@ -59,55 +59,12 @@ class LabTest(unittest.TestCase):
         self.assertLab("#FF0000", (53.24, 80.09, 67.20))
         self.assertLab("#0000FF", (32.30, 79.19, -107.86))
 
-    def test_lightness_chroma_and_hue(self):
-        self.assertAlmostEqual(design_colour.lightness("#FF0000"), 53.24, places=2)
-        self.assertAlmostEqual(design_colour.chroma("#FF0000"), 104.55, places=2)
-        self.assertAlmostEqual(design_colour.hue("#FF0000"), 40.00, places=2)
-        # A negative b* wraps to the far side of the circle.
-        self.assertAlmostEqual(design_colour.hue("#0000FF"), 306.28, places=2)
-
     def test_white_is_exactly_the_white_point(self):
         self.assertEqual(design_colour.lab("#FFFFFF"), (100, 0, 0))
-
-    def test_a_grey_has_no_chroma(self):
-        self.assertLess(
-            design_colour.chroma("#7F7F7F"), design_colour.ACHROMATIC_CHROMA
-        )
-
-    def test_the_least_chroma_of_a_colour_is_above_the_cut(self):
-        # #020303 has the least chroma of any 8-bit colour that is not a grey.
-        self.assertAlmostEqual(design_colour.chroma("#020303"), 0.28, places=2)
-        self.assertGreaterEqual(design_colour.hue("#020303"), 0)
-
-    def test_an_achromatic_colour_has_no_hue(self):
-        with self.assertRaisesRegex(ValueError, "^#888 is achromatic, so has no hue$"):
-            design_colour.hue("#888")
 
     def test_delta_e(self):
         self.assertAlmostEqual(design_colour.delta_e("#000000", "#FFFFFF"), 100)
         self.assertEqual(design_colour.delta_e("#ABC", "#AABBCC"), 0)
-
-
-class HueTest(unittest.TestCase):
-    def test_hue_gap_takes_the_shorter_way(self):
-        self.assertEqual(design_colour.hue_gap(350, 10), 20)
-        self.assertEqual(design_colour.hue_gap(10, 200), 170)
-        self.assertEqual(design_colour.hue_gap(0, 720), 0)
-
-    def test_hue_spread_is_the_widest_gap(self):
-        red, yellow, blue = "#FF0000", "#FFFF00", "#0000FF"
-        self.assertAlmostEqual(
-            design_colour.hue_spread([red, yellow, blue]), 156.57, places=2
-        )
-
-    def test_hue_between_follows_the_shorter_arc(self):
-        self.assertTrue(design_colour.hue_between(0, 350, 10))
-        self.assertFalse(design_colour.hue_between(180, 350, 10))
-        self.assertTrue(design_colour.hue_between(20, 10, 30))
-
-    def test_hue_between_opposite_hues_has_no_shorter_arc(self):
-        with self.assertRaisesRegex(ValueError, "are opposite"):
-            design_colour.hue_between(80, 350, 170)
 
 
 class FlattenTest(unittest.TestCase):

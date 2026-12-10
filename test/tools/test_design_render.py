@@ -406,59 +406,6 @@ class DumpDomTest(FakeChromiumTestCase):
             design_render.dump_dom("http://x/", chromium=chromium)
         self.assertEqual(patched.call_args_list[0].args[1], signal.SIGKILL)
 
-    def test_leader_surviving_sigkill_fails(self) -> None:
-        # Not an int, so a real killpg would raise TypeError rather than signal.
-        pid = object()
-        process = unittest.mock.Mock(pid=pid)
-        process.wait.side_effect = subprocess.TimeoutExpired("chromium", 0)
-        with (
-            unittest.mock.patch.object(design_render.os, "killpg") as patched,
-            self.assertRaisesRegex(
-                design_render.RenderError, "survived SIGKILL"
-            ) as raised,
-        ):
-            design_render._end_group(process, "chromium")
-        self.assertIsInstance(raised.exception.__cause__, subprocess.TimeoutExpired)
-        patched.assert_called_once_with(pid, signal.SIGKILL)
-        timeout = process.wait.call_args.kwargs["timeout"]
-        self.assertGreater(timeout, 0)
-        self.assertLessEqual(timeout, design_render.GROUP_EXIT_TIMEOUT_S)
-
-
-class PrintPdfTest(FakeChromiumTestCase):
-    def test_returns_the_pdf_without_header_and_footer(self) -> None:
-        chromium = self.fake_chromium(
-            """
-            assert "--no-pdf-header-footer" in sys.argv
-            out = next(a for a in sys.argv if a.startswith("--print-to-pdf="))
-            pathlib.Path(out.split("=", 1)[1]).write_bytes(b"%PDF-1.4 fake")
-            """
-        )
-        pdf = design_render.print_pdf("http://x/p.html", chromium=chromium)
-        self.assertEqual(pdf, b"%PDF-1.4 fake")
-
-
-class SheetCountTest(unittest.TestCase):
-    def test_counts_page_objects_not_the_page_tree(self) -> None:
-        pdf = b"<< /Type /Pages /Kids [] >> << /Type /Page >> << /Type/Page/X >>"
-        self.assertEqual(design_render.sheet_count(pdf), 2)
-
-
-class RenderTest(LoopbackTestCase):
-    def test_render_through_server(self) -> None:
-        page = self.write("p.html", "<html><head></head><body><b>x</b></body></html>")
-        chromium = self.fake_chromium(
-            f"""
-            page = urllib.request.urlopen(sys.argv[-1]).read().decode()
-            assert {design_render.CAPTURE_SCRIPT!r} in page
-            sys.stdout.write(page.replace("<html>", '<html data-render-errors="[]">'))
-            """
-        )
-        result = design_render.render(self.root, page, chromium=chromium)
-        self.assertEqual(result.errors, [])
-        self.assertIn("<b>x</b>", result.dom)
-        self.assertTrue(result.url.endswith("/p.html"))
-
 
 class RealChromiumTest(temp_tree.TempTreeTestCase):
     def render(self, body: str, head: str = "") -> design_render.Render:
@@ -467,7 +414,10 @@ class RealChromiumTest(temp_tree.TempTreeTestCase):
             '<!DOCTYPE html>\n<html><head><meta charset="utf-8">'
             f"{head}</head><body>{body}</body></html>\n",
         )
-        return design_render.render(self.root, page)
+        with design_render.serve(self.root) as base_url:
+            return design_render.render_url(
+                design_render.page_url(base_url, self.root, page)
+            )
 
     def kinds(self, result: design_render.Render) -> list[str]:
         return [entry["kind"] for entry in result.errors]

@@ -105,7 +105,6 @@ CAPTURE_SCRIPT = """<script>(function () {
 })();</script>""".replace("ERRORS_ATTRIBUTE", ERRORS_ATTRIBUTE)
 
 _CLASS_SELECTOR = re.compile(r"\.(-?[A-Za-z_][A-Za-z0-9_-]*)")
-_PDF_PAGE = re.compile(rb"/Type\s*/Page(?![s\w])")
 
 HTML_SUFFIXES = frozenset({".html", ".htm"})
 # The pages a static server answers a directory with.
@@ -120,7 +119,6 @@ class RenderError(Exception):
 class Render:
     """The DOM Chromium dumped for a page, and the errors captured in it."""
 
-    url: str
     dom: str
     errors: list[dict]
 
@@ -410,47 +408,31 @@ def _end_group(process: subprocess.Popen, chromium: str) -> None:
     """Kill the process group ``process`` leads, and wait until it is gone.
 
     Chromium's renderer, GPU and crashpad processes outlive the browser process and go
-    on writing to the profile, whose removal would then fail. Waiting for the leader and
-    then for the group share one bound of ``GROUP_EXIT_TIMEOUT_S``.
+    on writing to the profile, whose removal would then fail. The group is given
+    ``GROUP_EXIT_TIMEOUT_S`` to go once the leader has.
     """
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
     process.stdout.close()
     process.stderr.close()
-    survived = (
-        f"processes {chromium} started survived SIGKILL for {GROUP_EXIT_TIMEOUT_S}s"
-    )
+    process.wait()
     deadline = time.monotonic() + GROUP_EXIT_TIMEOUT_S
-    try:
-        process.wait(timeout=deadline - time.monotonic())
-    except subprocess.TimeoutExpired as error:
-        raise RenderError(survived) from error
     while True:
         try:
             os.killpg(process.pid, 0)
         except ProcessLookupError:
             return
         if time.monotonic() > deadline:
-            raise RenderError(survived)
+            raise RenderError(
+                f"processes {chromium} started survived SIGKILL "
+                f"for {GROUP_EXIT_TIMEOUT_S}s"
+            )
         time.sleep(0.05)
 
 
 def dump_dom(url: str, **options: object) -> str:
     """Load ``url`` in headless Chromium and return the DOM it settles on."""
     return _chromium(url, ["--dump-dom"], **options)
-
-
-def print_pdf(url: str, **options: object) -> bytes:
-    """Print ``url`` in headless Chromium and return the PDF.
-
-    The header and footer Chromium prints by default are left out.
-    """
-    return _chromium(
-        url,
-        ["--no-pdf-header-footer"],
-        ("--print-to-pdf", "print.pdf"),
-        **options,
-    )
 
 
 def screenshot(url: str, width: int, height: int, **options: object) -> bytes:
@@ -468,23 +450,7 @@ def screenshot(url: str, width: int, height: int, **options: object) -> bytes:
     )
 
 
-def sheet_count(pdf: bytes) -> int:
-    """The number of pages in a PDF Chromium printed.
-
-    Read from its page objects, which Chromium writes uncompressed.
-    """
-    return len(_PDF_PAGE.findall(pdf))
-
-
 def render_url(url: str, **chromium_options: object) -> Render:
     """Render ``url`` and return its DOM with the captured errors."""
     dom = dump_dom(url, **chromium_options)
-    return Render(url=url, dom=dom, errors=parse_render_errors(dom))
-
-
-def render(
-    root: pathlib.Path, page: pathlib.Path, **chromium_options: object
-) -> Render:
-    """Serve ``root``, render ``page`` from it, and return the result."""
-    with serve(root) as base_url:
-        return render_url(page_url(base_url, root, page), **chromium_options)
+    return Render(dom=dom, errors=parse_render_errors(dom))

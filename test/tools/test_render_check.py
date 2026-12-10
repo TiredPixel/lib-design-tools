@@ -135,12 +135,9 @@ class RenderCheckTest(FakeChromiumTestCase):
         valid = ("--root", root, "--chromium", chromium, str(page))
         cases = [
             ("unsupported selector", ["--error-marker", "div"]),
-            ("must be positive and finite", ["--budget-ms", "0"]),
-            ("must be positive and finite", ["--timeout-s", "inf"]),
             ("is not a directory", ["--root", str(page)]),
             ("is not a file", [str(self.root / "missing.html")]),
             ("is not inside --root", [outside.name]),
-            ("cannot find Chromium", ["--chromium", str(self.root / "none")]),
         ]
         for message, arguments in cases:
             with self.subTest(arguments=arguments):

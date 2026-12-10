@@ -19,8 +19,8 @@ Each command prints its usage with `--help`.
 
 Importable from a repository's own Python tests, with `tools/` on the path, as `bin/test` puts it:
 
-- `tools/design_colour.py` – colour maths on opaque `#RGB` and `#RRGGBB` colours: WCAG luminance and contrast, compositing a colour at a given opacity over a ground, CIELAB lightness, chroma and hue, which a grey, black or white has none of, so asking for it raises `ValueError`, the gap and spread between hues and whether one lies on the shorter arc between two others that are not opposite, CIE76 ΔE, and `flatten`, which takes the alpha forms `#RGBA` and `#RRGGBBAA` too and gives the opaque colour one shows over a ground.
-- `tools/design_render.py` – the harness under `render-check`: serving a tree, rendering a page, printing it to PDF or taking a screenshot of it in headless Chromium, and reading what it reports.
+- `tools/design_colour.py` – colour maths on opaque `#RGB` and `#RRGGBB` colours: WCAG luminance and contrast, compositing a colour at a given opacity over a ground, CIELAB, CIE76 ΔE, and `flatten`, which takes the alpha forms `#RGBA` and `#RRGGBBAA` too and gives the opaque colour one shows over a ground.
+- `tools/design_render.py` – the harness under `render-check`: serving a tree, rendering a page or taking a screenshot of it in headless Chromium, and reading what it reports.
 - `tools/pytest_no_skips.py` – a pytest plugin, which `bin/test` loads, adding `--no-skips`, which fails a run in which any test skipped.
 - `tools/design_ttf.py` – a TrueType font's tables, and its Windows Unicode BMP US English names, the ones Word reads.
 - `tools/design_fonts.py` – a fonts directory checked against its `SHA256SUMS`, and the `@font-face` rules of a stylesheet against the font files they name, each `url()` read against the stylesheet, taking the formats each face must carry, such as `("woff2", "truetype")`.
