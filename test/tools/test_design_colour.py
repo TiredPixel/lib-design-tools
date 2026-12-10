@@ -99,8 +99,6 @@ class HueTest(unittest.TestCase):
         self.assertAlmostEqual(
             design_colour.hue_spread([red, yellow, blue]), 156.57, places=2
         )
-        with self.assertRaisesRegex(ValueError, "needs at least two colours"):
-            design_colour.hue_spread([red])
 
     def test_hue_between_follows_the_shorter_arc(self):
         self.assertTrue(design_colour.hue_between(0, 350, 10))

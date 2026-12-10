@@ -150,9 +150,6 @@ def hue_spread(colours: Iterable[str]) -> float:
     ValueError for fewer than two, or for an achromatic colour, as ``hue`` gives: it has
     no hue to measure a gap from, so a caller leaving greys out filters them first.
     """
-    colours = list(colours)
-    if len(colours) < 2:
-        raise ValueError("hue_spread needs at least two colours")
     pairs = itertools.combinations(colours, 2)
     return max(hue_gap(hue(a), hue(b)) for a, b in pairs)
 

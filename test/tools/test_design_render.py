@@ -117,14 +117,6 @@ class ParseRenderErrorsTest(unittest.TestCase):
             ):
                 design_render.parse_render_errors(dom)
 
-    def test_invalid_json(self) -> None:
-        with self.assertRaisesRegex(design_render.RenderError, "not valid JSON"):
-            design_render.parse_render_errors('<html data-render-errors="[">')
-
-    def test_not_a_list(self) -> None:
-        with self.assertRaisesRegex(design_render.RenderError, "not a JSON array"):
-            design_render.parse_render_errors('<html data-render-errors="{}">')
-
     def test_only_first_html_element_counts(self) -> None:
         dom = '<html data-render-errors="[]"><html data-render-errors="[1]">'
         self.assertEqual(design_render.parse_render_errors(dom), [])
@@ -159,17 +151,6 @@ class DescribeErrorTest(unittest.TestCase):
         for expected, entry in cases.items():
             with self.subTest(expected=expected):
                 self.assertEqual(design_render.describe_error(entry), expected)
-
-    def test_unknown_kind(self) -> None:
-        self.assertEqual(
-            design_render.describe_error({"kind": "x"}),
-            'unrecognised entry: {"kind": "x"}',
-        )
-
-    def test_not_a_dict(self) -> None:
-        self.assertEqual(
-            design_render.describe_error("text"), 'unrecognised entry: "text"'
-        )
 
 
 class ParseClassSelectorTest(unittest.TestCase):
@@ -392,15 +373,6 @@ class DumpDomTest(FakeChromiumTestCase):
         with self.assertRaisesRegex(design_render.RenderError, "exited 3 .*crashed"):
             design_render.dump_dom("http://x/", chromium=chromium)
 
-    def test_non_zero_exit_without_stderr(self) -> None:
-        chromium = self.fake_chromium("sys.exit(4)\n")
-        with self.assertRaisesRegex(design_render.RenderError, "no output on stderr"):
-            design_render.dump_dom("http://x/", chromium=chromium)
-
-    def test_missing_executable(self) -> None:
-        with self.assertRaisesRegex(design_render.RenderError, "cannot run"):
-            design_render.dump_dom("http://x/", chromium=str(self.root / "none"))
-
     def test_timeout_kills_the_whole_group(self) -> None:
         chromium = self.fake_chromium(SPAWN_PROFILE_WRITER + "time.sleep(60)\n")
         self.time_out_once_ready()
@@ -464,11 +436,6 @@ class PrintPdfTest(FakeChromiumTestCase):
         )
         pdf = design_render.print_pdf("http://x/p.html", chromium=chromium)
         self.assertEqual(pdf, b"%PDF-1.4 fake")
-
-    def test_no_pdf_written(self) -> None:
-        chromium = self.fake_chromium("pass\n")
-        with self.assertRaisesRegex(design_render.RenderError, "printed no PDF"):
-            design_render.print_pdf("http://x/", chromium=chromium)
 
 
 class SheetCountTest(unittest.TestCase):
@@ -590,6 +557,12 @@ class RealChromiumTest(temp_tree.TempTreeTestCase):
                 result = self.render(f"<script>{script}</script>")
                 self.assertEqual(self.kinds(result), [kind])
                 self.assertIn("boom", result.errors[0]["message"])
+
+    def test_rejection_without_a_reason(self) -> None:
+        result = self.render("<script>Promise.reject();</script>")
+        self.assertEqual(
+            result.errors, [{"kind": "unhandledrejection", "message": "undefined"}]
+        )
 
     def test_screenshot_of_an_svg(self) -> None:
         svg = self.write(

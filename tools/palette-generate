@@ -68,24 +68,14 @@ fi
 out=$(mktemp -d)
 trap 'rm -rf -- "$out"' EXIT
 
-# The JSON below adds a $comment key to the top level, which yq does only to a
-# mapping, failing with no word of the file on anything else. A file holding
-# nothing, or only comments, reads as null. The kind, not the tag, is tested, so
-# a mapping given a tag of its own still passes. yq prints a line per document,
-# and of the kinds, map, seq, scalar and alias, only map starts with m.
-top=$(yq 'kind + " " + tag' "$yaml")
-case $'\n'$top in
-$'\nscalar !!null') die "$yaml holds no colour" ;;
-*$'\n'[!m]*) die "$yaml: the top level is not a mapping" ;;
-esac
-
 colour='^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$'
 notice="Generated from $yaml, in its key order: edit that file, never this one."
 
-# Both outputs and the checks read the YAML with its aliases and << merge keys
-# expanded, which yq does only where asked, so the CSS holds every colour the
-# JSON does; merge keys follow the YAML spec, a key of the mapping's own winning
-# over a merged one.
+# The JSON adds a $comment key to the top level, so yq fails on any top level
+# but a mapping, an empty file's included. Both outputs and the checks read the
+# YAML with its aliases and << merge keys expanded, which yq does only where
+# asked, so the CSS holds every colour the JSON does; merge keys follow the YAML
+# spec, a key of the mapping's own winning over a merged one.
 # $comment is the JSON key, written literally, not a shell variable.
 # shellcheck disable=SC2016
 COMMENT=$notice \
@@ -118,10 +108,8 @@ nodes 'select(tag == "!!str" and test(strenv(COLOUR)))
 [ -s "$out/properties" ] || die "$yaml holds no colour"
 
 # grep exits 1 when every line matches, and 2 on an error of its own.
-status=0
 invalid=$(grep -vP '^  --(?:[a-z0-9-]|[^\x00-\x7F])+: #[0-9A-Fa-f]+;$' \
-    "$out/properties") || status=$?
-[ $status -le 1 ] || die "grep failed reading the generated properties"
+    "$out/properties" || [ $? -eq 1 ])
 [ -z "$invalid" ] || die "$yaml: keys making names CSS cannot read:"$'\n'"$invalid"
 
 collisions=$(cut -d':' -f1 "$out/properties" | sort | uniq -d)

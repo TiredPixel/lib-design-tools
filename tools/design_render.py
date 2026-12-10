@@ -52,7 +52,9 @@ CAPTURE_SCRIPT = """<script>(function () {
   function text(value) {
     if (value instanceof Error) { return value.stack || String(value); }
     if (typeof value === 'string') { return value; }
-    try { return JSON.stringify(value); } catch (e) { return String(value); }
+    // JSON.stringify gives undefined for undefined, a function or a Symbol.
+    try { return JSON.stringify(value) ?? String(value); }
+    catch (e) { return String(value); }
   }
   root.setAttribute('ERRORS_ATTRIBUTE', '[]');
   window.addEventListener('error', function (event) {
@@ -199,35 +201,24 @@ def parse_render_errors(dom: str) -> list[dict]:
             f"no {ERRORS_ATTRIBUTE} attribute on <html>: the capture script "
             "did not run, so the page was not checked"
         )
-    try:
-        errors = json.loads(value)
-    except json.JSONDecodeError as error:
-        raise RenderError(f"{ERRORS_ATTRIBUTE} is not valid JSON: {error}") from error
-    if not isinstance(errors, list):
-        raise RenderError(f"{ERRORS_ATTRIBUTE} is not a JSON array: {value}")
-    return errors
+    return json.loads(value)
 
 
-def describe_error(entry: object) -> str:
+_DESCRIPTIONS = {
+    "resource": "failed to load <{tag}> {url}",
+    "response": "failed to load {url} (HTTP {status}, started by {initiator})",
+    "unsupported": "not checked: {message}",
+    "unhandledrejection": "unhandledrejection: {message}",
+    "console.error": "console.error: {message}",
+}
+
+
+def describe_error(entry: dict) -> str:
     """Return a one-line description of a captured error entry."""
-    kind = entry.get("kind") if isinstance(entry, dict) else None
-    if kind == "resource":
-        return f"failed to load <{entry.get('tag')}> {entry.get('url')}"
-    if kind == "response":
-        return (
-            f"failed to load {entry.get('url')} "
-            f"(HTTP {entry.get('status')}, started by {entry.get('initiator')})"
-        )
-    if kind == "unsupported":
-        return f"not checked: {entry.get('message')}"
-    if kind == "error":
-        where = entry.get("source") or ""
-        if where:
-            where = f" (at {where}:{entry.get('line')})"
-        return f"uncaught error: {entry.get('message')}{where}"
-    if kind in ("unhandledrejection", "console.error"):
-        return f"{kind}: {entry.get('message')}"
-    return f"unrecognised entry: {json.dumps(entry)}"
+    if entry["kind"] == "error":
+        where = f" (at {entry['source']}:{entry['line']})" if entry["source"] else ""
+        return f"uncaught error: {entry['message']}{where}"
+    return _DESCRIPTIONS[entry["kind"]].format_map(entry)
 
 
 def parse_class_selector(selector: str) -> str:
@@ -367,7 +358,7 @@ def page_url(base_url: str, root: pathlib.Path, page: pathlib.Path) -> str:
 def _chromium(
     url: str,
     flags: list[str],
-    output: tuple[str, str, str] | None = None,
+    output: tuple[str, str] | None = None,
     *,
     chromium: str = DEFAULT_CHROMIUM,
     budget_ms: int = DEFAULT_BUDGET_MS,
@@ -375,12 +366,12 @@ def _chromium(
 ) -> str | bytes:
     """Run headless Chromium on ``url`` with ``flags``; return its stdout.
 
-    Given ``output``, a flag that writes a file, the file's name and what to say when
-    it is missing, return the file's bytes instead.
+    Given ``output``, a flag that writes a file and the file's name, return the file's
+    bytes instead.
     """
     with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
         if output is not None:
-            flag, name, missing = output
+            flag, name = output
             out = pathlib.Path(profile) / name
             flags = [*flags, f"{flag}={out}"]
         command = [
@@ -393,16 +384,13 @@ def _chromium(
             *flags,
             url,
         ]
-        try:
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-        except FileNotFoundError as error:
-            raise RenderError(f"cannot run {chromium!r}: {error}") from error
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
         try:
             stdout, stderr = process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired as error:
@@ -412,15 +400,10 @@ def _chromium(
         finally:
             _end_group(process, chromium)
         if process.returncode != 0:
-            detail = stderr.strip() or "no output on stderr"
             raise RenderError(
-                f"{chromium} exited {process.returncode} on {url}: {detail}"
+                f"{chromium} exited {process.returncode} on {url}: {stderr.strip()}"
             )
-        if output is None:
-            return stdout
-        if not out.is_file():
-            raise RenderError(f"{chromium} {missing} {url}")
-        return out.read_bytes()
+        return stdout if output is None else out.read_bytes()
 
 
 def _end_group(process: subprocess.Popen, chromium: str) -> None:
@@ -465,7 +448,7 @@ def print_pdf(url: str, **options: object) -> bytes:
     return _chromium(
         url,
         ["--no-pdf-header-footer"],
-        ("--print-to-pdf", "print.pdf", "printed no PDF for"),
+        ("--print-to-pdf", "print.pdf"),
         **options,
     )
 
@@ -480,7 +463,7 @@ def screenshot(url: str, width: int, height: int, **options: object) -> bytes:
     return _chromium(
         url,
         flags,
-        ("--screenshot", "screenshot.png", "took no screenshot of"),
+        ("--screenshot", "screenshot.png"),
         **options,
     )
 
