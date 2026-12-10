@@ -159,14 +159,6 @@ class Case(temp_tree.TempTreeTestCase):
             + FINISH.format(status=status),
         )
 
-    def copy_script(self):
-        """Run a copy of the script, alone in a directory, its path resolved."""
-        tools = self.root.resolve() / "tools"
-        tools.mkdir()
-        shutil.copy2(SCRIPT, tools)
-        self.script = tools / SCRIPT.name
-        return tools
-
     def document(
         self, docs, title="Guide", category=None, subtitle=None, lang="en", name=None
     ):
@@ -291,26 +283,6 @@ class TestArguments(Case):
             with self.subTest(args):
                 self.assert_usage(self.run_script(*args))
 
-    def test_refuses_a_date_other_than_a_calendar_day_before_rendering(self):
-        for date in (
-            "20260904",
-            "2026-W36-5",
-            "2026-247",
-            "2026-9-4",
-            "2026-09-04T10:00",
-            "2026-09-04 ",
-            "2026-02-30",
-            "2026-13-01",
-            "0000-01-01",
-            "٢٠٢٦-٠٩-٠٤",
-            "tomorrow",
-        ):
-            with self.subTest(date):
-                result = self.docx(date=date)
-                self.assertEqual(
-                    self.assert_usage(result), f"--date {date}: not a YYYY-MM-DD date"
-                )
-
     def test_takes_one_author_and_refuses_a_second(self):
         """Even after an empty one, as with each option given at most once."""
         self.assertEqual(self.docx("--author", "A").returncode, 0)
@@ -322,33 +294,10 @@ class TestArguments(Case):
                     self.docx("--author", repeat[0], "--author", repeat[1])
                 )
 
-    def test_refuses_a_blank_author_before_rendering(self):
-        """It would blank the Author property and every Author field filled."""
-        for author in ("", " ", "\t \n"):
-            with self.subTest(author=author):
-                result = self.docx("--author", author)
-                self.assertEqual(self.assert_usage(result), "--author is blank")
-
-    def test_accepts_a_leap_day(self):
-        result = self.docx(date="2028-02-29")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_prints_its_usage_on_request(self):
         result = self.run_script("--help")
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stdout.startswith("Usage: docx-render "), result.stdout)
-
-    def test_refuses_a_template_that_is_no_file(self):
-        result = self.run_script(
-            "--template",
-            "Gone.dotx",
-            *[x for pair in list(self.required.items())[1:] for x in pair],
-        )
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (1, "docx-render: Gone.dotx: no such file\n"),
-        )
-        self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_a_root_that_is_no_directory(self):
         result = self.docx(roots=("docs", "gone"))
@@ -356,13 +305,6 @@ class TestArguments(Case):
             (result.returncode, result.stderr),
             (1, "docx-render: gone: no such directory\n"),
         )
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_finisher_beside_it(self):
-        tools = self.copy_script()
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-finish: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
     def test_writes_into_the_out_given_making_it(self):
@@ -516,19 +458,6 @@ class TestImages(Case):
     def setUp(self):
         super().setUp()
         self.document("docs", title="Guide")
-        self.image = "docs/Guide/shots/home.png"
-
-    def test_refuses_a_git_lfs_pointer_under_the_document_s_directory(self):
-        self.write("repo/docs/Guide/logo.png", PNG)
-        self.write(f"repo/{self.image}", LFS)
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(
-            result.stderr,
-            f"docx-render: {self.image}: a git-lfs pointer, not the file itself; run "
-            "git lfs pull in the repository that owns it\n",
-        )
-        self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_each_git_lfs_pointer_pandoc_embedded(self):
         """Wherever pandoc found it, as only the rendered DOCX shows."""
@@ -560,7 +489,6 @@ class TestImages(Case):
         for case, content in cases.items():
             with self.subTest(case):
                 shutil.rmtree(self.repo / "dist", ignore_errors=True)
-                self.write(f"repo/{self.image}", content)
                 self.render(
                     {"word/document.xml": "<w:document/>", "word/media/a.png": content}
                 )
@@ -571,20 +499,6 @@ class TestImages(Case):
 
 class TestSidecar(Case):
     """The sidecar's fields, and the file name they dictate."""
-
-    def test_refuses_a_document_without_one_naming_it(self):
-        self.document("docs", title="Guide")
-        self.write("repo/docs/README.md", "# Read me\n")
-        result = self.docx()
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (
-                1,
-                self.wrote("Guide") + "docx-render: docs/README.yml: no such file; "
-                "every docs/*.md is a document, with its sidecar beside it\n",
-            ),
-        )
-        self.assertEqual(len(self.calls("pandoc")), 1)
 
     def test_refuses_one_that_is_not_a_mapping_naming_it(self):
         for case, text in {
@@ -600,23 +514,6 @@ class TestSidecar(Case):
                     (result.returncode, result.stderr),
                     (1, "docx-render: docs/Guide.yml: not a YAML mapping\n"),
                 )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_puts_the_complaint_about_one_that_does_not_parse_as_its_own(self):
-        for case, text in {
-            "unclosed": "title: [Guide\n",
-            "two documents": "title: Guide\nlang: en\n---\ntitle: Guide\nlang: en\n",
-        }.items():
-            with self.subTest(case):
-                self.document("docs", title="Guide")
-                self.write("repo/docs/Guide.yml", text)
-                result = self.docx()
-                self.assertEqual(result.returncode, 1)
-                # The rest is PyYAML's to word.
-                for line in result.stderr.splitlines():
-                    self.assertTrue(
-                        line.startswith("docx-render: docs/Guide.yml: "), line
-                    )
                 self.assertEqual(self.calls("pandoc"), [])
 
     def test_stops_on_a_missing_or_null_title_or_lang(self):

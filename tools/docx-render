@@ -10,12 +10,10 @@ The finisher is found beside this script, a link to it resolved.
 """
 
 import argparse
-import datetime
 import glob
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -137,19 +135,7 @@ def parse_arguments(argv):
     parser.add_argument(
         "name", nargs="?", metavar="NAME", help="the one document to render"
     )
-    arguments = parser.parse_args(joined(sys.argv[1:] if argv is None else argv))
-    # YYYY-MM-DD and a day the calendar holds, as the finisher reads it.
-    date = arguments.date
-    if date:
-        try:
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date, re.ASCII):
-                raise ValueError(date)
-            datetime.date.fromisoformat(date)
-        except ValueError:
-            parser.error(f"--date {date}: not a YYYY-MM-DD date")
-    if arguments.author is not None and not arguments.author.strip():
-        parser.error("--author is blank")
-    return arguments
+    return parser.parse_args(joined(sys.argv[1:] if argv is None else argv))
 
 
 def run(*command, **options):
@@ -158,18 +144,6 @@ def run(*command, **options):
     if result.returncode:
         sys.exit(result.returncode)
     return result
-
-
-def assert_real_files(directory):
-    for parent, _, files in os.walk(directory):
-        for file in files:
-            path = os.path.join(parent, file)
-            with open(path, "rb") as f:
-                if f.read(len(LFS)) == LFS:
-                    sys.exit(
-                        f"{PROG}: {path}: a git-lfs pointer, not the file itself; run "
-                        "git lfs pull in the repository that owns it"
-                    )
 
 
 def refuse(problems):
@@ -208,20 +182,10 @@ def pointers(docx):
         ]
 
 
-def sidecar(meta, root):
+def sidecar(meta):
     """The sidecar `meta`'s fields, each the text written, an absent one empty."""
-    if not os.path.isfile(meta):
-        sys.exit(
-            f"{PROG}: {meta}: no such file; every {root}/*.md is a document, with its "
-            "sidecar beside it"
-        )
-    try:
-        with open(meta, encoding="utf-8") as f:
-            data = yaml.load(f, Loader=Sidecar)
-    except yaml.YAMLError as error:
-        sys.exit(
-            "\n".join(f"{PROG}: {meta}: {line}" for line in str(error).splitlines())
-        )
+    with open(meta, encoding="utf-8") as f:
+        data = yaml.load(f, Loader=Sidecar)
     if not isinstance(data, dict):
         sys.exit(f"{PROG}: {meta}: not a YAML mapping")
     fields = {}
@@ -246,8 +210,7 @@ def build_one(arguments, build, built_from, root, name):
             f"{name}.docx"
         )
     built_from[name] = src
-    assert_real_files(f"{root}/{name}")
-    fields = sidecar(f"{root}/{name}.yml", root)
+    fields = sidecar(f"{root}/{name}.yml")
     category, title, subtitle, lang = (fields[key] for key in FIELDS)
 
     # Nothing else ties the name to the cover, so an edited title would otherwise
@@ -342,13 +305,9 @@ def main(argv=None):
 
     arguments = parse_arguments(argv)
     roots, name = arguments.root, arguments.name
-    if not os.path.isfile(arguments.template):
-        sys.exit(f"{PROG}: {arguments.template}: no such file")
     for root in roots:
         if not os.path.isdir(root):
             sys.exit(f"{PROG}: {root}: no such directory")
-    if not os.access(HERE / "docx-finish", os.X_OK):
-        sys.exit(f"{PROG}: {HERE / 'docx-finish'}: no such executable")
     if arguments.character_styles:
         style = missing_style(arguments.template)
         if style is not None:
