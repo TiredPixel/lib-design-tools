@@ -15,7 +15,6 @@ import zipfile
 
 import consumer
 import docx_fixture
-import tools_loader
 from child import WAIT_S
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -415,8 +414,12 @@ class EndToEndTest(Repository):
         ).stdout
         with zipfile.ZipFile(io.BytesIO(reference)) as z:
             styles = z.read("word/styles.xml").decode()
-        styles = by_id(styles).replace("</w:styles>", CHARACTER_STYLES + "</w:styles>")
-        docx_fixture.write(self.root / "Template.dotx", docx_fixture.template(styles))
+        self.styles = by_id(styles).replace(
+            "</w:styles>", CHARACTER_STYLES + "</w:styles>"
+        )
+        docx_fixture.write(
+            self.root / "Template.dotx", docx_fixture.template(self.styles)
+        )
         self.write("docs/Example-Guide.md", DOCUMENT)
         self.write(
             "docs/Example-Guide.yml",
@@ -426,23 +429,13 @@ class EndToEndTest(Repository):
         self.write("docs/Example-Guide/diagram.png", docx_fixture.png())
 
     def render(self, *args, name="Example-Guide"):
-        """The one document a run with `args` renders, checked as Word would."""
+        """The one document a run with `args` renders."""
         result = self.build(*args)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
             self.assertEqual(tar.getnames(), [f"./{name}.docx"])
             docx = tar.extractfile(f"./{name}.docx").read()
-        path = self.write(f"{name}.docx", docx)
-        # Every part parses, and the parts agree with each other, as Word demands.
-        check = subprocess.run(
-            [tools_loader.TOOLS / "ooxml-check", path],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=WAIT_S,
-        )
-        self.assertEqual(check.returncode, 0, check.stderr)
-        return path
+        return self.write(f"{name}.docx", docx)
 
     def cover(self, path):
         """The style and text of each paragraph before the table of contents."""
@@ -656,6 +649,23 @@ class EndToEndTest(Repository):
         self.assertEqual(
             [core.find(f"{DCTERMS}{name}").text for name in ("created", "modified")],
             ["2026-09-04T00:00:00Z"] * 2,
+        )
+
+    def test_refuses_a_document_ooxml_check_fails(self):
+        """A template style based on one the template lacks, which pandoc keeps."""
+        stray = (
+            '<w:style w:type="paragraph" w:styleId="Stray"><w:name w:val="Stray"/>'
+            '<w:basedOn w:val="Missing"/></w:style>'
+        )
+        styles = self.styles.replace("</w:styles>", stray + "</w:styles>")
+        docx_fixture.write(self.root / "Template.dotx", docx_fixture.template(styles))
+        result = self.build(*VERSION)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertRegex(
+            result.stderr.decode(),
+            r"\Aooxml-check: \S+/Example-Guide\.docx: word/styles\.xml: Stray: "
+            r"basedOn: Missing is no paragraph style\n"
+            r"ooxml-check: checked 1 template\(s\): 1 problem\(s\)\n\Z",
         )
 
     def test_renders_an_unstamped_draft(self):

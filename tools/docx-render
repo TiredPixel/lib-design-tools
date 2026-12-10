@@ -4,9 +4,9 @@
 A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
 title and lang and, optionally, its category and subtitle, and its images under
 <root>/<name>/. pandoc reads each to its JSON AST, which tools/docx_filter.py changes,
-and writes it to DOCX, which tools/docx-finish finishes outside --out; it is moved into
---out only once finished, so a run that fails leaves the documents before it in place.
-The finisher is found beside this script, a link to it resolved.
+and writes it to DOCX, which tools/docx-finish finishes and tools/ooxml-check checks
+outside --out; it is moved into --out only once checked, so a run that fails leaves the
+documents before it in place. Both are found beside this script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -296,6 +296,7 @@ def build_one(arguments, build, built_from, root, name):
         *author,
         *arguments.finish,
     )
+    run(HERE / "ooxml-check", rendered)
 
     # Moved in beside the document and renamed over it, since a rename within one
     # directory is atomic.

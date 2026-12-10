@@ -3,10 +3,10 @@
 Each case runs the real script, from a repository holding only what the script reads,
 with stand-ins first on PATH for pandoc, which records how it was called and, writing,
 the SOURCE_DATE_EPOCH it was given, reads each document as a fixed AST and writes a
-fixed DOCX, and for python3, which the finisher starts through env: given the finisher,
-it records how it was called in its place, and it runs the real python3 for anything
-else, as for the script itself. bin/build-docx, the real pandoc and the real finisher
-are left to test/bin/test_build_docx.py.
+fixed DOCX, and for python3, which the finisher and the checker start through env: given
+either, it records how it was called in its place, and it runs the real python3 for
+anything else, as for the script itself. bin/build-docx, the real pandoc, finisher and
+checker are left to test/bin/test_build_docx.py.
 """
 
 import json
@@ -24,6 +24,7 @@ from docx_fixture import LFS, zipped
 
 SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
+CHECKER = tools_loader.TOOLS / "ooxml-check"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
@@ -74,16 +75,23 @@ done
 exit {status}
 """
 
-# Only where python3 is handed the finisher, its path dropped from what is recorded;
-# anything else, such as the checks beside the script, runs the real python3 unchanged.
+# Only where python3 is handed the finisher or the checker, its path dropped from what
+# is recorded; anything else, such as the script itself, runs the real python3
+# unchanged.
 PYTHON = """\
-if [ $# -eq 0 ] || [ "$(readlink -f -- "$1" || true)" != {finisher} ]; then
-    exec {python3} "$@"
-fi
+case $(readlink -f -- "${{1-}}" || true) in
+    {finisher})
+        tool=finish status={finish}
+        ;;
+    {checker})
+        tool=check status={check}
+        ;;
+    *)
+        exec {python3} "$@"
+        ;;
+esac
 shift
 """
-
-FINISH = "exit {status}\n"
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 WORD = {"t": "Str", "c": "word"}
@@ -119,7 +127,7 @@ class Case(temp_tree.TempTreeTestCase):
         self.render({"word/document.xml": "<w:document/>"})
         self.read()
         self.stub_pandoc()
-        self.stub_finish()
+        self.stub_tools()
 
     def executable(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,15 +158,20 @@ class Case(temp_tree.TempTreeTestCase):
             ),
         )
 
-    def stub_finish(self, status=0):
+    def stub_tools(self, finish=0, check=0):
+        """Record each call of the finisher and the checker, each exiting its status."""
         self.executable(
             self.stubs / "python3",
             STAND_IN
             + PYTHON.format(
-                finisher=shlex.quote(str(FINISHER)), python3=shlex.quote(PYTHON3)
+                finisher=shlex.quote(str(FINISHER)),
+                checker=shlex.quote(str(CHECKER)),
+                python3=shlex.quote(PYTHON3),
+                finish=finish,
+                check=check,
             )
-            + RECORD.format(record=self.record, tool="finish")
-            + FINISH.format(status=status),
+            + RECORD.format(record=self.record, tool="$tool")
+            + 'exit "$status"\n',
         )
 
     def document(
@@ -410,13 +423,14 @@ class TestPlacing(Case):
         self.document("docs", title="Guide")
         self.previous = self.write("repo/dist/Guide.docx", b"previous")
 
-    def test_renders_and_finishes_outside_the_out(self):
+    def test_renders_finishes_and_checks_outside_the_out(self):
         self.assertEqual(self.docx().returncode, 0)
         [pandoc] = self.calls("pandoc")
         rendered = pathlib.Path(pandoc[pandoc.index("-o") + 1])
         self.assertEqual(rendered.name, "Guide.docx")
         self.assertTrue(rendered.is_absolute())
         self.assertEqual(self.calls("finish")[0][0], f"--input={rendered}")
+        self.assertEqual(self.calls("check"), [[str(rendered)]])
         self.assertEqual(
             (self.repo / "dist" / "Guide.docx").read_bytes(),
             (self.root / "rendered.docx").read_bytes(),
@@ -424,10 +438,13 @@ class TestPlacing(Case):
         self.assertEqual(self.out(), ["Guide.docx"])
 
     def test_leaves_the_previous_document_where_a_step_fails(self):
-        for step in ("pandoc", "finish", "media"):
+        for step in ("pandoc", "finish", "check", "media"):
             with self.subTest(step):
                 self.stub_pandoc(status=3 if step == "pandoc" else 0)
-                self.stub_finish(status=4 if step == "finish" else 0)
+                self.stub_tools(
+                    finish=4 if step == "finish" else 0,
+                    check=1 if step == "check" else 0,
+                )
                 media = {"word/media/image1.png": LFS} if step == "media" else {}
                 self.render({"word/document.xml": "<w:document/>", **media})
                 result = self.docx()
@@ -870,7 +887,7 @@ class TestCalls(Case):
     def test_fails_with_the_finisher(self):
         self.document("docs", title="Guide")
         self.document("docs", title="Handbook")
-        self.stub_finish(status=4)
+        self.stub_tools(finish=4)
         result = self.docx()
         self.assertEqual(result.returncode, 4)
         self.assertEqual(result.stderr, "")
