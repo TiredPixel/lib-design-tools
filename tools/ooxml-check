@@ -324,6 +324,14 @@ def numbering_problems(template):
                     yield part, problem
                 elif val(num_id) not in nums | {"0"}:
                     yield part, f"numId {val(num_id)} is not defined"
+        # Word numbers every paragraph naming a list from one of its definitions.
+        for tag, attribute in (("abstractNum", "abstractNumId"), ("num", "numId")):
+            held = collections.Counter(
+                e.get(f"{W}{attribute}") for e in numbering.iter(f"{W}{tag}")
+            )
+            for name, count in held.items():
+                if name is not None and count > 1:
+                    yield path, f"{attribute} {name} is held by {count} {tag}s"
         for abstract in numbering.iter(f"{W}abstractNum"):
             if problem := missing(abstract, f"{W}abstractNumId"):
                 yield path, problem

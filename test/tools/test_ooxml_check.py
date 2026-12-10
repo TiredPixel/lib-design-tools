@@ -472,6 +472,18 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             arguments=("--fonts", self.fonts()),
         )
 
+    def test_a_list_id_held_twice(self):
+        num = '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        numbering = (
+            f'<w:numbering {W}><w:abstractNum w:abstractNumId="1"/>'
+            f'<w:abstractNum w:abstractNumId="1"/>{num}{num}</w:numbering>'
+        )
+        self.assertProblems(
+            self.package(**{"word/numbering.xml": numbering}),
+            "word/numbering.xml: abstractNumId 1 is held by 2 abstractNums",
+            "word/numbering.xml: numId 1 is held by 2 nums",
+        )
+
     def test_a_list_without_an_abstract_or_a_value(self):
         for numbering, problem in (
             (
