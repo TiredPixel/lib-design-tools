@@ -252,7 +252,6 @@ def output_parts(
     styles: str | None = None,
     numbering: str | None = None,
     header: str | None = None,
-    core: str | None = None,
 ) -> dict:
     """What pandoc writes: a title block, the TOC control, the body section."""
     if body is None:
@@ -266,7 +265,7 @@ def output_parts(
         "word/styles.xml": styles or styles_xml(),
         "word/numbering.xml": numbering or numbering_xml(),
         "word/header1.xml": header or header_xml(),
-        "docProps/core.xml": core or CORE_XML,
+        "docProps/core.xml": CORE_XML,
     }
 
 

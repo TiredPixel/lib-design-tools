@@ -1452,30 +1452,6 @@ def fill_field(nodes, sep, end, value, what):
     end_run.parentNode.insertBefore(run(end_run, value), end_run)
 
 
-def set_author(core, author):
-    """The core properties' dc:creator set to `author`, made where pandoc wrote none.
-
-    Under the prefix the root binds to Dublin Core, which is declared there as dc where
-    it binds none. Two creators stop the run, as the schema allows one and either could
-    be the one a reader shows.
-    """
-    root = core.documentElement
-    if not is_element(root, "coreProperties", CP):
-        fail(f"{CORE} does not hold the core properties")
-    creators = children(root, "creator", DC)
-    if len(creators) > 1:
-        fail(f"{CORE} holds {len(creators)} dc:creator elements, not at most 1")
-    if creators:
-        set_text(creators[0], author)
-        return
-    prefix = root_prefix(
-        root, DC, "dc", f"{CORE} binds dc to another namespace than Dublin Core"
-    )
-    creator = core.createElementNS(DC, f"{prefix}:creator")
-    set_text(creator, author)
-    root.appendChild(creator)
-
-
 def finish(a):
     """The DOCX `a.input` finished as the parsed command line `a` asks."""
     line = version_line(a.version, a.date)
@@ -1513,8 +1489,9 @@ def finish(a):
         if filled == 0:
             fail("no header carries a title field")
 
+    # pandoc writes one dc:creator, empty without authors.
     if a.author is not None:
-        set_author(out.part(CORE), a.author)
+        set_text(child(out.part(CORE).documentElement, "creator", DC), a.author)
         out.touched.add(CORE)
 
     # Last, so every other part is read as the run leaves it.

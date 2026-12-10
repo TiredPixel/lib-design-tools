@@ -12,8 +12,6 @@ import command_line
 import temp_tree
 import tools_loader
 from docx_fixture import (
-    CORE_XML,
-    CP,
     DC,
     GLOSSARY,
     GLOSSARY_RELS,
@@ -902,59 +900,11 @@ class TestAuthor(Case):
             for e in self.core().getElementsByTagNameNS(DC, "creator")
         ]
 
-    def finish_core(self, core):
-        self.finish(output=output_parts(core=core), author="Nicolas Williams")
-
     def test_sets_the_author_property_pandoc_left_empty(self):
         self.finish(author="Nicolas Williams")
         self.assertEqual(self.creators(), ["Nicolas Williams"])
         title = self.core().getElementsByTagNameNS(DC, "title")
         self.assertEqual([e.firstChild.data for e in title], ["T"])
-
-    def test_makes_the_author_property_where_the_part_lacks_it(self):
-        self.finish_core(CORE_XML.replace("<dc:creator />", ""))
-        self.assertEqual(self.creators(), ["Nicolas Williams"])
-
-    def test_declares_dublin_core_where_the_part_binds_it_nowhere(self):
-        self.finish_core(
-            f'<cp:coreProperties xmlns:cp="{CP}"><cp:keywords/></cp:coreProperties>'
-        )
-        self.assertEqual(self.creators(), ["Nicolas Williams"])
-        self.assertEqual(self.core().documentElement.getAttributeNS(XMLNS, "dc"), DC)
-
-    def test_takes_the_prefix_the_part_binds_to_dublin_core(self):
-        self.finish_core(
-            f'<cp:coreProperties xmlns:cp="{CP}" xmlns:d="{DC}"><d:title>T</d:title>'
-            "</cp:coreProperties>"
-        )
-        self.assertIn(
-            b"<d:creator>Nicolas Williams</d:creator>", self.read("docProps/core.xml")
-        )
-
-    def test_refuses_two_author_properties(self):
-        self.refuses(
-            "docProps/core.xml holds 2 dc:creator elements",
-            output=output_parts(
-                core=CORE_XML.replace("<dc:creator />", "<dc:creator/><dc:creator/>")
-            ),
-            author="N W",
-        )
-
-    def test_refuses_core_properties_binding_dc_elsewhere(self):
-        self.refuses(
-            "binds dc to another namespace",
-            output=output_parts(
-                core=f'<cp:coreProperties xmlns:cp="{CP}" xmlns:dc="urn:x"/>'
-            ),
-            author="N W",
-        )
-
-    def test_refuses_a_core_properties_part_holding_something_else(self):
-        self.refuses(
-            "docProps/core.xml does not hold the core properties",
-            output=output_parts(core=f'<dc:creator xmlns:dc="{DC}"/>'),
-            author="N W",
-        )
 
 
 # The styles pandoc writes code in, found by name, under ids a template saved in another
