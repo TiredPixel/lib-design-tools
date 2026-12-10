@@ -19,7 +19,7 @@ import sys
 import warnings
 import zipfile
 
-import design_render
+import cli
 
 # How every git-lfs pointer file opens, as tools/docx-render's own check of a
 # document's image directory also reads it.
@@ -43,7 +43,7 @@ def main(argv=None):
     warnings.simplefilter("error")
 
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="docx-lfs-media",
         description=__doc__.split("\n\n")[0],
     )

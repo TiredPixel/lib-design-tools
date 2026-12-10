@@ -28,6 +28,7 @@ import zipfile
 from collections.abc import Generator, Iterator
 from xml.parsers import expat
 
+import cli
 import design_colour
 import design_render
 import tinycss2
@@ -974,7 +975,7 @@ def literal(value: str) -> tuple[str, str]:
 
 def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="build-dotx",
         description="Assemble a Word template from its parts and a design system.",
     )

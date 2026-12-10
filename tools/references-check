@@ -49,6 +49,7 @@ import urllib.parse
 import warnings
 from collections.abc import Collection, Iterator
 
+import cli
 import design_render
 
 CSS_SUFFIXES = frozenset({".css"})
@@ -794,7 +795,7 @@ def check_css(
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="references-check",
         description="Fail on local references in HTML and CSS that do not resolve.",
     )

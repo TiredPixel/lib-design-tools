@@ -149,7 +149,7 @@ import zipfile
 import zlib
 from xml.parsers.expat import ExpatError
 
-import design_render
+import cli
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -1924,7 +1924,7 @@ def main():
     warnings.simplefilter("error")
 
     ap = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="docx-finish",
         description=__doc__.split("\n\n")[0],
     )

@@ -21,7 +21,7 @@ import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 
-import design_render
+import cli
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 STYLES = ("Strong", "Emphasis")
@@ -49,7 +49,7 @@ def main(argv=None):
     warnings.simplefilter("error")
 
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="docx-style-check",
         description=__doc__.split("\n\n")[0],
     )

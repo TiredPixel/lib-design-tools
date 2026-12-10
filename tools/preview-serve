@@ -28,6 +28,7 @@ import urllib.parse
 import warnings
 from typing import ClassVar
 
+import cli
 import design_render
 
 MANIFEST_TYPE = "application/manifest+json"
@@ -148,7 +149,7 @@ def resolved_path(start: str) -> str:
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="preview-serve",
         description="Serve a tree as it is on disk, for previewing it.",
     )

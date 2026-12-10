@@ -29,7 +29,7 @@ import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 
-import design_render
+import cli
 import design_ttf
 
 CONTENT_TYPES = "[Content_Types].xml"
@@ -494,7 +494,7 @@ def main(argv=None):
     warnings.simplefilter("error")
 
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="ooxml-check",
         description=__doc__.split("\n\n")[0],
     )

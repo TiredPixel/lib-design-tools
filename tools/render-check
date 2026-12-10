@@ -19,12 +19,13 @@ import shutil
 import sys
 import warnings
 
+import cli
 import design_render
 
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="render-check",
         description="Render pages in headless Chromium and fail on any error.",
     )
