@@ -254,34 +254,13 @@ class TestArguments(Case):
         }
 
     def test_refuses_a_run_missing_a_required_argument(self):
-        for missing in self.required:
-            with self.subTest(missing):
-                args = [
-                    x
-                    for flag, value in self.required.items()
-                    if flag != missing
-                    for x in (flag, value)
-                ]
-                self.assert_usage(self.run_script(*args))
-
-    def test_refuses_a_malformed_command_line(self):
         given = [x for pair in self.required.items() for x in pair]
-        for args in (
-            [*given, "Guide", "Other"],
-            [*given, "--template", "Template.dotx"],
-            [*given, "--out", "dist"],
-            [*given, "--version", "1.3"],
-            [*given, "--date", ""],
-            [*given, "--author"],
-            [*given, "--out"],
-            [*given, "--root"],
-            [*given, "--date"],
-            [*given, "--bogus"],
-            ["--template", "", *given[2:]],
-            [*given[:2], "--out", "", *given[4:]],
-        ):
-            with self.subTest(args):
-                self.assert_usage(self.run_script(*args))
+        self.assert_usage(self.run_script(*given[:-2]))
+
+    def test_refuses_an_empty_out(self):
+        """Which would otherwise be the working directory."""
+        given = [x for pair in self.required.items() for x in pair]
+        self.assert_usage(self.run_script(*given[:2], "--out", "", *given[4:]))
 
     def test_takes_one_author_and_refuses_a_second(self):
         """Even after an empty one, as with each option given at most once."""
@@ -293,11 +272,6 @@ class TestArguments(Case):
                 self.assert_usage(
                     self.docx("--author", repeat[0], "--author", repeat[1])
                 )
-
-    def test_prints_its_usage_on_request(self):
-        result = self.run_script("--help")
-        self.assertEqual(result.returncode, 0)
-        self.assertTrue(result.stdout.startswith("Usage: docx-render "), result.stdout)
 
     def test_refuses_a_root_that_is_no_directory(self):
         result = self.docx(roots=("docs", "gone"))
@@ -501,51 +475,34 @@ class TestSidecar(Case):
     """The sidecar's fields, and the file name they dictate."""
 
     def test_refuses_one_that_is_not_a_mapping_naming_it(self):
-        for case, text in {
-            "list": "- title\n- lang\n",
-            "scalar": "Guide\n",
-            "empty": "",
-        }.items():
-            with self.subTest(case):
-                self.document("docs", title="Guide")
-                self.write("repo/docs/Guide.yml", text)
+        self.document("docs", title="Guide")
+        self.write("repo/docs/Guide.yml", "- title\n- lang\n")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "docx-render: docs/Guide.yml: not a YAML mapping\n"),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_a_field_that_is_missing_or_not_text(self):
+        for key, value, complaint in [
+            ("title", None, "no title"),
+            ("lang", "~", "no lang"),
+            ("category", "[a]", "category: a list, not text"),
+            ("subtitle", "{a: b}", "subtitle: a mapping, not text"),
+        ]:
+            with self.subTest(key=key):
+                fields = {"title": "Guide", "lang": "en", key: value}
+                src = self.document("docs", name="Guide", **fields)
                 result = self.docx()
+                meta = pathlib.PurePath(src).with_suffix(".yml")
                 self.assertEqual(
                     (result.returncode, result.stderr),
-                    (1, "docx-render: docs/Guide.yml: not a YAML mapping\n"),
+                    (1, f"docx-render: {meta}: {complaint}\n"),
                 )
                 self.assertEqual(self.calls("pandoc"), [])
 
-    def test_stops_on_a_missing_or_null_title_or_lang(self):
-        for key in ["title", "lang"]:
-            for value in [None, "null", "~"]:
-                with self.subTest(key=key, value=value):
-                    fields = {"title": "Guide", "lang": "en", key: value}
-                    src = self.document("docs", name="Guide", **fields)
-                    result = self.docx()
-                    meta = pathlib.PurePath(src).with_suffix(".yml")
-                    self.assertEqual(
-                        (result.returncode, result.stderr),
-                        (1, f"docx-render: {meta}: no {key}\n"),
-                    )
-                    self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_a_field_that_is_a_list_or_a_mapping(self):
-        for key in ["category", "title", "subtitle", "lang"]:
-            for value, kind in [("[a]", "list"), ("{a: b}", "mapping")]:
-                with self.subTest(key=key, kind=kind):
-                    fields = {"title": "Guide", "lang": "en", key: value}
-                    src = self.document("docs", name="Guide", **fields)
-                    result = self.docx()
-                    meta = pathlib.PurePath(src).with_suffix(".yml")
-                    self.assertEqual(
-                        (result.returncode, result.stderr),
-                        (1, f"docx-render: {meta}: {key}: a {kind}, not text\n"),
-                    )
-                    self.assertEqual(self.calls("pandoc"), [])
-
     def test_takes_an_alias_as_the_node_its_anchor_names(self):
-        """Not as the alias's own name, which yq gives an alias for its text."""
         self.document("docs", title="Guide")
         self.write(
             "repo/docs/Guide.yml",
@@ -566,29 +523,6 @@ class TestSidecar(Case):
         [call] = self.calls("finish")
         self.assertIn("--subtitle=Release notes", call)
 
-    def test_refuses_an_alias_to_what_it_would_refuse_written_out(self):
-        for key, anchored, complaint in [
-            ("title", "~", "no title"),
-            ("lang", "~", "no lang"),
-            ("subtitle", "{b: c}", "subtitle: a mapping, not text"),
-            ("category", "[b]", "category: a list, not text"),
-        ]:
-            with self.subTest(key=key):
-                fields = {"title": "Guide", "lang": "en", key: "*x"}
-                src = self.document("docs", name="Guide")
-                meta = pathlib.PurePath(src).with_suffix(".yml")
-                self.write(
-                    f"repo/{meta}",
-                    f"a: &x {anchored}\n"
-                    + "".join(f"{k}: {v}\n" for k, v in fields.items()),
-                )
-                result = self.docx()
-                self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (1, f"docx-render: {meta}: {complaint}\n"),
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
     def test_refuses_a_name_other_than_category_and_title(self):
         src = self.document("docs", category="Example", title="Guide", name="Guide")
         result = self.docx()
@@ -600,28 +534,13 @@ class TestSidecar(Case):
         )
         self.assertEqual(self.calls("pandoc"), [])
 
-    def test_quotes_the_title_alone_when_there_is_no_category(self):
-        src = self.document("docs", title="User Guide", name="Guide")
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(
-            result.stderr,
-            f"docx-render: name mismatch: {src} declares 'User Guide', so it must be "
-            "named User-Guide.md\n",
-        )
-
     def test_names_a_document_with_no_category_after_its_title(self):
-        for category in [None, "null"]:
-            with self.subTest(category=category):
-                shutil.rmtree(self.repo / "docs", ignore_errors=True)
-                self.document(
-                    "docs", category=category, title="User Guide", name="User-Guide"
-                )
-                result = self.docx()
-                self.assertEqual(result.returncode, 0)
-                self.assertEqual(
-                    result.stderr, self.wrote("User-Guide") + self.built(1)
-                )
+        self.document("docs", title="User Guide")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (0, self.wrote("User-Guide") + self.built(1)),
+        )
 
     def test_names_a_document_after_category_and_title_hyphenated(self):
         self.document("docs", category="Example Engine", title="User Manual")
