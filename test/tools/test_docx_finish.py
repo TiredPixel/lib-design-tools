@@ -4,10 +4,10 @@ Every document is finished from the same few template parts, so a miss is never 
 document's defect but all of them at once, and reads as design.
 """
 
+import argparse
 import contextlib
 import io
 import re
-import sys
 import unittest
 import unittest.mock
 import warnings
@@ -136,10 +136,14 @@ class Case(temp_tree.TempTreeTestCase):
             "subtitle": "How to run it",
             "version": "1.2",
             "date": "2026-09-04",
+            "list_styles": False,
+            "author": None,
             **FLAGS,
             **kw,
         }
-        finish.finish(self.out, self.template, **args)
+        finish.finish(
+            argparse.Namespace(input=self.out, template=self.template, **args)
+        )
 
     def read(self, name):
         with zipfile.ZipFile(self.out) as z:
@@ -172,7 +176,22 @@ class Case(temp_tree.TempTreeTestCase):
     def bare_refusal(self):
         """The SystemExit that finishing the files as they stand, titled T, raises."""
         with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.out, self.template, "", "T", "", "", "")
+            finish.finish(
+                argparse.Namespace(
+                    input=self.out,
+                    template=self.template,
+                    category="",
+                    title="T",
+                    subtitle="",
+                    version="",
+                    date="",
+                    number_headings=False,
+                    new_page_chapters=False,
+                    header_title=False,
+                    list_styles=False,
+                    author=None,
+                )
+            )
         return raised.exception
 
 
@@ -1323,7 +1342,7 @@ class TestHeaderTitle(Case):
 
     def test_a_header_without_the_field_is_left_to_the_caller(self):
         header = xml.dom.minidom.parseString(header_xml(title=""))
-        self.assertFalse(finish.fill_header_title(header, "User Manual"))
+        self.assertFalse(finish.fill_header_title(header, "User Manual", None, "h"))
 
 
 AUTHOR = field('DOCPROPERTY "Author"', "")
@@ -2426,12 +2445,11 @@ class TestCommandLine(Case):
         stderr = io.StringIO()
         try:
             with (
-                unittest.mock.patch.object(sys, "argv", ["docx-finish", *args]),
                 warnings.catch_warnings(),
                 contextlib.redirect_stdout(stdout),
                 contextlib.redirect_stderr(stderr),
             ):
-                finish.main()
+                finish.main(list(args))
         finally:
             self.stderr = stderr.getvalue()
         return stdout.getvalue()
