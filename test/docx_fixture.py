@@ -1,9 +1,4 @@
-"""The parts of a Word template, and of pandoc's DOCX, that tools/docx-finish reads.
-
-Each builder gives the smallest part carrying what the finisher needs, its namespaces
-declared, as text keyed by its package path, except ``template()``, which gives a whole
-template that pandoc reads as its reference document.
-"""
+"""The parts of a Word template, and of pandoc's DOCX, that tools/docx-finish reads."""
 
 from __future__ import annotations
 
@@ -17,8 +12,6 @@ import zlib
 GLOSSARY = "word/glossary/document.xml"
 GLOSSARY_RELS = "word/glossary/_rels/document.xml.rels"
 
-# The namespaces a WordprocessingML part's root declares, those pandoc's document
-# declares that the parts here use.
 NAMESPACES = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -51,8 +44,7 @@ def png() -> bytes:
 LOGO = png()
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
 
-# A git-lfs pointer, as a checkout holds in place of a file whose content was never
-# fetched, which tools/docx-render refuses as an image.
+# A git-lfs pointer, as a checkout holds where the file was never fetched.
 LFS = (
     b"version https://git-lfs.github.com/spec/v1\n"
     b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
@@ -73,7 +65,7 @@ def svg_blip(embed: str) -> str:
     )
 
 
-# The PNG's blip holding the SVG Word draws in its place, as a template's logo may.
+# The logo with the SVG Word draws in the PNG's place.
 SVG_LOGO_P = LOGO_P.replace(
     '<a:blip r:embed="rId1"/>',
     '<a:blip r:embed="rId1"><a:extLst>'
@@ -98,11 +90,7 @@ def data_binding(prop: str) -> str:
 
 
 def control(style: str, prop: str, text: str, placeholder: bool = False) -> str:
-    """A paragraph styled `style` holding a control bound to the core property `prop`.
-
-    A placeholder control shows its text as Word shows a template's, in the placeholder
-    state and style.
-    """
+    """A paragraph in `style` holding a control bound to `prop`, showing `text`."""
     shown = "<w:showingPlcHdr/>" if placeholder else ""
     rpr = '<w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr>' if placeholder else ""
     return (
@@ -165,7 +153,6 @@ def template_parts(parts: list[str] | None = None, **paras: str) -> dict:
     }
 
 
-# No pgNumType, so its pages number on from the cover's.
 SECT_BODY = '<w:sectPr><w:headerReference r:id="rId5" w:type="default"/></w:sectPr>'
 
 H1 = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>C</w:t></w:r></w:p>'
@@ -180,9 +167,8 @@ def titled(body: str) -> str:
     )
 
 
-# One of each shape the numPr has to be placed into: after keepNext, keepLines and
-# pageBreakBefore, at the head of a pPr that opens on something later, and into a style
-# with no pPr at all. Heading1 is the one left unnumbered.
+# Each shape a numPr goes into: after keepNext, keepLines and pageBreakBefore, at the
+# head of a pPr, and into a style with no pPr.
 STYLES = {
     "Heading1": (
         '<w:style w:styleId="Heading1" w:type="paragraph"><w:name w:val="heading 1"/>'
@@ -248,8 +234,7 @@ def header_xml(title: str | None = None) -> str:
     return f"<w:hdr {NAMESPACES}><w:p>{company}<w:r><w:tab/></w:r>{title}</w:p></w:hdr>"
 
 
-# The core properties as pandoc writes them where its metadata names no author: an empty
-# dc:creator, after the title.
+# As pandoc writes them where its metadata names no author.
 CORE_XML = (
     f'<cp:coreProperties xmlns:cp="{CP}" xmlns:dc="{DC}" '
     'xmlns:dcterms="http://purl.org/dc/terms/" '
@@ -285,7 +270,7 @@ def output_parts(
     }
 
 
-# A logo as Word lays one out, so the cover in the finished document is one Word draws.
+# A logo as Word lays one out, so Word draws the finished cover.
 DRAWING_LOGO_P = (
     '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/>'
     '<wp:docPr id="1" name="logo"/><a:graphic>'
@@ -315,9 +300,8 @@ def relationships(*targets: tuple[str, str]) -> str:
     return f'<Relationships xmlns="{RELATIONSHIPS}">{rels}</Relationships>'
 
 
-# The styles a template adds to those pandoc reads: those tools/docx-finish needs, and
-# TableNormal, which pandoc's default Table style is based on but its reference
-# document leaves out.
+# What a template adds to the styles pandoc reads: what tools/docx-finish needs, and
+# TableNormal, which pandoc's Table style is based on but its reference document lacks.
 TEMPLATE_STYLES = {
     "TableNormal": (
         '<w:style w:type="table" w:default="1" w:styleId="TableNormal">'
@@ -349,7 +333,7 @@ TEMPLATE_STYLES = {
         )
     },
 }
-# The lists the list styles take: bullets, and numbers that read "1." then "1.1.".
+# Bullets, and numbers reading "1." then "1.1.".
 LISTS = "".join(
     f'<w:abstractNum w:abstractNumId="{abstract_id}">'
     + "".join(
@@ -369,11 +353,8 @@ LISTS = "".join(
 def template(styles: str) -> dict:
     """A whole Word template holding all tools/docx-finish needs, as pandoc reads it.
 
-    Its styles are `styles`, a styles part holding those pandoc reads, such as its
-    default reference document's, with TEMPLATE_STYLES added, and its font table
-    declares the one face those name, Consolas, for pandoc's code. Its numbering numbers
-    Heading1 and Heading2, and gives the list styles their bullets and numbers, and its
-    header shows the Title property, its field storing no result, as a template's may.
+    `styles` is a styles part pandoc reads, such as its default reference document's, to
+    which TEMPLATE_STYLES are added.
     """
     styles = styles.replace(
         "</w:styles>", "".join(TEMPLATE_STYLES.values()) + "</w:styles>"
