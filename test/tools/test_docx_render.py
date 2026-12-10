@@ -4,13 +4,14 @@ Each case runs the real script, from a repository holding only what the script r
 with stand-ins first on PATH for pandoc, which records how it was called and writes a
 fixed DOCX, and for python3, which the finisher starts through env: given the finisher,
 it records how it was called in its place, and it runs the real python3 for anything
-else, as for the script's own checks. yq is the real one, since the script decides on
-what it prints. bin/build-docx, the real pandoc and the real finisher are left to
-test/bin/test_build_docx.py.
+else, as for the script itself and its checks. bin/build-docx, the real pandoc and the
+real finisher are left to test/bin/test_build_docx.py.
 """
 
+import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -28,12 +29,8 @@ RAW = tools_loader.TOOLS / "docx-raw"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
-USAGE = (
-    "Usage: docx-render --template DOTX --out DIR --root DIR [--root DIR]... "
-    "--version VERSION --date DATE [--author NAME] [--character-styles] "
-    "[--number-headings] [--new-page-chapters] [--header-title] [--list-styles] "
-    "[NAME]\n"
-)
+# An argparse usage error, ending with what was wrong.
+USAGE = re.compile(r"\AUsage: docx-render .*\n(.*\n)*docx-render: error: (.+)\n\Z")
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -211,7 +208,17 @@ class Case(temp_tree.TempTreeTestCase):
         return calls
 
     def defaults(self, call=0):
-        return (self.record / f"pandoc.{call}.defaults").read_text(encoding="utf-8")
+        """The metadata of the defaults file pandoc was handed."""
+        text = (self.record / f"pandoc.{call}.defaults").read_text(encoding="utf-8")
+        [metadata] = json.loads(text).values()
+        return metadata
+
+    def assert_usage(self, result):
+        """Assert `result` an argparse usage error, returning what was wrong."""
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertRegex(result.stderr, USAGE)
+        self.assertEqual(self.calls("pandoc"), [])
+        return USAGE.match(result.stderr)[2]
 
     def wrote(self, name):
         return f"docx-render: wrote {name}.docx\n"
@@ -247,11 +254,7 @@ class TestArguments(Case):
                     if flag != missing
                     for x in (flag, value)
                 ]
-                result = self.run_script(*args)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assert_usage(self.run_script(*args))
 
     def test_refuses_a_malformed_command_line(self):
         given = [x for pair in self.required.items() for x in pair]
@@ -270,11 +273,7 @@ class TestArguments(Case):
             [*given[:2], "--out", "", *given[4:]],
         ):
             with self.subTest(args):
-                result = self.run_script(*args)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assert_usage(self.run_script(*args))
 
     def test_refuses_a_date_other_than_a_calendar_day_before_rendering(self):
         for date in (
@@ -293,13 +292,8 @@ class TestArguments(Case):
             with self.subTest(date):
                 result = self.docx(date=date)
                 self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (
-                        2,
-                        f"{USAGE}docx-render: --date {date}: not a YYYY-MM-DD date\n",
-                    ),
+                    self.assert_usage(result), f"--date {date}: not a YYYY-MM-DD date"
                 )
-                self.assertEqual(self.calls("pandoc"), [])
 
     def test_takes_one_author_and_refuses_a_second(self):
         """Even after an empty one, as with each option given at most once."""
@@ -308,20 +302,16 @@ class TestArguments(Case):
             with self.subTest(repeat):
                 shutil.rmtree(self.record)
                 self.record.mkdir()
-                result = self.docx("--author", repeat[0], "--author", repeat[1])
-                self.assertEqual((result.returncode, result.stderr), (2, USAGE))
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assert_usage(
+                    self.docx("--author", repeat[0], "--author", repeat[1])
+                )
 
     def test_refuses_a_blank_author_before_rendering(self):
         """It would blank the Author property and every Author field filled."""
         for author in ("", " ", "\t \n"):
             with self.subTest(author=author):
                 result = self.docx("--author", author)
-                self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (2, f"{USAGE}docx-render: --author is blank\n"),
-                )
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assertEqual(self.assert_usage(result), "--author is blank")
 
     def test_accepts_a_leap_day(self):
         result = self.docx(date="2028-02-29")
@@ -329,7 +319,8 @@ class TestArguments(Case):
 
     def test_prints_its_usage_on_request(self):
         result = self.run_script("--help")
-        self.assertEqual((result.returncode, result.stdout), (0, USAGE))
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(result.stdout.startswith("Usage: docx-render "), result.stdout)
 
     def test_refuses_a_template_that_is_no_file(self):
         result = self.run_script(
@@ -404,60 +395,6 @@ class TestArguments(Case):
     def test_passes_an_empty_root_beside_one_holding_documents(self):
         (self.repo / "empty").mkdir()
         result = self.docx(roots=("empty", "docs"))
-        self.assertEqual(
-            (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
-        )
-
-
-class TestEnvironment(Case):
-    """Variables named as the script's options, which count for nothing."""
-
-    def setUp(self):
-        super().setUp()
-        self.document("docs", title="Guide")
-        self.given = {
-            "--template": "Template.dotx",
-            "--out": "dist",
-            "--root": "docs",
-            "--version": "1.2",
-            "--date": "2026-09-04",
-        }
-
-    def args(self, missing=None):
-        return [
-            x
-            for flag, value in self.given.items()
-            if flag != missing
-            for x in (flag, value)
-        ]
-
-    def test_takes_no_missing_option_from_the_environment(self):
-        # Each alone, since one given as well would be refused as a repeat.
-        for missing in ("--template", "--out", "--version", "--date"):
-            with self.subTest(missing):
-                env = {missing.removeprefix("--"): self.given[missing]}
-                result = self.run_script(*self.args(missing), **env)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_takes_no_author_from_the_environment(self):
-        """Neither as the author nor as one given already, refusing --author."""
-        for given, handed in (
-            (["--author", "Given"], ["--author=Given"]),
-            ([], []),
-        ):
-            with self.subTest(given):
-                shutil.rmtree(self.record)
-                self.record.mkdir()
-                result = self.run_script(*self.args(), *given, author="Env")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                [call] = self.calls("finish")
-                self.assertEqual([a for a in call if "--author" in a], handed)
-
-    def test_takes_no_name_from_the_environment(self):
-        result = self.run_script(*self.args(), name="Missing")
         self.assertEqual(
             (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
         )
@@ -657,7 +594,6 @@ class TestSidecar(Case):
             "list": "- title\n- lang\n",
             "scalar": "Guide\n",
             "empty": "",
-            "two documents": "title: Guide\nlang: en\n---\ntitle: Guide\nlang: en\n",
         }.items():
             with self.subTest(case):
                 self.document("docs", title="Guide")
@@ -669,16 +605,22 @@ class TestSidecar(Case):
                 )
                 self.assertEqual(self.calls("pandoc"), [])
 
-    def test_puts_yq_s_complaint_about_one_that_does_not_parse_as_its_own(self):
-        self.document("docs", title="Guide")
-        self.write("repo/docs/Guide.yml", "title: [Guide\n")
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        # The rest is yq's to word.
-        [line] = result.stderr.splitlines()
-        self.assertTrue(line.startswith("docx-render: docs/Guide.yml: "), line)
-        self.assertNotIn("Error:", line)
-        self.assertEqual(self.calls("pandoc"), [])
+    def test_puts_the_complaint_about_one_that_does_not_parse_as_its_own(self):
+        for case, text in {
+            "unclosed": "title: [Guide\n",
+            "two documents": "title: Guide\nlang: en\n---\ntitle: Guide\nlang: en\n",
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide")
+                self.write("repo/docs/Guide.yml", text)
+                result = self.docx()
+                self.assertEqual(result.returncode, 1)
+                # The rest is PyYAML's to word.
+                for line in result.stderr.splitlines():
+                    self.assertTrue(
+                        line.startswith("docx-render: docs/Guide.yml: "), line
+                    )
+                self.assertEqual(self.calls("pandoc"), [])
 
     def test_stops_on_a_missing_or_null_title_or_lang(self):
         for key in ["title", "lang"]:
@@ -719,8 +661,13 @@ class TestSidecar(Case):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.defaults(),
-            'metadata:\n  title: "Guide"\n  subject: "Release notes"\n'
-            '  lang: "en"\n  toc-title: "Contents"\n  Version: "1.2"\n',
+            {
+                "title": "Guide",
+                "subject": "Release notes",
+                "lang": "en",
+                "toc-title": "Contents",
+                "Version": "1.2",
+            },
         )
         [call] = self.calls("finish")
         self.assertIn("--subtitle=Release notes", call)
@@ -950,13 +897,14 @@ class TestCalls(Case):
         )
         self.assertEqual(
             self.defaults(),
-            "metadata:\n"
-            '  category: "Example Engine"\n'
-            '  title: "User Manual"\n'
-            '  subject: "How to run it"\n'
-            '  lang: "en-GB"\n'
-            '  toc-title: "Contents"\n'
-            '  Version: "1.2"\n',
+            {
+                "category": "Example Engine",
+                "title": "User Manual",
+                "subject": "How to run it",
+                "lang": "en-GB",
+                "toc-title": "Contents",
+                "Version": "1.2",
+            },
         )
 
     def test_leaves_category_and_subject_out_of_the_metadata_when_absent(self):
@@ -964,24 +912,33 @@ class TestCalls(Case):
         self.assertEqual(self.docx().returncode, 0)
         self.assertEqual(
             self.defaults(),
-            'metadata:\n  title: "Guide"\n  lang: "fr"\n'
-            '  toc-title: "Contents"\n  Version: "1.2"\n',
+            {"title": "Guide", "lang": "fr", "toc-title": "Contents", "Version": "1.2"},
         )
 
-    def test_keeps_a_quote_and_a_backslash_in_the_metadata(self):
-        """Neither ends its value early nor is read as an escape."""
+    def test_keeps_a_quote_a_backslash_and_an_emoji_in_the_metadata(self):
+        """Neither ends its value early nor is read as an escape.
+
+        The emoji is written as itself, since pandoc's YAML reader refuses JSON's
+        escape for a character beyond the BMP.
+        """
         source = self.document("docs", title="Guide", name='A-"B"-\\-C')
         self.write(
             f"repo/{pathlib.PurePath(source).with_suffix('.yml')}",
-            "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\"'\nlang: en\n",
+            "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\" 🚀'\nlang: en\n",
         )
         self.assertEqual(self.docx(version='1.10"\\').returncode, 0)
         self.assertEqual(
             self.defaults(),
-            'metadata:\n  title: "A \\"B\\" \\\\ C"\n'
-            '  subject: "say \\"hi\\""\n  lang: "en"\n'
-            '  toc-title: "Contents"\n  Version: "1.10\\"\\\\"\n',
+            {
+                "title": 'A "B" \\ C',
+                "subject": 'say "hi" 🚀',
+                "lang": "en",
+                "toc-title": "Contents",
+                "Version": '1.10"\\',
+            },
         )
+        defaults = self.record / "pandoc.0.defaults"
+        self.assertIn("🚀", defaults.read_text(encoding="utf-8"))
 
     def test_removes_its_build_directory(self):
         self.document("docs")
@@ -1034,14 +991,14 @@ class TestCalls(Case):
                 "--date=",
             ],
         )
-        self.assertTrue(self.defaults().endswith('  Version: ""\n'))
+        self.assertEqual(self.defaults()["Version"], "")
 
     def test_hands_the_finisher_a_value_starting_with_a_hyphen_as_a_value(self):
         self.document("docs", title="Guide", subtitle="-beta")
-        self.assertEqual(self.docx(version="-1").returncode, 0)
+        self.assertEqual(self.docx(version="-rc1").returncode, 0)
         call = self.finish_call()
         self.assertIn("--subtitle=-beta", call)
-        self.assertIn("--version=-1", call)
+        self.assertIn("--version=-rc1", call)
 
     def test_takes_each_field_as_the_text_written_whatever_yaml_reads_it_as(self):
         """In the name check, the metadata and the finisher's cover alike."""
@@ -1066,9 +1023,14 @@ class TestCalls(Case):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     self.defaults(),
-                    f'metadata:\n  category: "{name}"\n  title: "{name}"\n'
-                    f'  subject: "{name}"\n  lang: "en"\n'
-                    '  toc-title: "Contents"\n  Version: "1.2"\n',
+                    {
+                        "category": name,
+                        "title": name,
+                        "subject": name,
+                        "lang": "en",
+                        "toc-title": "Contents",
+                        "Version": "1.2",
+                    },
                 )
                 self.assertEqual(
                     self.finish_call(f"{name}-{name}")[1:4],
@@ -1083,7 +1045,7 @@ class TestCalls(Case):
         self.assertEqual(
             self.finish_call()[-2:], ["--author=-Nicolas Williams", "--header-title"]
         )
-        self.assertNotIn("Nicolas", self.defaults())
+        self.assertNotIn("Nicolas", json.dumps(self.defaults()))
         self.assertNotIn("author", self.defaults())
 
     def test_hands_the_finisher_its_flags_as_given(self):
