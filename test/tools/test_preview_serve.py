@@ -6,7 +6,6 @@ import contextlib
 import http.client
 import io
 import re
-import socket
 import threading
 from unittest import mock
 
@@ -111,53 +110,11 @@ class ArgumentsTest(temp_tree.TempTreeTestCase):
             self.run_usage_error("--root", "/no/such", "--start", "/p/"),
         )
         self.assertIn(
-            "is not a /-rooted path",
-            self.run_usage_error("--root", str(self.root), "--start", "p/"),
-        )
-        self.assertIn(
             "is not a port",
             self.run_usage_error(
                 "--root", str(self.root), "--start", "/p/", "--port", "70000"
             ),
         )
-
-    def test_start_on_another_host_is_a_usage_error(self) -> None:
-        cases = {
-            "//example.com/": "names another host",
-            "/\\example.com/": "names another host",
-            "\\/example.com/": "is not a /-rooted path",
-            "///example.com/": "names another host",
-        }
-        for start, expected in cases.items():
-            with self.subTest(start=start):
-                self.assertIn(
-                    expected,
-                    self.run_usage_error("--root", str(self.root), "--start", start),
-                )
-
-    def test_start_outside_printable_ascii_is_a_usage_error(self) -> None:
-        for start in ("/p/\r\nSet-Cookie: x=1", "/café/"):
-            with self.subTest(start=start):
-                self.assertIn(
-                    "percent-encode it",
-                    self.run_usage_error("--root", str(self.root), "--start", start),
-                )
-
-    def test_start_on_root_itself_is_a_usage_error(self) -> None:
-        for start in ("/", "/?x", "/a/..", "/p\\..\\", "/%2e/", "/%2E"):
-            with self.subTest(start=start):
-                self.assertIn(
-                    "which would redirect to itself",
-                    self.run_usage_error("--root", str(self.root), "--start", start),
-                )
-
-    def test_start_on_this_host_is_accepted(self) -> None:
-        for start in ("/p//q/", "/a/../p/", "/%2e/p/", "/p?x=/../"):
-            with self.subTest(start=start):
-                arguments = preview_serve.parse_arguments(
-                    ["--root", str(self.root), "--start", start]
-                )
-                self.assertEqual(arguments.start, start)
 
     def test_main_serves_until_interrupted(self) -> None:
         server = mock.Mock(server_address=("0.0.0.0", 1234))
@@ -181,25 +138,4 @@ class ArgumentsTest(temp_tree.TempTreeTestCase):
         self.assertEqual(
             stderr.getvalue(),
             f"preview-serve: {self.root} at http://0.0.0.0:1234/\n",
-        )
-
-    def run_main(self, *arguments: str) -> tuple[int, str]:
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
-            status = preview_serve.main(
-                ["--root", str(self.root), "--start", "/p/", *arguments]
-            )
-        return status, stderr.getvalue()
-
-    def test_main_fails_on_a_port_in_use(self) -> None:
-        held = self.enterContext(socket.socket())
-        held.bind(("127.0.0.1", 0))
-        held.listen()
-        port = held.getsockname()[1]
-        status, stderr = self.run_main("--port", str(port))
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            stderr,
-            f"preview-serve: cannot listen on 127.0.0.1:{port}:"
-            " Address already in use\n",
         )

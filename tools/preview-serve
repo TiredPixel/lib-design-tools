@@ -120,18 +120,6 @@ def make_server(
     return http.server.ThreadingHTTPServer((address, port), handler)
 
 
-def resolved_path(start: str) -> str:
-    """The path a browser requests for a Location of ``start``.
-
-    A browser reads ``\\`` as ``/`` and ``%2e`` as ``.``, then removes dot segments, so
-    ``/a/..`` and ``/%2e/`` both reach ``/``.
-    """
-    browser_form = start.replace("\\", "/").replace("%2e", ".").replace("%2E", ".")
-    return urllib.parse.urlsplit(
-        urllib.parse.urljoin("http://host/", browser_form)
-    ).path
-
-
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         formatter_class=cli.UsageFormatter,
@@ -153,25 +141,6 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     arguments = parser.parse_args(argv)
     if not arguments.root.is_dir():
         parser.error(f"--root {arguments.root} is not a directory")
-    if not arguments.start.startswith("/"):
-        parser.error(f"--start {arguments.start} is not a /-rooted path")
-    # send_header checks nothing, so a control character would corrupt the header, and
-    # it encodes the header as Latin-1, so a character above U+00FF fails every request
-    # for / and one from U+0080 goes out as a raw byte rather than percent-encoded.
-    if not (arguments.start.isascii() and arguments.start.isprintable()):
-        parser.error(
-            f"--start {arguments.start!r} holds a character outside printable ASCII;"
-            " percent-encode it"
-        )
-    # A browser reads a Location opening with two of / or \ as another host's, so /
-    # would redirect off the server.
-    leading = arguments.start[:2]
-    if len(leading) == 2 and all(character in "/\\" for character in leading):
-        parser.error(f"--start {arguments.start} names another host")
-    if resolved_path(arguments.start) == "/":
-        parser.error(
-            f"--start {arguments.start} resolves to /, which would redirect to itself"
-        )
     if not 0 <= arguments.port <= 65535:
         parser.error(f"--port {arguments.port} is not a port")
     return arguments
@@ -181,18 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     warnings.simplefilter("error")
 
     arguments = parse_arguments(argv)
-    try:
-        server = make_server(
-            arguments.root.resolve(), arguments.address, arguments.port, arguments.start
-        )
-    except OSError as error:
-        # Some OSErrors, such as one raised without an errno, carry no strerror.
-        print(
-            f"preview-serve: cannot listen on {arguments.address}:{arguments.port}:"
-            f" {error.strerror or error}",
-            file=sys.stderr,
-        )
-        return 1
+    server = make_server(
+        arguments.root.resolve(), arguments.address, arguments.port, arguments.start
+    )
     host, port = server.server_address[:2]
     print(
         f"preview-serve: {arguments.root} at http://{host}:{port}/",
