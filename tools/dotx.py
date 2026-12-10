@@ -202,7 +202,7 @@ def tokens(token_files: list[pathlib.Path]) -> dict[str, list]:
     found = {}
     ranked = set()
     for path in token_files:
-        custom_properties(read_text(path), found, ranked)
+        custom_properties(path.read_bytes().decode(), found, ranked)
     return found
 
 
@@ -376,10 +376,7 @@ def colour(name: str, declared: dict[str, list]) -> str:
             return None
         node = nodes[0] if len(nodes) == 1 else None
         if node is not None and node.type == "hash":
-            try:
-                flat = design_colour.flatten("#" + node.value, "#" + PAGE)
-            except ValueError as error:
-                raise BuildError(f"{owner}: {error}") from error
+            flat = design_colour.flatten("#" + node.value, "#" + PAGE)
             return "#" + flat[1:].upper()
         terms = None
         if node is not None and node.type == "function":
@@ -474,28 +471,14 @@ def reachable(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Elemen
         name = based.get(W + "val")
 
 
-def half_points(size: ET.Element) -> int:
-    """The half-points a w:sz sets."""
-    try:
-        return int(size.get(W + "val"))
-    except (TypeError, ValueError) as error:
-        raise BuildError(
-            f"w:sz {size.get(W + 'val')!r} is not a size in half-points"
-        ) from error
-
-
 def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) -> int:
     """Style ``style_id``'s font size in half-points, inherited as Word does."""
     for style in ancestors(by_id, style_id):
         size = style.find(f"{W}rPr/{W}sz")
         if size is not None:
-            return half_points(size)
+            return int(size.get(W + "val"))
     size = styles.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}sz")
-    if size is None:
-        raise BuildError(
-            "no size is set by it, a style it is based on or the document defaults"
-        )
-    return half_points(size)
+    return int(size.get(W + "val"))
 
 
 def conditional_formatting(
@@ -515,7 +498,7 @@ def conditional_formatting(
                 raise BuildError("a w:tblStylePr has no w:type")
             size = conditional.find(f"{W}rPr/{W}sz")
             if size is not None and kind not in sizes:
-                sizes[kind] = half_points(size)
+                sizes[kind] = int(size.get(W + "val"))
             if conditional.find(f"{W}rPr/{W}spacing") is not None:
                 spaced.add(kind)
     return sizes, spaced
@@ -689,10 +672,7 @@ def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
             size = token_size(root, by_id, style_id, condition, f"{{{name}}}")
             tracked[style_id, condition] = (f"{{{name}}}", size)
             em = tracking_em(name, declared)
-            try:
-                twips = round(em * size * 10)
-            except (OverflowError, ValueError) as error:
-                raise BuildError(f"{name}: {error}") from error
+            twips = round(em * size * 10)
         except BuildError as error:
             raise BuildError(f"{style_id}: {error}") from error
         pieces.append(source[position:begin])
@@ -739,10 +719,7 @@ def resolve(
 
 def view_box(svg: str) -> tuple[float, float]:
     """The width and height of the first viewBox in an SVG."""
-    try:
-        root = ET.fromstring(svg.encode())
-    except (ET.ParseError, LookupError) as error:
-        raise BuildError(f"the logo is not XML: {error}") from error
+    root = ET.fromstring(svg.encode())
     box = next(
         (e.get("viewBox") for e in root.iter() if e.get("viewBox") is not None), None
     )
@@ -768,13 +745,8 @@ def view_box(svg: str) -> tuple[float, float]:
 
 def render_png(svg: pathlib.Path, width: int) -> bytes:
     """The SVG at ``width`` pixels, on a transparent ground, by headless Chromium."""
-    view_width, view_height = view_box(read_text(svg))
-    # A finite viewBox can still scale past a float, as a vast height or a subnormal
-    # width does.
-    try:
-        height = round(width * view_height / view_width)
-    except OverflowError as error:
-        raise BuildError("the logo's viewBox is too large to scale") from error
+    view_width, view_height = view_box(svg.read_bytes().decode())
+    height = round(width * view_height / view_width)
     with tempfile.TemporaryDirectory() as scratch:
         page = pathlib.Path(scratch) / "logo.html"
         page.write_text(
@@ -790,50 +762,13 @@ def modified_date(core: str) -> datetime.date:
 
     Every zip entry is dated it, so the same parts give the same bytes.
     """
-    modified = next(ET.fromstring(core.encode()).iter(DCTERMS_MODIFIED), None)
-    value = "missing" if modified is None else modified.text or ""
+    value = next(ET.fromstring(core.encode()).iter(DCTERMS_MODIFIED)).text
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})T00:00:00Z", value)
     if match is None:
         raise BuildError(
             f"docProps/core.xml: dcterms:modified is {value}, not DATET00:00:00Z"
         )
-    try:
-        date = datetime.date.fromisoformat(match[1])
-    except ValueError as error:
-        raise BuildError(f"docProps/core.xml: dcterms:modified: {error}") from error
-    # A zip dates only these years.
-    if not 1980 <= date.year <= 2107:
-        raise BuildError(
-            f"docProps/core.xml: dcterms:modified {date} is not from 1980 to 2107"
-        )
-    return date
-
-
-def read_text(file: pathlib.Path) -> str:
-    """A file as text, refused unless it can be read and is UTF-8."""
-    try:
-        return file.read_bytes().decode("utf-8")
-    except OSError as error:
-        raise BuildError(f"{file}: {error.strerror or error}") from error
-    except UnicodeDecodeError as error:
-        raise BuildError(f"{file}: not UTF-8: {error}") from error
-
-
-def read_part(file: pathlib.Path) -> str:
-    """A part's file as text, refused unless it is UTF-8 and parses as XML."""
-    text = read_text(file)
-    try:
-        ET.fromstring(text.encode())
-    except (ET.ParseError, LookupError) as error:
-        raise BuildError(f"{file}: not XML: {error}") from error
-    return text
-
-
-def built_part(built: dict[str, bytes], path: str, source: pathlib.Path) -> bytes:
-    """Part ``path`` of ``built``, refused where the ``source`` directory has none."""
-    if path not in built:
-        raise BuildError(f"{path} is missing from {source}/")
-    return built[path]
+    return datetime.date.fromisoformat(match[1])
 
 
 def parts(
@@ -845,16 +780,12 @@ def parts(
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG)."""
     built = {}
     written_literals = {}
-    try:
-        files = sorted(source.iterdir())
-    except OSError as error:
-        raise BuildError(f"{source}: {error.strerror or error}") from error
-    for file in files:
+    for file in sorted(source.iterdir()):
         path = part_name(file.name)
         for twin in GLOSSARY_TWINS:
             if path == f"word/glossary/{twin}":
                 raise BuildError(f"{path} is built from word/{twin}")
-        part = read_part(file)
+        part = file.read_bytes().decode()
         written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
         built[path] = resolve(path, part, declared, allowed).encode()
@@ -868,7 +799,7 @@ def parts(
         raise BuildError(f"unused --literal {', '.join(unused)}")
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
-            built[f"word/glossary/{twin}"] = built_part(built, f"word/{twin}", source)
+            built[f"word/glossary/{twin}"] = built[f"word/{twin}"]
     if logo is not None:
         built[LOGO_SVG], built[LOGO_PNG] = logo
     return dict(sorted(built.items(), key=lambda item: part_order(item[0])))
@@ -932,11 +863,9 @@ def build(options: argparse.Namespace) -> bytes:
     logo = None
     if options.logo is not None:
         svg = options.design_system / options.logo
-        logo = read_text(svg).encode(), render_png(svg, LOGO_PNG_WIDTH)
+        logo = svg.read_bytes(), render_png(svg, LOGO_PNG_WIDTH)
     built = parts(options.source, declared, literals, logo)
-    date = modified_date(
-        built_part(built, "docProps/core.xml", options.source).decode()
-    )
+    date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 
 

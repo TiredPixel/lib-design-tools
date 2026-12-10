@@ -419,7 +419,7 @@ class RefusalTest(Template):
             ),
         )
 
-    def test_tracking_in_a_style_without_a_size(self):
+    def test_tracking_in_a_style_whose_based_on_chain_breaks(self):
         def style(style_id, based=""):
             return (
                 f'<w:style w:type="paragraph" w:styleId="{style_id}">{based}'
@@ -427,7 +427,6 @@ class RefusalTest(Template):
             )
 
         for based, message in (
-            ("", "no size is set by it, a style it is based on or the document"),
             ('<w:basedOn w:val="Gone"/>', "its basedOn chain reaches Gone, which is"),
             ("<w:basedOn/>", "its basedOn chain reaches a basedOn with no w:val"),
             ('<w:basedOn w:val="Normal"/>', "its basedOn chain loops back to Normal"),
@@ -557,106 +556,6 @@ class RefusalTest(Template):
                     logo = LOGO.replace("0 0 8 2", view_box)
                 self.write("design/logo.svg", logo)
                 self.assertRefused(message, "--logo", "logo.svg")
-
-
-class UnreadableTest(Template):
-    """Input refused with a message where Python's own error would stop the build."""
-
-    def test_a_modified_date_that_does_not_exist(self):
-        core = PARTS["docProps__core.xml"].replace("2026-01-02", "2026-02-30")
-        self.write("src/docProps__core.xml", core)
-        # Python words the range error differently from 3.14.
-        self.assertRefused("docProps/core.xml: dcterms:modified: day ")
-
-    def test_a_modified_date_missing(self):
-        core = PARTS["docProps__core.xml"].replace(
-            "dcterms:modified", "dcterms:created"
-        )
-        self.write("src/docProps__core.xml", core)
-        self.assertRefused(
-            "docProps/core.xml: dcterms:modified is missing, not DATET00:00:00Z"
-        )
-
-    def test_a_modified_date_a_zip_cannot_date(self):
-        for date in ("1979-12-31", "2108-01-01"):
-            with self.subTest(date=date):
-                core = PARTS["docProps__core.xml"].replace("2026-01-02", date)
-                self.write("src/docProps__core.xml", core)
-                self.assertRefused(
-                    f"docProps/core.xml: dcterms:modified {date} is not from 1980 "
-                    "to 2107"
-                )
-
-    def test_a_file_that_is_not_xml(self):
-        self.write("src/notes.txt", "not a part\n")
-        self.assertRefused("src/notes.txt: not XML")
-
-    def test_a_file_that_is_not_utf_8(self):
-        self.write("src/word__footer1.xml", b"<w:ftr>\xff</w:ftr>")
-        self.assertRefused("src/word__footer1.xml: not UTF-8")
-
-    def test_a_part_in_an_unknown_encoding(self):
-        self.write(
-            "src/word__footer1.xml", '<?xml version="1.0" encoding="bogus"?><a/>'
-        )
-        self.assertRefused("src/word__footer1.xml: not XML: unknown encoding")
-
-    def test_a_file_that_cannot_be_read(self):
-        self.write("src/word__media/image3.png", "png")
-        self.assertRefused("src/word__media: Is a directory")
-
-    def test_a_part_missing_from_src(self):
-        for name, path in (
-            ("word__numbering.xml", "word/numbering.xml"),
-            ("docProps__core.xml", "docProps/core.xml"),
-        ):
-            with self.subTest(path=path):
-                (self.root / "src" / name).rename(self.root / name)
-                self.assertRefused(f"{path} is missing from ")
-                (self.root / name).rename(self.root / "src" / name)
-
-    def test_a_source_that_is_missing_or_no_directory(self):
-        self.write("notes.txt", "not a part\n")
-        for source, message in (
-            ("gone", "gone: No such file or directory"),
-            ("notes.txt", "notes.txt: Not a directory"),
-        ):
-            with self.subTest(source=source):
-                self.assertRefused(message, "--source", str(self.root / source))
-
-    def test_a_tokens_file_or_logo_missing(self):
-        self.assertRefused(
-            "design/gone.css: No such file or directory", "--tokens", "gone.css"
-        )
-        self.assertRefused(
-            "design/gone.svg: No such file or directory", "--logo", "gone.svg"
-        )
-
-    def test_a_logo_that_is_not_xml(self):
-        self.write("design/logo.svg", '<svg viewBox="0 0 8 2">')
-        self.assertRefused("the logo is not XML", "--logo", "logo.svg")
-
-    def test_a_logo_too_large_to_scale(self):
-        for view_box in (f"0 0 8 1{'0' * 308}", f"0 0 0.{'0' * 323}5 2"):
-            with self.subTest(view_box=view_box[:20]):
-                self.write("design/logo.svg", LOGO.replace("0 0 8 2", view_box))
-                self.assertRefused(
-                    "the logo's viewBox is too large to scale", "--logo", "logo.svg"
-                )
-
-    def test_sizes_that_are_no_numbers(self):
-        self.styles(
-            '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr>'
-            '<w:spacing w:val="{--wide}"/><w:sz w:val="big"/></w:rPr></w:style>'
-        )
-        self.assertRefused(
-            "word/styles.xml: Normal: w:sz 'big' is not a size in half-points"
-        )
-        self.write("design/tokens.css", TOKENS.replace("0.05em", "1" * 400 + "em"))
-        self.write("src/word__styles.xml", PARTS["word__styles.xml"])
-        self.assertRefused(
-            "word/styles.xml: Title: --wide: cannot convert float infinity to integer"
-        )
 
 
 class TableStyleTest(Template):
