@@ -541,7 +541,7 @@ class TestSidecar(Case):
         self.document("docs", title="Guide")
         self.write(
             "repo/docs/Guide.yml",
-            "a: &x Release notes\ntitle: Guide\nsubtitle: *x\nlang: en\n",
+            "title: &x Guide\nsubtitle: *x\nlang: en\n",
         )
         result = self.docx()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -549,13 +549,23 @@ class TestSidecar(Case):
             self.defaults(),
             {
                 "title": "Guide",
-                "subject": "Release notes",
+                "subject": "Guide",
                 "lang": "en",
                 "Version": "1.2",
             },
         )
         [call] = self.calls("finish")
-        self.assertIn("--subtitle=Release notes", call)
+        self.assertIn("--subtitle=Guide", call)
+
+    def test_refuses_a_key_it_does_not_know(self):
+        src = self.document("docs", title="Guide", subtilte="Notes")
+        result = self.docx()
+        meta = pathlib.PurePath(src).with_suffix(".yml")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f"docx-render: {meta}: subtilte: no such key\n"),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_a_name_other_than_category_and_title(self):
         src = self.document("docs", category="Example", title="Guide", name="Guide")

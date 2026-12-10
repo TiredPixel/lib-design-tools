@@ -4,11 +4,12 @@
 A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
 title and lang and, optionally, its category and subtitle, its opening, cover,
 letterhead or none, cover where absent, and contents, true or false, true where absent,
-and its images under <root>/<name>/. pandoc reads each to its JSON AST, which
-tools/docx_filter.py changes, and writes it to DOCX, which tools/docx-finish finishes,
-with --new-page-chapters only after a cover, and tools/ooxml-check checks outside --out;
-it is moved into --out only once checked, so a run that fails leaves the documents
-before it in place. Both are found beside this script, a link to it resolved.
+any other key failing the run, and its images under <root>/<name>/. pandoc reads each to
+its JSON AST, which tools/docx_filter.py changes, and writes it to DOCX, which
+tools/docx-finish finishes, with --new-page-chapters only after a cover, and
+tools/ooxml-check checks outside --out; it is moved into --out only once checked, so a
+run that fails leaves the documents before it in place. Both are found beside this
+script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -199,6 +200,9 @@ def sidecar(meta):
         data = yaml.load(f, Loader=Sidecar)
     if not isinstance(data, dict):
         sys.exit(f"{PROG}: {meta}: not a YAML mapping")
+    for key in data:
+        if key not in (*FIELDS, *CHOICES):
+            sys.exit(f"{PROG}: {meta}: {key}: no such key")
     fields = {}
     for key in FIELDS:
         value = data.get(key)
