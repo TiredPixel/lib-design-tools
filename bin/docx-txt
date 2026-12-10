@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#
+# Writes the text of the Word file FILE, as tools/docx-txt reads it in the
+# image, for git's textconv, which runs it from the root of the repository. The
+# file is piped in, since the service mounts nothing. The image is not built
+# here, since a build's progress would go to stdout with the text: make build
+# builds it.
+set -Eeuo pipefail
+shopt -s inherit_errexit failglob
+
+prog=${0##*/}
+
+usage() {
+    echo "Usage: $prog FILE" >&2
+    exit 2
+}
+
+[ $# -eq 1 ] || usage
+
+# The tool by its path from the root, which in a repository linking this script
+# runs through lib/design-tools.
+dir=$(dirname "$(dirname "$(readlink -f "$0")")")
+tool=.${dir#"$(pwd -P)"}/tools/docx-txt
+exec docker compose --profile test run --rm -T tooling_test "$tool" <"$1"
