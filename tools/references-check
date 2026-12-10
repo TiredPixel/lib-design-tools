@@ -697,10 +697,8 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             parser.error(f"{path} is not a file")
         if path.suffix.lower() not in design_render.HTML_SUFFIXES | {".css"}:
             parser.error(f"{path} is neither HTML nor CSS")
-        try:
-            design_render.served_path(arguments.root, path)
-        except ValueError:
-            parser.error(f"{path} is not inside --root {arguments.root}")
+        # Raises ValueError where the file is not inside --root.
+        design_render.served_path(arguments.root, path)
     # Each root key exempted, with the --unresolved path that named it.
     exempt: dict[str, str] = {}
     for given in arguments.unresolved:

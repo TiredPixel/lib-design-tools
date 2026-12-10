@@ -524,15 +524,18 @@ class MainTest(ReferencesTestCase):
             r"references-check: checked 1 file\(s\): 1 problem\(s\)\n\Z",
         )
 
+    def test_a_file_outside_the_root_is_refused(self) -> None:
+        outside = self.enterContext(tempfile.NamedTemporaryFile(suffix=".html"))
+        with self.assertRaises(ValueError):
+            references_check.main(["--root", str(self.root), outside.name])
+
     def test_usage_errors(self) -> None:
         text = self.write("site/notes.txt", "")
-        outside = self.enterContext(tempfile.NamedTemporaryFile(suffix=".html"))
         page = self.write("site/p.html", "")
         cases = {
             "is not a directory": ["--root", str(page), str(page)],
             "is not a file": ["--root", str(self.root), str(self.root / "no.html")],
             "neither HTML nor CSS": ["--root", str(self.root), str(text)],
-            "is not inside --root": ["--root", str(self.root), outside.name],
             "required": [str(page)],
             "FILE": ["--root", str(self.root)],
         }
