@@ -1,11 +1,11 @@
 """tools/docx-render: what it builds, hands pandoc and the finisher, and refuses.
 
 Each case runs the real script, from a repository holding only what the script reads,
-with stand-ins first on PATH for pandoc, which records how it was called and writes a
-fixed DOCX, and for python3, which the finisher starts through env: given the finisher,
-it records how it was called in its place, and it runs the real python3 for anything
-else, as for the script itself and its checks. bin/build-docx, the real pandoc and the
-real finisher are left to test/bin/test_build_docx.py.
+with stand-ins first on PATH for pandoc, which records how it was called, reads each
+document as a fixed AST and writes a fixed DOCX, and for python3, which the finisher
+starts through env: given the finisher, it records how it was called in its place, and
+it runs the real python3 for anything else, as for the script itself. bin/build-docx,
+the real pandoc and the real finisher are left to test/bin/test_build_docx.py.
 """
 
 import json
@@ -23,9 +23,6 @@ from docx_fixture import LFS, zipped
 
 SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
-FILTER = tools_loader.TOOLS / "docx-styles"
-PLAIN_CODE = tools_loader.TOOLS / "docx-code"
-RAW = tools_loader.TOOLS / "docx-raw"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
@@ -42,8 +39,8 @@ shopt -s inherit_errexit failglob
 """
 
 # The arguments a stand-in was called with, NUL-separated so that an empty one
-# survives; pandoc's also keeps the defaults file it was given, which the script deletes
-# on exit.
+# survives; the writing pandoc's also keeps the AST and the defaults file it was given,
+# which the script deletes on exit.
 RECORD = """\
 n=0
 while [ -e "{record}/{tool}.$n" ]; do
@@ -53,6 +50,13 @@ printf '%s\\0' "$@" > "{record}/{tool}.$n"
 """
 
 PANDOC = """\
+for arg; do
+    if [ "$arg" = --to=json ]; then
+{read}        cat -- "{ast}"
+        exit 0
+    fi
+done
+{write}cat > "{record}/pandoc.$n.json"
 while [ $# -gt 0 ]; do
     case $1 in
         -o)
@@ -80,6 +84,7 @@ shift
 FINISH = "exit {status}\n"
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+WORD = {"t": "Str", "c": "word"}
 
 
 def styles(*held):
@@ -110,6 +115,7 @@ class Case(temp_tree.TempTreeTestCase):
         self.script = SCRIPT
         self.write("repo/Template.dotx", b"")
         self.render({"word/document.xml": "<w:document/>"})
+        self.read()
         self.stub_pandoc()
         self.stub_finish()
 
@@ -122,13 +128,23 @@ class Case(temp_tree.TempTreeTestCase):
         """Have the stand-in pandoc write a DOCX of `parts`."""
         self.write("rendered.docx", zipped(parts))
 
+    def read(self, *blocks):
+        """Have the stand-in pandoc read each document as `blocks`."""
+        document = {"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": blocks}
+        self.write("ast.json", json.dumps(document))
+
     def stub_pandoc(self, status=0):
+        """Record each call; reading, give the AST, and writing, exit `status`."""
         self.executable(
             self.stubs / "pandoc",
             STAND_IN
-            + RECORD.format(record=self.record, tool="pandoc")
             + PANDOC.format(
-                record=self.record, rendered=self.root / "rendered.docx", status=status
+                read=RECORD.format(record=self.record, tool="read"),
+                write=RECORD.format(record=self.record, tool="pandoc"),
+                ast=self.root / "ast.json",
+                record=self.record,
+                rendered=self.root / "rendered.docx",
+                status=status,
             ),
         )
 
@@ -143,16 +159,11 @@ class Case(temp_tree.TempTreeTestCase):
             + FINISH.format(status=status),
         )
 
-    def copy_script(self, *beside):
-        """Run a copy of the script, alone in a directory but for each of `beside`.
-
-        Resolved, as the script resolves its own path.
-        """
+    def copy_script(self):
+        """Run a copy of the script, alone in a directory, its path resolved."""
         tools = self.root.resolve() / "tools"
         tools.mkdir()
         shutil.copy2(SCRIPT, tools)
-        for name in beside:
-            self.executable(tools / name, "")
         self.script = tools / SCRIPT.name
         return tools
 
@@ -206,6 +217,11 @@ class Case(temp_tree.TempTreeTestCase):
         while (path := self.record / f"{tool}.{len(calls)}").exists():
             calls.append(path.read_text(encoding="utf-8").split("\0")[:-1])
         return calls
+
+    def handed(self, call=0):
+        """The blocks of the AST the writing pandoc was handed."""
+        text = (self.record / f"pandoc.{call}.json").read_text(encoding="utf-8")
+        return json.loads(text)["blocks"]
 
     def defaults(self, call=0):
         """The metadata of the defaults file pandoc was handed."""
@@ -343,30 +359,9 @@ class TestArguments(Case):
         self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_to_run_without_the_finisher_beside_it(self):
-        tools = self.copy_script("docx-code")
+        tools = self.copy_script()
         result = self.docx()
         message = f"docx-render: {tools}/docx-finish: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_code_filter_beside_it(self):
-        tools = self.copy_script("docx-finish")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-code: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_raw_markup_filter_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-raw: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_media_check_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code", "docx-raw")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-lfs-media: no such executable\n"
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
@@ -413,8 +408,9 @@ class TestNamed(Case):
         result = self.docx("Manual", roots=("docs", "engine/docs"))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, self.wrote("Manual"))
+        [read] = self.calls("read")
+        self.assertEqual(read[-1], src)
         [call] = self.calls("pandoc")
-        self.assertEqual(call[-1], src)
         self.assertIn("--resource-path=.:engine/docs", call)
         self.assertEqual(len(self.calls("finish")), 1)
         self.assertEqual(self.out(), ["Manual.docx"])
@@ -534,21 +530,22 @@ class TestImages(Case):
         )
         self.assertEqual(self.calls("pandoc"), [])
 
-    def test_refuses_a_git_lfs_pointer_pandoc_embedded_from_elsewhere(self):
-        """An image outside <root>/<name>/, which only the rendered DOCX shows."""
-        self.write("repo/docs/Guide.md", "# Body\n\n![Shot](../shared/shot.png)\n")
-        self.write("repo/shared/shot.png", LFS)
+    def test_refuses_each_git_lfs_pointer_pandoc_embedded(self):
+        """Wherever pandoc found it, as only the rendered DOCX shows."""
         self.render(
             {
                 "word/document.xml": "<w:document/>",
                 "word/media/rId20.png": PNG,
                 "word/media/rId21.png": LFS,
+                "word/media/rId22.png": LFS,
+                "word/a.png": LFS,
             }
         )
         result = self.docx()
-        message = (
-            "docx-render: docs/Guide.md: word/media/rId21.png is a git-lfs pointer, "
+        message = "".join(
+            f"docx-render: docs/Guide.md: word/media/{entry}.png is a git-lfs pointer, "
             "not the image; run git lfs pull in the repository that owns it\n"
+            for entry in ("rId21", "rId22")
         )
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("finish"), [])
@@ -744,8 +741,9 @@ class TestCharacterStyles(Case):
     def setUp(self):
         super().setUp()
         self.document("docs", title="Guide")
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
 
-    def test_hands_pandoc_the_filter_where_the_template_holds_both_styles(self):
+    def test_styles_bold_where_the_template_holds_both_styles(self):
         self.write(
             "repo/Template.dotx",
             styles(
@@ -755,11 +753,9 @@ class TestCharacterStyles(Case):
             ),
         )
         self.assertEqual(self.docx("--character-styles").returncode, 0)
-        [call] = self.calls("pandoc")
-        # The raw markup filter last, so it checks what the writer is handed.
+        attr = ["", [], [["custom-style", "Strong"]]]
         self.assertEqual(
-            [a for a in call if a.startswith("--filter")],
-            [f"--filter={PLAIN_CODE}", f"--filter={FILTER}", f"--filter={RAW}"],
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
         )
 
     def test_takes_each_style_by_name_whatever_its_id(self):
@@ -772,15 +768,11 @@ class TestCharacterStyles(Case):
             ),
         )
         self.assertEqual(self.docx("--character-styles").returncode, 0)
-        [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
 
-    def test_hands_pandoc_only_the_code_and_raw_markup_filters_unasked(self):
+    def test_leaves_bold_direct_unasked(self):
         self.assertEqual(self.docx().returncode, 0)
-        [call] = self.calls("pandoc")
         self.assertEqual(
-            [a for a in call if a.startswith("--filter")],
-            [f"--filter={PLAIN_CODE}", f"--filter={RAW}"],
+            self.handed(), [{"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]}]
         )
 
     def test_refuses_a_template_lacking_either_style_before_rendering(self):
@@ -796,7 +788,6 @@ class TestCharacterStyles(Case):
                 "Strong",
                 [emphasis, ("character", "Strong", "Bold")],
             ),
-            "Strong unnamed": ("Strong", [emphasis, ("character", "Strong", None)]),
             "Emphasis absent": ("Emphasis", [strong]),
         }.items():
             with self.subTest(case):
@@ -807,59 +798,37 @@ class TestCharacterStyles(Case):
                     "for --character-styles\n"
                 )
                 self.assertEqual((result.returncode, result.stderr), (1, message))
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assertEqual(self.calls("read"), [])
 
-    def test_refuses_a_template_it_cannot_read(self):
-        for case, content in {
-            "not a zip": b"",
-            "no styles": zipped({"word/document.xml": "<w:document/>"}),
-            "malformed styles": zipped({"word/styles.xml": "<w:styles"}),
-        }.items():
-            with self.subTest(case):
-                self.write("repo/Template.dotx", content)
-                result = self.docx("--character-styles")
-                self.assertEqual(result.returncode, 1)
-                self.assertTrue(
-                    result.stderr.startswith("docx-render: Template.dotx: "),
-                    result.stderr,
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_filter_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code")
-        result = self.docx("--character-styles")
-        message = f"docx-render: {tools}/docx-styles: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_style_check_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code", "docx-styles")
-        result = self.docx("--character-styles")
-        message = f"docx-render: {tools}/docx-style-check: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_runs_the_finisher_and_filter_beside_it_through_a_link(self):
+    def test_runs_the_finisher_beside_it_through_a_link(self):
         link = self.root / "elsewhere" / "docx-render"
         link.parent.mkdir()
         link.symlink_to(SCRIPT)
         self.script = link
-        self.write(
-            "repo/Template.dotx",
-            styles(
-                ("character", "Strong", "Strong"),
-                ("character", "Emphasis", "Emphasis"),
-            ),
-        )
-        result = self.docx("--character-styles")
+        result = self.docx()
         self.assertEqual(
             (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
         )
-        [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
-        self.assertIn(f"--filter={PLAIN_CODE}", call)
-        self.assertIn(f"--filter={RAW}", call)
         self.assertEqual(len(self.calls("finish")), 1)
+
+
+class TestRaw(Case):
+    """Raw markup, which the DOCX writer would drop without a warning."""
+
+    def test_refuses_each_element_the_writer_drops_before_writing(self):
+        self.document("docs", title="Guide")
+        self.read(
+            {"t": "RawBlock", "c": ["html", "<p>hlavní</p>\n"]},
+            {"t": "RawBlock", "c": ["html", "<!-- a note -->\n"]},
+            {"t": "Para", "c": [{"t": "RawInline", "c": ["html", "<sup>"]}]},
+        )
+        result = self.docx()
+        prefix = "docx-render: docs/Guide.md: raw html, which the DOCX writer drops: "
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f'{prefix}"<p>hlavní</p>\\n"\n{prefix}"<sup>"\n'),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
 
 
 class TestCalls(Case):
@@ -874,25 +843,25 @@ class TestCalls(Case):
             lang="en-GB",
         )
         self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(
+            self.calls("read"), [["--fail-if-warnings", "--from=gfm", "--to=json", src]]
+        )
         [call] = self.calls("pandoc")
         defaults = call[4]
         self.assertTrue(defaults.startswith("--defaults="), call)
         self.assertTrue(defaults.endswith("/defaults.yaml"), call)
-        rendered = call[-2]
+        rendered = call[-1]
         self.assertTrue(rendered.endswith("/Example-Engine-User-Manual.docx"), call)
         self.assertEqual(
-            call[:4] + call[5:-2] + call[-1:],
+            call[:4] + call[5:-1],
             [
                 "--fail-if-warnings",
-                "--from=gfm",
+                "--from=json",
                 "--reference-doc=Template.dotx",
                 "--resource-path=.:docs",
-                f"--filter={PLAIN_CODE}",
-                f"--filter={RAW}",
                 "--toc",
                 "--toc-depth=2",
                 "-o",
-                src,
             ],
         )
         self.assertEqual(

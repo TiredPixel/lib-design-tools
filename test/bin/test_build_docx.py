@@ -667,16 +667,13 @@ class EndToEndTest(Repository):
             DOCUMENT + '\n<div lang="de">\nNicht getrennt.\n</div>\n',
         )
         result = self.build(*VERSION)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, b"")
-        # pandoc's report of the failed filter, after it, is pandoc's to word.
-        stderr = result.stderr.decode()
-        self.assertTrue(
-            stderr.startswith(
-                "docx-raw: raw html, which the DOCX writer drops: "
-                '"<div lang=\\"de\\">\\nNicht getrennt.\\n</div>\\n"\n'
-            ),
-            stderr,
+        message = (
+            "docx-render: docs/Example-Guide.md: raw html, which the DOCX writer "
+            'drops: "<div lang=\\"de\\">\\nNicht getrennt.\\n</div>\\n"\n'
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr.decode()),
+            (1, b"", message),
         )
 
     def test_renders_html_comments_as_nothing(self):

@@ -1,0 +1,167 @@
+"""tools/docx_filter.py, the AST transforms tools/docx-render applies."""
+
+import unittest
+
+import docx_filter
+
+WORD = {"t": "Str", "c": "word"}
+
+
+def element(tag, *content):
+    return {"t": tag, "c": list(content)}
+
+
+def span(style, *inlines):
+    return {"t": "Span", "c": [["", [], [["custom-style", style]]], list(inlines)]}
+
+
+def link(*inlines):
+    return {"t": "Link", "c": [["", [], []], list(inlines), ["u", ""]]}
+
+
+def code_block(classes):
+    return {"t": "CodeBlock", "c": [["listing", classes, [["a", "b"]]], "x = 1"]}
+
+
+def raw(tag, raw_format, text):
+    return {"t": tag, "c": [raw_format, text]}
+
+
+def transformed(node, character_styles=True):
+    return docx_filter.transform(node, character_styles)[0]
+
+
+def refused(node):
+    return docx_filter.transform(node, character_styles=True)[1]
+
+
+class TestCode(unittest.TestCase):
+    def test_drops_a_code_block_s_classes_and_keeps_the_rest(self):
+        self.assertEqual(
+            transformed(code_block(["python", "numberLines"])), code_block([])
+        )
+
+    def test_leaves_inline_code_as_it_is(self):
+        node = element("Para", {"t": "Code", "c": [["", ["python"], []], "x"]})
+        self.assertEqual(transformed(node), node)
+
+
+class TestCharacterStyles(unittest.TestCase):
+    def test_makes_bold_and_italic_spans_in_their_styles(self):
+        node = element("Para", element("Strong", WORD), element("Emph", WORD))
+        self.assertEqual(
+            transformed(node),
+            element("Para", span("Strong", WORD), span("Emphasis", WORD)),
+        )
+
+    def test_leaves_bold_and_italic_direct_unasked(self):
+        node = element("Para", element("Strong", WORD), element("Emph", WORD))
+        self.assertEqual(transformed(node, character_styles=False), node)
+
+    def test_leaves_bold_or_italic_beside_another_styled_inline_direct(self):
+        # pandoc gives a run only its innermost character style, so styling either would
+        # lose the other's look.
+        for case, node in {
+            "bold link": element("Strong", link(WORD)),
+            "link bold": link(element("Strong", WORD)),
+            "bold code": element("Strong", {"t": "Code", "c": [["", [], []], "x"]}),
+            "bold italic link": element("Strong", element("Emph", link(WORD))),
+            "italic in a styled span": span("Other", element("Emph", WORD)),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(transformed(node), node)
+
+    def test_styles_the_bold_where_bold_and_italic_meet(self):
+        # pandoc adds the italic left direct to the Strong style.
+        for case, (node, expected) in {
+            "bold italic": (
+                element("Strong", element("Emph", WORD)),
+                span("Strong", element("Emph", WORD)),
+            ),
+            "italic bold": (
+                element("Emph", WORD, element("Strong", WORD)),
+                element("Emph", WORD, span("Strong", WORD)),
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(transformed(node), expected)
+
+    def test_styles_a_footnote_apart_from_the_text_around_its_reference(self):
+        # pandoc writes a note's text with none of the run properties around it.
+        node = element(
+            "Strong",
+            WORD,
+            element("Note", element("Para", element("Emph", WORD), link(WORD))),
+        )
+        self.assertEqual(
+            transformed(node),
+            span(
+                "Strong",
+                WORD,
+                element("Note", element("Para", span("Emphasis", WORD), link(WORD))),
+            ),
+        )
+
+
+class TestRaw(unittest.TestCase):
+    def test_refuses_each_raw_html_block_and_inline(self):
+        node = [
+            raw("RawBlock", "html", "<div>\n"),
+            element("Para", WORD, raw("RawInline", "html", "<br>")),
+        ]
+        self.assertEqual(refused(node), [("html", "<div>\n"), ("html", "<br>")])
+
+    def test_passes_html_holding_only_comments_and_whitespace(self):
+        node = [
+            raw("RawBlock", "html", "<!--\na\n--> <!-- b -->\n"),
+            element("Para", raw("RawInline", "html", "<!-->")),
+            raw("RawBlock", "html", "<!-- c --!>\n"),
+        ]
+        self.assertEqual(refused(node), [])
+
+    def test_refuses_html_holding_a_comment_and_anything_else(self):
+        node = [
+            raw("RawBlock", "html", "<!-- a --> <b>x</b>\n"),
+            raw("RawBlock", "html", "<!-- unclosed\n"),
+            # The comment ends where HTML5 ends it, leaving the text after it.
+            raw("RawBlock", "html", "<!-->\nLost?\n-->\n"),
+        ]
+        self.assertEqual(
+            [text for _, text in refused(node)],
+            ["<!-- a --> <b>x</b>\n", "<!-- unclosed\n", "<!-->\nLost?\n-->\n"],
+        )
+
+    def test_passes_openxml_which_the_writer_keeps(self):
+        self.assertEqual(refused(raw("RawInline", "openxml", "<w:br/>")), [])
+
+    def test_refuses_a_comment_in_any_other_format(self):
+        node = raw("RawInline", "html5", "<!-- x -->")
+        self.assertEqual(refused(node), [("html5", "<!-- x -->")])
+
+
+class TestWalk(unittest.TestCase):
+    def test_reaches_every_element_wherever_it_stands(self):
+        def nested(*blocks):
+            return element("BulletList", [element("Note", *blocks)])
+
+        node = nested(
+            code_block(["sh"]),
+            element("Para", element("Emph", WORD), raw("RawInline", "html", "<i>")),
+        )
+        document, dropped = docx_filter.transform(node, character_styles=True)
+        self.assertEqual(
+            document,
+            nested(
+                code_block([]),
+                element(
+                    "Para", span("Emphasis", WORD), raw("RawInline", "html", "<i>")
+                ),
+            ),
+        )
+        self.assertEqual(dropped, [("html", "<i>")])
+
+    def test_reads_a_metadata_key_named_t_as_a_key(self):
+        meta = {"t": {"t": "MetaInlines", "c": [element("Strong", WORD)]}}
+        self.assertEqual(
+            transformed(meta), {"t": {"t": "MetaInlines", "c": [span("Strong", WORD)]}}
+        )

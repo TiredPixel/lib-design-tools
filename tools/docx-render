@@ -3,10 +3,10 @@
 
 A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
 title and lang and, optionally, its category and subtitle, and its images under
-<root>/<name>/. pandoc renders each and tools/docx-finish finishes it outside --out, and
-it is moved into --out only once finished, so a run that fails leaves the documents
-before it in place. The finisher, the filters and the checks are found beside this
-script, a link to it resolved.
+<root>/<name>/. pandoc reads each to its JSON AST, which tools/docx_filter.py changes,
+and writes it to DOCX, which tools/docx-finish finishes outside --out; it is moved into
+--out only once finished, so a run that fails leaves the documents before it in place.
+The finisher is found beside this script, a link to it resolved.
 """
 
 import argparse
@@ -21,8 +21,11 @@ import subprocess
 import sys
 import tempfile
 import warnings
+import xml.etree.ElementTree as ET
+import zipfile
 
 import cli
+import docx_filter
 import yaml
 
 PROG = "docx-render"
@@ -40,6 +43,7 @@ FINISH_FLAGS = (
 # though it were an image.
 LFS = b"version https://git-lfs.github.com/spec/"
 VALUED = ("--template", "--out", "--root", "--version", "--date", "--author")
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 class Sidecar(yaml.SafeLoader):
@@ -168,6 +172,42 @@ def assert_real_files(directory):
                     )
 
 
+def refuse(problems):
+    """Report each of `problems`, then exit 1 where there was any."""
+    problems = list(problems)
+    for problem in problems:
+        print(f"{PROG}: {problem}", file=sys.stderr)
+    if problems:
+        sys.exit(1)
+
+
+def missing_style(template):
+    """The first of Strong and Emphasis the template holds no character style named.
+
+    pandoc finds a span's style by name, whatever its id, and adds an empty style where
+    the template holds none of that name, so bold and italic would be lost unseen.
+    """
+    with zipfile.ZipFile(template) as z:
+        styles = ET.fromstring(z.read("word/styles.xml"))
+    held = {
+        name.get(f"{W}val")
+        for style in styles.iter(f"{W}style")
+        if style.get(f"{W}type") == "character"
+        for name in style.iterfind(f"{W}name")
+    }
+    return next((s for s in ("Strong", "Emphasis") if s not in held), None)
+
+
+def pointers(docx):
+    """The images in `docx` that are git-lfs pointers, wherever pandoc found them."""
+    with zipfile.ZipFile(docx) as z:
+        return [
+            entry
+            for entry in z.namelist()
+            if entry.startswith("word/media/") and z.read(entry).startswith(LFS)
+        ]
+
+
 def sidecar(meta, root):
     """The sidecar `meta`'s fields, each the text written, an absent one empty."""
     if not os.path.isfile(meta):
@@ -233,25 +273,41 @@ def build_one(arguments, build, built_from, root, name):
     defaults.write_text(
         json.dumps({"metadata": metadata}, ensure_ascii=False), encoding="utf-8"
     )
-    styles = ["docx-styles"] if arguments.character_styles else []
-    # docx-raw last, so it checks what the writer is handed.
-    filters = [f"--filter={HERE / f}" for f in ["docx-code", *styles, "docx-raw"]]
+    read = run(
+        "pandoc",
+        "--fail-if-warnings",
+        "--from=gfm",
+        "--to=json",
+        src,
+        stdout=subprocess.PIPE,
+    )
+    document, refused = docx_filter.transform(
+        json.loads(read.stdout), arguments.character_styles
+    )
+    refuse(
+        f"{src}: raw {raw_format}, which the DOCX writer drops: "
+        + json.dumps(text, ensure_ascii=False)
+        for raw_format, text in refused
+    )
     rendered = build / f"{name}.docx"
     run(
         "pandoc",
         "--fail-if-warnings",
-        "--from=gfm",
+        "--from=json",
         f"--reference-doc={arguments.template}",
         f"--resource-path=.:{root}",
         f"--defaults={defaults}",
-        *filters,
         "--toc",
         "--toc-depth=2",
         "-o",
         rendered,
-        src,
+        input=json.dumps(document).encode(),
     )
-    run(HERE / "docx-lfs-media", f"--prog={PROG}", "--", rendered, src)
+    refuse(
+        f"{src}: {entry} is a git-lfs pointer, not the image; run git lfs pull in the "
+        "repository that owns it"
+        for entry in pointers(rendered)
+    )
     # Each value joined to its option, so one opening with a hyphen stays a value.
     author = [] if arguments.author is None else [f"--author={arguments.author}"]
     run(
@@ -291,12 +347,15 @@ def main(argv=None):
     for root in roots:
         if not os.path.isdir(root):
             sys.exit(f"{PROG}: {root}: no such directory")
-    styles = ["docx-styles", "docx-style-check"] if arguments.character_styles else []
-    for tool in ["docx-finish", "docx-code", *styles, "docx-raw", "docx-lfs-media"]:
-        if not os.access(HERE / tool, os.X_OK):
-            sys.exit(f"{PROG}: {HERE / tool}: no such executable")
+    if not os.access(HERE / "docx-finish", os.X_OK):
+        sys.exit(f"{PROG}: {HERE / 'docx-finish'}: no such executable")
     if arguments.character_styles:
-        run(HERE / "docx-style-check", f"--prog={PROG}", "--", arguments.template)
+        style = missing_style(arguments.template)
+        if style is not None:
+            sys.exit(
+                f"{PROG}: {arguments.template}: no character style named {style}, for "
+                "--character-styles"
+            )
 
     built_from = {}
     with tempfile.TemporaryDirectory() as build:
