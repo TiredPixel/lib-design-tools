@@ -55,17 +55,13 @@ starting where Word would number it, stops the run.
 """
 
 import argparse
-import contextlib
 import datetime
-import lzma
 import os
 import posixpath
 import re
 import warnings
 import xml.dom.minidom
 import zipfile
-import zlib
-from xml.parsers.expat import ExpatError
 
 import cli
 
@@ -304,47 +300,10 @@ def root_prefix(root, uri, default, clash):
     return default
 
 
-def read_zip(path):
-    """A package's part names, in order, and each part's bytes.
-
-    A name held twice stops the run, since only one of its entries could be read or
-    written back.
-    """
-    try:
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            data = {n: z.read(n) for n in names}
-    # A file that cannot be read, or a bzip2 entry that is corrupt, which raises an
-    # OSError with no errno and so no strerror.
-    except OSError as e:
-        fail(f"{path}: {e.strerror or e}")
-    # A corrupt, encrypted or unsupported entry, one whose name is flagged as UTF-8 but
-    # is not, as well as a file no zip at all.
-    except (
-        zipfile.BadZipFile,
-        UnicodeDecodeError,
-        zlib.error,
-        lzma.LZMAError,
-        RuntimeError,
-        NotImplementedError,
-    ) as e:
-        fail(f"{path}: {e}")
-    # An entry whose data the file ends before, which zipfile raises with no message.
-    except EOFError as e:
-        fail(f"{path}: {str(e) or 'an entry ends before its data does'}")
-    if len(data) != len(names):
-        twice = next(n for n in names if names.count(n) > 1)
-        fail(f"{path} holds {twice} twice")
-    return names, data
-
-
-def serialise(doc, name):
+def serialise(doc):
     """A rewritten part's bytes, parsed back first so a defect stops the run here."""
     data = doc.toxml(encoding="UTF-8", standalone=True)
-    try:
-        xml.dom.minidom.parseString(data)
-    except ExpatError as e:
-        fail(f"{name} would not be well-formed: {e}")
+    xml.dom.minidom.parseString(data)
     return data
 
 
@@ -353,19 +312,21 @@ class Package:
 
     def __init__(self, path):
         self.path = path
-        self.names, self.data = read_zip(path)
+        with zipfile.ZipFile(path) as z:
+            self.names = z.namelist()
+            self.data = {n: z.read(n) for n in self.names}
+        # Only one entry of a name held twice could be read or written back, and
+        # zipfile reads the last without complaint.
+        if len(self.data) != len(self.names):
+            twice = next(n for n in self.names if self.names.count(n) > 1)
+            fail(f"{path} holds {twice} twice")
         self.docs = {}
         self.touched = set()
 
     def part(self, name):
         """The part `name`, parsed, its namespace prefixes as written."""
         if name not in self.docs:
-            if name not in self.data:
-                fail(f"{self.path} has no {name}")
-            try:
-                self.docs[name] = xml.dom.minidom.parseString(self.data[name])
-            except ExpatError as e:
-                fail(f"{self.path}: {name}: not well-formed: {e}")
+            self.docs[name] = xml.dom.minidom.parseString(self.data[name])
         return self.docs[name]
 
     def add(self, name, data, kind):
@@ -388,31 +349,25 @@ class Package:
         self.touched.add(CONTENT_TYPES)
 
     def write(self):
-        """The package written over its file, [Content_Types].xml first."""
+        """The package written over its file, [Content_Types].xml first.
+
+        Written beside it and moved over it, so a run that fails leaves it as it was,
+        and removes what it wrote. A file in the way that it cannot open is not the
+        run's, so it is left alone.
+        """
         for name in self.names:
             if name in self.touched:
-                self.data[name] = serialise(self.docs[name], name)
+                self.data[name] = serialise(self.docs[name])
         order = [CONTENT_TYPES, *(n for n in self.names if n != CONTENT_TYPES)]
-        # Written beside the input and moved over it, so a run that fails leaves the
-        # input as it was and nothing of the run's beside it. A file of that name the
-        # run cannot open for writing is left alone, as the run did not make it, and a
-        # failure to remove the one it opened is passed over, since the failure that
-        # took the run there is the one to report.
         tmp = self.path + ".tmp"
-        opened = False
+        z = zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED)
         try:
-            with open(tmp, "wb") as f:
-                opened = True
-                with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
-                    for n in order:
-                        z.writestr(n, self.data[n])
+            with z:
+                for n in order:
+                    z.writestr(n, self.data[n])
             os.replace(tmp, self.path)
-        except BaseException as e:
-            if opened:
-                with contextlib.suppress(OSError):
-                    os.remove(tmp)
-            if isinstance(e, OSError):
-                fail(f"{self.path if opened else tmp}: {e.strerror or e}")
+        except BaseException:
+            os.remove(tmp)
             raise
 
 
@@ -505,10 +460,7 @@ def cover_body(glossary):
     ]
     if len(found) != 1:
         fail(f"template has {len(found)} cover pages, not 1")
-    body = child(found[0], "docPartBody")
-    if body is None:
-        fail("template's cover page has no body")
-    return body
+    return child(found[0], "docPartBody")
 
 
 def binding(sdt):
@@ -673,9 +625,7 @@ def check_relationships(body, rels):
                     f"template's cover names {a.value} by {a.name}, a relationship "
                     "docx-finish cannot carry into the document"
                 )
-            rel = rels.get(a.value)
-            if rel is None:
-                fail(f"template's glossary has no relationship {a.value}")
+            rel = rels[a.value]
             if rel.getAttribute("Type") != IMAGE_REL:
                 fail(f"template's cover embeds {a.value}, which is not an image")
             if rel.getAttribute("TargetMode") == "External":
@@ -763,8 +713,6 @@ def declare(root, needed, ignorable):
 
 def cover(template, values, line):
     """The template's cover, checked and filled in, and the glossary's relationships."""
-    if GLOSSARY not in template.data:
-        fail("template has no building blocks, so no cover")
     body = cover_body(template.part(GLOSSARY))
     last = next(
         (c for c in reversed(body.childNodes) if c.nodeType == c.ELEMENT_NODE), None
@@ -802,7 +750,7 @@ def place_opening(out, template, source, body, rels, stem, stories):
     needed, ignorable = declarations(body)
     doc = out.part(DOCUMENT)
     doc_body = child(doc.documentElement, "body")
-    toc = None if doc_body is None else child(doc_body, "sdt")
+    toc = child(doc_body, "sdt")
     if toc is None:
         fail(f"{out.path} has no table of contents, so no title block to replace")
     while doc_body.firstChild is not toc:
@@ -841,11 +789,6 @@ def carry_images(out, template, source, body, rels, stem):
                     posixpath.join(posixpath.dirname(source), target)
                 )
             )
-            if part not in template.data:
-                fail(
-                    f"template's glossary relationship {old} targets {part}, "
-                    "which it lacks"
-                )
             if part not in media:
                 ext = posixpath.splitext(part)[1]
                 # Part names match whatever their case.
@@ -872,13 +815,6 @@ def carry_images(out, template, source, body, rels, stem):
     out.touched |= {DOCUMENT_RELS, CONTENT_TYPES}
 
 
-def integer_id(value, what):
-    try:
-        return int(value)
-    except ValueError:
-        fail(f"{what} whose id is {value!r}")
-
-
 def is_drawing_id(e):
     return e.localName in ("docPr", "cNvPr") and e.hasAttribute("id")
 
@@ -894,7 +830,7 @@ def number_drawings(body, stories):
     its picture's cNvPr that share an id still do.
     """
     used = {
-        integer_id(e.getAttribute("id"), "the document has a drawing")
+        int(e.getAttribute("id"))
         for story in stories
         for e in walk(story.documentElement)
         if is_drawing_id(e)
@@ -914,7 +850,7 @@ def number_drawings(body, stories):
 def number_bookmarks(body, stories):
     """Each of the cover's bookmarks given an id no bookmark in `stories` uses."""
     used = {
-        integer_id(e.getAttributeNS(W, "id"), "the document has a bookmark")
+        int(e.getAttributeNS(W, "id"))
         for story in stories
         for e in walk(story.documentElement)
         if is_bookmark(e)
@@ -922,7 +858,7 @@ def number_bookmarks(body, stories):
     next_id = max(used, default=-1) + 1
     fresh = {}
     for e in [e for e in walk(body) if is_bookmark(e)]:
-        old = integer_id(e.getAttributeNS(W, "id"), "template's cover has a bookmark")
+        old = int(e.getAttributeNS(W, "id"))
         if old not in fresh:
             fresh[old] = str(next_id)
             next_id += 1
@@ -958,26 +894,16 @@ def tie_heading_numbers(styles, numbering, new_page):
     """
     root = numbering.documentElement
     abstract = next(
-        (
-            a
-            for a in children(root, "abstractNum")
-            if any(val(link) == HEADING_NUMBERS for link in children(a, "styleLink"))
-        ),
-        None,
+        a
+        for a in children(root, "abstractNum")
+        if any(val(link) == HEADING_NUMBERS for link in children(a, "styleLink"))
     )
-    if abstract is None:
-        fail(f"template has no {HEADING_NUMBERS} list")
     abstract_id = abstract.getAttributeNS(W, "abstractNumId")
     num = next(
-        (
-            n
-            for n in children(root, "num")
-            if any(val(a) == abstract_id for a in children(n, "abstractNumId"))
-        ),
-        None,
+        n
+        for n in children(root, "num")
+        if any(val(a) == abstract_id for a in children(n, "abstractNumId"))
     )
-    if num is None:
-        fail(f"no numbering instance uses {HEADING_NUMBERS}")
     num_id = num.getAttributeNS(W, "numId")
 
     levels = {}
@@ -1112,14 +1038,9 @@ def drop_token_styles(styles, defined, parts):
 
 
 def as_int(element, local, what, default=None):
-    """`element`'s child `local`'s w:val as a number, or `default` where it has none.
-
-    Without a default, a missing child stops the run, as does a value no number.
-    """
+    """`element`'s child `local`'s w:val as a number, or `default` where it has none."""
     found = child(element, local)
     if found is None:
-        if default is None:
-            fail(f"{what} has no {local}")
         return default
     value = val(found)
     if not re.fullmatch(r"[0-9]+", value):
@@ -1343,8 +1264,6 @@ def restyle_lists(out, stories, styles, numbering):
             ilvl = as_int(numpr, "ilvl", what)
             prefix = child(numpr, "ilvl").getAttributeNodeNS(W, "val").prefix
             lvl = lists.level(num_id, ilvl)
-            if lvl is None:
-                fail(f"{what} names list {num_id} level {ilvl}, which numbering lacks")
             kind = list_kind(lvl, ilvl)
             item = f"{name}: the list item {text_of(p)!r}"
             replaced.add(num_id)
@@ -1515,8 +1434,6 @@ def fill_field(nodes, sep, end, value, what):
     """The `what` field shows `value` between `nodes[sep]` and `nodes[end]`."""
     if end is None:
         fail(f"the header's {what} field never ends")
-    if sep is None:
-        fail(f"the header's {what} field has no shown text")
     result = nodes[sep + 1 : end]
     texts = [e for e in result if is_element(e, "t")]
     if texts:

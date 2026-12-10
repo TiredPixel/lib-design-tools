@@ -129,28 +129,23 @@ class Case(temp_tree.TempTreeTestCase):
         self.out = str(self.root / "out.docx")
         self.template = str(self.root / "template.dotx")
 
-    def args(self, **kw):
-        """The command line finishing the files, as tools/docx-render gives it."""
-        return argparse.Namespace(
-            **{
-                "input": self.out,
-                "template": self.template,
-                "category": "Example Engine",
-                "title": "User Manual",
-                "subtitle": "How to run it",
-                "version": "1.2",
-                "date": "2026-09-04",
-                "list_styles": False,
-                "author": None,
-                **FLAGS,
-                **kw,
-            }
-        )
-
     def finish(self, template=None, output=None, **kw):
         write(self.template, template or template_parts())
         write(self.out, output or output_parts())
-        finish.finish(self.args(**kw))
+        args = {
+            "category": "Example Engine",
+            "title": "User Manual",
+            "subtitle": "How to run it",
+            "version": "1.2",
+            "date": "2026-09-04",
+            "list_styles": False,
+            "author": None,
+            **FLAGS,
+            **kw,
+        }
+        finish.finish(
+            argparse.Namespace(input=self.out, template=self.template, **args)
+        )
 
     def read(self, name):
         with zipfile.ZipFile(self.out) as z:
@@ -716,16 +711,6 @@ class TestHeadingNumbers(Case):
             ]
             self.assertEqual(e.getAttributeNS(finish.W, "val"), value)
 
-    def test_refuses_a_template_without_the_list(self):
-        numbering = numbering_xml(link="SomethingElse")
-        self.refuses("no HeadingNumbers list", output=output_parts(numbering=numbering))
-
-    def test_refuses_a_list_nothing_uses(self):
-        numbering = numbering_xml().replace(
-            '<w:num w:numId="3"><w:abstractNumId w:val="2" /></w:num>', ""
-        )
-        self.refuses("no numbering instance", output=output_parts(numbering=numbering))
-
     def test_refuses_a_list_that_does_not_number_chapters(self):
         numbering = numbering_xml(levels=lvl(1, "Heading2"))
         self.refuses(
@@ -851,12 +836,6 @@ class TestHeaderTitle(Case):
             '<w:r><w:fldChar w:fldCharType="end"/></w:r>', ""
         )
         self.refuses_header("the header's title field never ends", title)
-
-    def test_refuses_a_title_field_with_no_separator(self):
-        title = field('DOCPROPERTY "Title"', shown("Title")).replace(
-            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>', ""
-        )
-        self.refuses_header("the header's title field has no shown text", title)
 
     def test_refuses_a_title_field_showing_only_a_tab(self):
         """A tab is no text run, though its element's name begins as one does."""
@@ -1925,11 +1904,24 @@ class TestRefusals(Case):
             output=output_parts(body=SECT_BODY),
         )
 
+    def test_a_package_holding_a_part_twice(self):
+        with zipfile.ZipFile(self.template, "w") as z:
+            z.writestr("word/styles.xml", "<w:styles/>")
+            with warnings.catch_warnings(action="ignore"):
+                z.writestr("word/styles.xml", "<w:styles/>")
+        with self.assertRaises(SystemExit) as raised:
+            finish.Package(self.template)
+        self.assertEqual(
+            str(raised.exception),
+            f"docx-finish: {self.template} holds word/styles.xml twice",
+        )
+
     def test_a_failed_write_leaves_the_input_and_nothing_beside_it(self):
-        with unittest.mock.patch.object(
-            finish.os, "replace", side_effect=OSError(28, "No space left on device")
+        with (
+            unittest.mock.patch.object(finish.os, "replace", side_effect=OSError),
+            self.assertRaises(OSError),
         ):
-            self.refuses(f"{self.out}: No space left on device")
+            self.finish()
         self.assertEqual(
             sorted(p.name for p in self.root.iterdir()), ["out.docx", "template.dotx"]
         )
@@ -1938,95 +1930,6 @@ class TestRefusals(Case):
     def test_leaves_alone_a_temporary_copy_it_did_not_make(self):
         tmp = self.root / "out.docx.tmp"
         tmp.mkdir()
-        self.refuses(f"{tmp}: Is a directory")
+        with self.assertRaises(IsADirectoryError):
+            self.finish()
         self.assertTrue(tmp.is_dir())
-
-    def test_a_template_without_building_blocks(self):
-        parts = template_parts()
-        del parts[GLOSSARY]
-        self.refuses("no building blocks", template=parts)
-
-    def test_a_cover_page_without_a_body(self):
-        part = cover_part("").replace("<w:docPartBody></w:docPartBody>", "")
-        self.refuses(
-            "template's cover page has no body", template=template_parts(parts=[part])
-        )
-
-    def test_a_logo_whose_relationship_is_missing(self):
-        logo = LOGO_P.replace('r:embed="rId1"', 'r:embed="rId7"')
-        self.refuses("no relationship rId7", template=template_parts(logo=logo))
-
-    def test_a_template_missing_its_glossarys_relationships(self):
-        parts = template_parts()
-        del parts[GLOSSARY_RELS]
-        self.refuses(f"has no {GLOSSARY_RELS}", template=parts)
-
-    def test_a_template_missing_an_image_its_glossary_names(self):
-        parts = template_parts()
-        del parts["word/media/image1.png"]
-        self.refuses("targets word/media/image1.png, which it lacks", template=parts)
-
-    def test_a_glossary_that_is_not_well_formed(self):
-        parts = template_parts()
-        parts[GLOSSARY] = parts[GLOSSARY].replace("</w:docParts>", "")
-        self.refuses(f"{GLOSSARY}: not well-formed", template=parts)
-
-    def test_a_template_that_is_not_a_zip(self):
-        write(self.out, output_parts())
-        (self.root / "template.dotx").write_bytes(b"not a zip")
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.args())
-        self.assertEqual(
-            str(raised.exception),
-            f"docx-finish: {self.template}: File is not a zip file",
-        )
-
-    def test_an_input_holding_a_part_twice(self):
-        write(self.template, template_parts())
-        with zipfile.ZipFile(self.out, "w") as z:
-            for name, data in output_parts().items():
-                z.writestr(name, data)
-            with warnings.catch_warnings(action="ignore"):
-                z.writestr("word/styles.xml", "<w:styles/>")
-        with self.assertRaises(SystemExit) as raised:
-            finish.finish(self.args())
-        self.assertEqual(
-            str(raised.exception),
-            f"docx-finish: {self.out} holds word/styles.xml twice",
-        )
-
-    def test_a_document_drawing_whose_id_is_not_a_number(self):
-        self.refuses(
-            "the document has a drawing whose id is 'x'",
-            output=output_parts(body=titled('<w:p><wp:docPr id="x" name="x"/></w:p>')),
-        )
-
-    def test_a_heading_list_missing_or_unused(self):
-        self.refuses(
-            "no HeadingNumbers list",
-            output=output_parts(numbering=numbering_xml(link="SomethingElse")),
-        )
-        numbering = numbering_xml().replace(
-            '<w:num w:numId="3"><w:abstractNumId w:val="2" /></w:num>', ""
-        )
-        self.refuses("no numbering instance", output=output_parts(numbering=numbering))
-
-    def test_a_title_field_with_no_separator(self):
-        title = field('DOCPROPERTY "Title"', shown("Title")).replace(
-            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>', ""
-        )
-        self.refuses(
-            "the header's title field has no shown text",
-            output=output_parts(header=header_xml(title=title)),
-        )
-
-    def test_a_document_whose_temporary_copy_cannot_be_removed(self):
-        with (
-            unittest.mock.patch.object(
-                finish.os, "replace", side_effect=OSError(28, "No space left on device")
-            ),
-            unittest.mock.patch.object(
-                finish.os, "remove", side_effect=OSError(13, "Permission denied")
-            ),
-        ):
-            self.refuses(f"{self.out}: No space left on device")
