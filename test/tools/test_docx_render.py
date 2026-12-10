@@ -416,8 +416,8 @@ class TestAll(Case):
         self.assertEqual(
             result.stderr,
             self.wrote("Guide")
-            + "docx-render: name collision: engine/docs/Guide.md and "
-            "docs/Guide.md both build Guide.docx\n",
+            + "docx-render: name collision: engine/docs/Guide.md builds Guide.docx "
+            "and docs/Guide.md builds Guide.docx\n",
         )
         self.assertEqual(len(self.calls("pandoc")), 1)
 
@@ -707,16 +707,17 @@ class TestCalls(Case):
             self.calls("read"), [["--fail-if-warnings", "--from=gfm", "--to=json", src]]
         )
         [call] = self.calls("pandoc")
-        defaults = call[4]
+        defaults = call[5]
         self.assertTrue(defaults.startswith("--defaults="), call)
         self.assertTrue(defaults.endswith("/defaults.yaml"), call)
         rendered = call[-1]
         self.assertTrue(rendered.endswith("/Example-Engine-User-Manual.docx"), call)
         self.assertEqual(
-            call[:4] + call[5:-1],
+            call[:5] + call[6:-1],
             [
                 "--fail-if-warnings",
                 "--from=json",
+                "--to=docx",
                 "--reference-doc=Template.dotx",
                 "--resource-path=.:docs",
                 "--toc",
@@ -771,7 +772,7 @@ class TestCalls(Case):
         self.document("docs")
         self.assertEqual(self.docx().returncode, 0)
         [call] = self.calls("pandoc")
-        defaults = pathlib.Path(call[4].removeprefix("--defaults="))
+        defaults = pathlib.Path(call[5].removeprefix("--defaults="))
         self.assertFalse(defaults.parent.exists())
 
     def finish_call(self, name="Guide"):

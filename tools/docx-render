@@ -3,13 +3,14 @@
 
 A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
 title and lang and, optionally, its category and subtitle, its opening, cover,
-letterhead or none, cover where absent, and contents, true or false, true where absent,
-any other key failing the run, and its images under <root>/<name>/. pandoc reads each to
-its JSON AST, which tools/docx_filter.py changes, and writes it to DOCX, which
-tools/docx-finish finishes, with --new-page-chapters only after a cover, and
-tools/ooxml-check checks outside --out; it is moved into --out only once checked, so a
-run that fails leaves the documents before it in place. Both are found beside this
-script, a link to it resolved.
+letterhead or none, cover where absent, its contents, true or false, true where absent,
+and its kind, document or template, document where absent, any other key failing the
+run, and its images under <root>/<name>/. pandoc reads each to its JSON AST, which
+tools/docx_filter.py changes, and writes it to <name>.docx, or a template to
+<name>.dotx, which tools/docx-finish finishes, with --new-page-chapters only after a
+cover, and tools/ooxml-check checks outside --out; it is moved into --out only once
+checked, so a run that fails leaves the documents before it in place. Both are found
+beside this script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -40,7 +41,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 FIELDS = ("category", "title", "subtitle", "lang")
 REQUIRED = ("title", "lang")
 # The keys each taking one of a few values, the first by default.
-CHOICES = {"opening": ("cover", "letterhead", "none"), "contents": ("true", "false")}
+CHOICES = {
+    "opening": ("cover", "letterhead", "none"),
+    "contents": ("true", "false"),
+    "kind": ("document", "template"),
+}
+EXTENSIONS = {"document": "docx", "template": "dotx"}
 FINISH_FLAGS = (
     "--number-headings",
     "--new-page-chapters",
@@ -224,14 +230,16 @@ def sidecar(meta):
 
 def build_one(arguments, build, built_from, root, name):
     src = f"{root}/{name}.md"
-    # Two roots would otherwise build one name, the second overwriting the first.
-    if name in built_from:
-        sys.exit(
-            f"{PROG}: name collision: {src} and {built_from[name]} both build "
-            f"{name}.docx"
-        )
-    built_from[name] = src
     fields = sidecar(f"{root}/{name}.yml")
+    file = f"{name}.{EXTENSIONS[fields['kind']]}"
+    # A NAME selects one document, so no two roots build one name, whatever its kind.
+    if name in built_from:
+        other, other_file = built_from[name]
+        sys.exit(
+            f"{PROG}: name collision: {src} builds {file} and {other} builds "
+            f"{other_file}"
+        )
+    built_from[name] = (src, file)
     category, title, subtitle, lang = (fields[key] for key in FIELDS)
     opening = fields["opening"]
 
@@ -274,7 +282,7 @@ def build_one(arguments, build, built_from, root, name):
         + json.dumps(text, ensure_ascii=False)
         for raw_format, text in refused
     )
-    rendered = build / f"{name}.docx"
+    rendered = build / file
     env = dict(os.environ)
     if day := cli.date(arguments.date):
         env["SOURCE_DATE_EPOCH"] = str(calendar.timegm(day.timetuple()))
@@ -282,6 +290,7 @@ def build_one(arguments, build, built_from, root, name):
         "pandoc",
         "--fail-if-warnings",
         "--from=json",
+        "--to=docx",
         f"--reference-doc={arguments.template}",
         f"--resource-path=.:{root}",
         f"--defaults={defaults}",
@@ -323,13 +332,13 @@ def build_one(arguments, build, built_from, root, name):
     # directory is atomic.
     out = pathlib.Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
-    partial = out / f"{name}.docx.partial"
+    partial = out / f"{file}.partial"
     try:
         shutil.move(rendered, partial)
-        partial.replace(out / f"{name}.docx")
+        partial.replace(out / file)
     finally:
         partial.unlink(missing_ok=True)
-    print(f"{PROG}: wrote {name}.docx", file=sys.stderr)
+    print(f"{PROG}: wrote {file}", file=sys.stderr)
 
 
 def main(argv=None):

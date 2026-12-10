@@ -13,8 +13,9 @@ Code, and leaves out the character styles pandoc 3.1.11 writes for highlighting 
 KeywordTok and the rest, where the template defines none of that id and nothing names
 it. The words it writes itself are English and tagged en-GB whatever the document's
 language, which pandoc makes every run's default, so a speller in that language flags
-none of them. A template lacking what a step needs stops the run, since every document
-is finished from the same few parts.
+none of them. An --input named *.dotx has its main part typed as Word requires of that
+extension. A template lacking what a step needs stops the run, since every document is
+finished from the same few parts.
 
 What the template must hold, by step:
 
@@ -86,6 +87,9 @@ IMAGE_REL = R + "/image"
 
 CONTENT_TYPES = "[Content_Types].xml"
 DOCUMENT = "word/document.xml"
+TEMPLATE_MAIN = (
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+)
 DOCUMENT_RELS = "word/_rels/document.xml.rels"
 STYLES = "word/styles.xml"
 NUMBERING = "word/numbering.xml"
@@ -427,15 +431,23 @@ def default_type(types, ext):
     return by_ext
 
 
-def content_type(types, name):
-    """The content type a package's [Content_Types].xml gives a part, or None."""
+def override(types, name):
+    """The Override a package's [Content_Types].xml gives a part, or None."""
     for e in types.documentElement.childNodes:
         if (
             e.nodeType == e.ELEMENT_NODE
             and e.localName == "Override"
             and e.getAttribute("PartName").lower() == ("/" + name).lower()
         ):
-            return e.getAttribute("ContentType")
+            return e
+    return None
+
+
+def content_type(types, name):
+    """The content type a package's [Content_Types].xml gives a part, or None."""
+    e = override(types, name)
+    if e is not None:
+        return e.getAttribute("ContentType")
     return default_type(types, posixpath.splitext(name)[1].removeprefix("."))
 
 
@@ -1561,6 +1573,12 @@ def finish(a):
     if a.author is not None:
         set_text(child(out.part(CORE).documentElement, "creator", DC), a.author)
         out.touched.add(CORE)
+
+    if a.input.endswith(".dotx"):
+        override(out.part(CONTENT_TYPES), DOCUMENT).setAttribute(
+            "ContentType", TEMPLATE_MAIN
+        )
+        out.touched.add(CONTENT_TYPES)
 
     # Last, so every other part is read as the run leaves it.
     defined = style_ids(template.part(STYLES)) if STYLES in template.data else set()

@@ -428,14 +428,15 @@ class EndToEndTest(Repository):
         )
         self.write("docs/Example-Guide/diagram.png", docx_fixture.png())
 
-    def render(self, *args, name="Example-Guide"):
-        """The one document a run with `args` renders."""
+    def render(self, *args, name="Example-Guide", ext="docx"):
+        """The one document a run with `args` renders, as <name>.<ext>."""
+        file = f"{name}.{ext}"
         result = self.build(*args)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
-            self.assertEqual(tar.getnames(), [f"./{name}.docx"])
-            docx = tar.extractfile(f"./{name}.docx").read()
-        return self.write(f"{name}.docx", docx)
+            self.assertEqual(tar.getnames(), [f"./{file}"])
+            docx = tar.extractfile(f"./{file}").read()
+        return self.write(file, docx)
 
     def cover(self, path):
         """The style and text of each paragraph before the table of contents."""
@@ -632,6 +633,21 @@ class EndToEndTest(Repository):
         self.assertEqual(
             [(self.style(p), self.text(p)) for p in body.iter(f"{W}p")][:3],
             [(None, ""), ("Title", "Guide"), ("Heading1", "Introduction")],
+        )
+
+    def test_renders_a_template(self):
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nkind: template\n",
+        )
+        path = self.render(*VERSION, ext="dotx")
+        with zipfile.ZipFile(path) as z:
+            types = ET.fromstring(z.read("[Content_Types].xml"))
+        [main] = [e for e in types if e.get("PartName") == "/word/document.xml"]
+        self.assertEqual(
+            main.get("ContentType"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml"
+            ".template.main+xml",
         )
 
     def test_keeps_the_sidecar_s_title_literal(self):
