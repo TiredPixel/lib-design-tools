@@ -485,8 +485,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             parser.error(f"{path} is neither HTML nor CSS")
         # Raises ValueError where the file is not inside --root.
         design_render.served_path(arguments.root, path)
-    # Each root key exempted, with the --unresolved path that named it.
-    exempt: dict[str, str] = {}
+    exempt = set()
     for given in arguments.unresolved:
         # Read as a reference is: query, fragment and host before decoding, so that an
         # encoded ? or # names a file.
@@ -499,9 +498,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         key = root_key(urllib.parse.unquote(given), None, arguments.root)
         if key is None:
             parser.error(f"--unresolved {given} resolves outside --root")
-        if key in exempt:
-            parser.error(f"--unresolved {given} names the same path as {exempt[key]}")
-        exempt[key] = given
+        exempt.add(key)
     arguments.exempt = frozenset(exempt)
     return arguments
 
@@ -520,14 +517,7 @@ def main(argv: list[str] | None = None) -> int:
             check = check_html
         else:
             check = check_css
-        try:
-            problems = check(path, arguments)
-        except UnicodeDecodeError as error:
-            print(
-                f"references-check: {path}: not valid UTF-8: {error}", file=sys.stderr
-            )
-            failures += 1
-            continue
+        problems = check(path, arguments)
         for line, message in problems:
             print(f"references-check: {path}:{line}: {message}", file=sys.stderr)
         failures += len(problems)

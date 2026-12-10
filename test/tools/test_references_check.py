@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pathlib
-import re
 import tempfile
 import unittest
 
@@ -380,16 +379,6 @@ class MainTest(ReferencesTestCase):
             "references-check: checked 1 file(s): 1 problem(s)\n",
         )
 
-    def test_not_utf8(self) -> None:
-        page = self.write("site/p.html", b"<p>\xff</p>")
-        status, output = self.run_main("--root", str(self.root), str(page))
-        self.assertEqual(status, 1)
-        self.assertRegex(
-            output,
-            rf"\Areferences-check: {re.escape(str(page))}: not valid UTF-8: .+\n"
-            r"references-check: checked 1 file\(s\): 1 problem\(s\)\n\Z",
-        )
-
     def test_a_file_outside_the_root_is_refused(self) -> None:
         outside = self.enterContext(tempfile.NamedTemporaryFile(suffix=".html"))
         with self.assertRaises(ValueError):
@@ -463,7 +452,6 @@ class UnresolvedTest(ReferencesTestCase):
             "--unresolved //cdn/es names a host, not a path": ["//cdn/es"],
             "--unresolved /es?x carries a query or fragment": ["/es?x"],
             "--unresolved /%2E%2E/es resolves outside --root": ["/%2E%2E/es"],
-            "--unresolved /%65s/ names the same path as /es": ["/es", "/%65s/"],
         }
         for message, unresolved in cases.items():
             arguments = ["--root", str(self.root)]
