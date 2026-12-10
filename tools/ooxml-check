@@ -22,6 +22,7 @@ import zipfile
 
 import cli
 import design_ttf
+import dotx
 
 CONTENT_TYPES = "[Content_Types].xml"
 PACKAGE_RELS = "_rels/.rels"
@@ -107,16 +108,6 @@ def missing(element, attribute):
     if element.get(attribute) is not None:
         return None
     return f"{element.tag.rpartition('}')[2]} has no {attribute.replace(W, 'w:')}"
-
-
-def based_chain(style, by_id):
-    """STYLE and each style its basedOn chain reaches, by BY_ID, up to any break."""
-    found = []
-    while style is not None and style not in found:
-        found.append(style)
-        based = style.find(f"{W}basedOn")
-        style = None if based is None else by_id.get(val(based))
-    return found
 
 
 class Unreadable(Exception):
@@ -300,7 +291,9 @@ def style_problems(template):
                     if problem := wrong(known, val(ref), target):
                         yield styles, f"{name}: {tag}: {problem}"
             based = style.find(f"{W}basedOn")
-            if based is not None and style in based_chain(by_id.get(val(based)), by_id):
+            if based is not None and style in dotx.based_chain(
+                by_id, by_id.get(val(based))
+            ):
                 yield styles, f"{name}: basedOn: loops back to {name}"
             for conditional in style.iterfind(f"{W}tblStylePr"):
                 if problem := missing(conditional, f"{W}type"):
@@ -398,14 +391,11 @@ def styles_face_problems(path, root, faces):
     defaults = root.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr")
     by_id = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
 
-    def chain(style):
-        return based_chain(style, by_id)
-
     # The nearest setting, conditional formatting first, wins, a toggle such as w:b
     # included, as Word for Mac showed on 2026-11-23. Given an attribute, only an
     # element carrying it counts, as each of rFonts' attributes is inherited on its own.
     def setting(style, tag, condition, attribute=None):
-        ancestors = chain(style)
+        ancestors = dotx.based_chain(by_id, style)
         run_properties = [
             conditional.find(W + "rPr")
             for ancestor in ancestors
@@ -427,7 +417,7 @@ def styles_face_problems(path, root, faces):
     for style_id, style in by_id.items():
         conditions = {
             c.get(W + "type")
-            for ancestor in chain(style)
+            for ancestor in dotx.based_chain(by_id, style)
             for c in ancestor.iterfind(W + "tblStylePr")
         } - {None}
         for condition in (None, *sorted(conditions)):
@@ -471,9 +461,7 @@ def main(argv=None):
         try:
             template = Template(path)
         except Unreadable as error:
-            print(f"ooxml-check: {path}: {error}", file=sys.stderr)
-            failures += 1
-            continue
+            sys.exit(f"ooxml-check: {path}: {error}")
         checks = [
             content_type_problems,
             relationship_problems,

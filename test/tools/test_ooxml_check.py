@@ -129,6 +129,12 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             status = ooxml_check.main([str(a) for a in arguments])
         return status, stderr.getvalue().splitlines()
 
+    def refused(self, *arguments):
+        """The message ooxml-check stops with."""
+        with self.assertRaises(SystemExit) as stop:
+            ooxml_check.main([str(a) for a in arguments])
+        return stop.exception.code
+
     def assertProblems(self, path, *problems, arguments=()):
         status, lines = self.check(*arguments, path)
         self.assertEqual(lines[:-1], [f"ooxml-check: {path}: {p}" for p in problems])
@@ -142,9 +148,10 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         self.assertProblems(self.package())
 
     def test_a_template_that_is_no_regular_file(self):
-        status, lines = self.check(pathlib.Path("/dev/zero"))
-        self.assertEqual(status, 1)
-        self.assertEqual(lines[0], "ooxml-check: /dev/zero: not a regular file")
+        self.assertEqual(
+            self.refused(pathlib.Path("/dev/zero")),
+            "ooxml-check: /dev/zero: not a regular file",
+        )
 
     def test_a_directory_entry_is_no_part(self):
         path = self.package()
@@ -158,14 +165,7 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         with zipfile.ZipFile(path, "a") as archive:
             archive.writestr("Word/Styles.xml", STYLES)
         self.assertEqual(
-            self.check(path),
-            (
-                1,
-                [
-                    f"ooxml-check: {path}: holds word/styles.xml twice",
-                    "ooxml-check: checked 1 template(s): 1 problem(s)",
-                ],
-            ),
+            self.refused(path), f"ooxml-check: {path}: holds word/styles.xml twice"
         )
 
     def test_a_template_without_a_glossary_passes(self):
@@ -546,35 +546,25 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_a_template_that_is_not_a_zip_or_not_xml(self):
-        good = self.package()
         bad = self.root / "b.dotx"
+        bad.write_bytes(b"not a zip")
+        self.assertEqual(
+            self.refused(bad), f"ooxml-check: {bad}: not a zip: File is not a zip file"
+        )
         gone = self.root / "gone.dotx"
-        for data, message in (
-            (b"not a zip", f"ooxml-check: {bad}: not a zip: File is not a zip file"),
-            (None, f"ooxml-check: {gone}: No such file or directory"),
-        ):
-            with self.subTest(message=message):
-                if data is not None:
-                    bad.write_bytes(data)
-                status, lines = self.check(bad if data else gone, good)
-                self.assertEqual(
-                    (status, lines),
-                    (1, [message, "ooxml-check: checked 2 template(s): 1 problem(s)"]),
-                )
+        self.assertEqual(
+            self.refused(gone), f"ooxml-check: {gone}: No such file or directory"
+        )
         for text, error in (
             ("<w:styles", "unclosed token"),
             ('<?xml version="1.0" encoding="bogus"?><a/>', "unknown encoding"),
         ):
             with self.subTest(error=error):
                 path = self.package(**{"word/styles.xml": text})
-                status, lines = self.check(path)
-                self.assertEqual(status, 1)
-                self.assertEqual(len(lines), 2)
                 self.assertTrue(
-                    lines[0].startswith(
+                    self.refused(path).startswith(
                         f"ooxml-check: {path}: word/styles.xml: not XML: {error}"
-                    ),
-                    lines[0],
+                    )
                 )
 
     def test_a_zip_whose_member_cannot_be_read(self):
@@ -587,13 +577,8 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         flags = whole.rindex(b"PK\x01\x02") + 8
         bad = self.root / "b.dotx"
         bad.write_bytes(whole[:flags] + struct.pack("<H", 1) + whole[flags + 2 :])
-        status, lines = self.check(bad, self.package())
-        self.assertEqual(status, 1)
-        self.assertEqual(
-            lines[1:], ["ooxml-check: checked 2 template(s): 1 problem(s)"]
-        )
         self.assertTrue(
-            lines[0].startswith(f"ooxml-check: {bad}: not a zip: "), lines[0]
+            self.refused(bad).startswith(f"ooxml-check: {bad}: not a zip: ")
         )
 
     def test_a_fonts_directory_that_is_missing(self):

@@ -15,7 +15,6 @@ import tempfile
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Generator, Iterator
 from xml.parsers import expat
 
 import cli
@@ -39,34 +38,11 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # A custom property's name in CSS's name characters, its case significant.
 _NAME = r"--[-0-9A-Za-z_\u0080-\U0010FFFF]+"
 _TOKEN = re.compile(rf"\{{({_NAME})\}}")
-# In any white space and quotes, so laying a part out again changes nothing.
-_SPACING = re.compile(rf"""<w:spacing\s+w:val\s*=\s*["']\{{({_NAME})\}}["']\s*/>""")
 # A start tag the XML parser has accepted, so each quote in it opens or closes a value.
 _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
-_SVG_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
-
-# The colour spaces color-mix() takes, those with a hue able to name how it is
-# interpolated: CSS Color 4, Candidate Recommendation Draft of 18 November 2026, §13,
-# read 2026-11-23.
-_POLAR_SPACES = frozenset({"hsl", "hwb", "lch", "oklch"})
-_MIX_SPACES = _POLAR_SPACES | {
-    "a98-rgb",
-    "display-p3",
-    "display-p3-linear",
-    "lab",
-    "oklab",
-    "prophoto-rgb",
-    "rec2020",
-    "srgb",
-    "srgb-linear",
-    "xyz",
-    "xyz-d50",
-    "xyz-d65",
-}
-_HUE_METHODS = frozenset({"decreasing", "increasing", "longer", "shorter"})
 
 
 class BuildError(Exception):
@@ -111,27 +87,18 @@ def comma_separated(nodes: list) -> list[list]:
     return [stripped(group) for group in groups]
 
 
-def is_root_compound(nodes: list) -> bool:
-    """Whether a compound selector is one or more :root, alone or after * or html."""
-    rest = nodes[2:] if nodes[:2] == ["*", "|"] else nodes
-    if rest and (
-        rest[0] == "*" or (rest[0].type == "ident" and rest[0].lower_value == "html")
-    ):
-        rest = rest[1:]
-    elif rest is not nodes:
-        return False
+def is_root(nodes: list) -> bool:
+    """Whether a selector is :root."""
     return (
-        len(rest) >= 2
-        and len(rest) % 2 == 0
-        and all(
-            colon == ":" and word.type == "ident" and word.lower_value == "root"
-            for colon, word in zip(rest[::2], rest[1::2], strict=True)
-        )
+        len(nodes) == 2
+        and nodes[0] == ":"
+        and nodes[1].type == "ident"
+        and nodes[1].lower_value == "root"
     )
 
 
 def selects_root(prelude: list) -> bool:
-    """Whether a rule's selector list holds a selector that always matches the root.
+    """Whether a rule's selector list holds :root.
 
     A semicolon after the previous rule's block, which CSS reads as the start of this
     prelude, is passed over.
@@ -139,16 +106,7 @@ def selects_root(prelude: list) -> bool:
     selectors = itertools.dropwhile(
         lambda node: node.type == "whitespace" or node == ";", prelude
     )
-    return any(is_root_compound(s) for s in comma_separated(list(selectors)))
-
-
-def block_items(content: list) -> Iterator:
-    """The declarations and rules a block holds, one at a time."""
-    return iter(
-        tinycss2.parse_blocks_contents(
-            content, skip_comments=True, skip_whitespace=True
-        )
-    )
+    return any(is_root(s) for s in comma_separated(list(selectors)))
 
 
 def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> None:
@@ -159,42 +117,42 @@ def custom_properties(css: str, found: dict[str, list], ranked: set[str]) -> Non
     nested one would reach the recursion limit. A rule in any at-rule but @layer applies
     only some of the time, so declares no base token.
     """
-    # tinycss2 reads each whole number as an int, which Python refuses past a set number
-    # of digits, whether or not the template names that token.
-    digits = sys.get_int_max_str_digits()
-    sys.set_int_max_str_digits(0)
-    try:
-        rules = tinycss2.parse_stylesheet(
-            css.removeprefix("\ufeff"), skip_comments=True, skip_whitespace=True
+
+    def read(items: list, in_root: bool, in_layer: bool) -> None:
+        for item in items:
+            if item.type == "declaration":
+                if in_root and item.name.startswith("--"):
+                    is_ranked = in_layer or item.important
+                    if item.name in found and (is_ranked or item.name in ranked):
+                        raise BuildError(
+                            f"{item.name} is declared more than once with @layer or "
+                            "!important, whose order is not worked out"
+                        )
+                    if is_ranked:
+                        ranked.add(item.name)
+                    found[item.name] = stripped(item.value)
+            elif item.type == "at-rule":
+                if item.lower_at_keyword == "layer" and item.content is not None:
+                    read(block(item.content), in_root, True)
+            elif (
+                item.type == "qualified-rule"
+                and not in_root
+                and selects_root(item.prelude)
+            ):
+                read(block(item.content), True, in_layer)
+
+    def block(content: list) -> list:
+        return tinycss2.parse_blocks_contents(
+            content, skip_comments=True, skip_whitespace=True
         )
-    finally:
-        sys.set_int_max_str_digits(digits)
-    # The open blocks, innermost last, each with whether it lies in a root rule and in a
-    # layer: a stack, so layers nested to any depth are read.
-    blocks = [(iter(rules), False, False)]
-    while blocks:
-        items, in_root, in_layer = blocks[-1]
-        item = next(items, None)
-        if item is None:
-            blocks.pop()
-        elif item.type == "declaration":
-            if in_root and item.name.startswith("--"):
-                is_ranked = in_layer or item.important
-                if item.name in found and (is_ranked or item.name in ranked):
-                    raise BuildError(
-                        f"{item.name} is declared more than once with @layer or "
-                        "!important, whose order is not worked out"
-                    )
-                if is_ranked:
-                    ranked.add(item.name)
-                found[item.name] = stripped(item.value)
-        elif item.type == "at-rule":
-            if item.lower_at_keyword == "layer" and item.content is not None:
-                blocks.append((block_items(item.content), in_root, True))
-        elif (
-            item.type == "qualified-rule" and not in_root and selects_root(item.prelude)
-        ):
-            blocks.append((block_items(item.content), True, in_layer))
+
+    read(
+        tinycss2.parse_stylesheet(
+            css.removeprefix("\ufeff"), skip_comments=True, skip_whitespace=True
+        ),
+        False,
+        False,
+    )
 
 
 def tokens(token_files: list[pathlib.Path]) -> dict[str, list]:
@@ -204,14 +162,6 @@ def tokens(token_files: list[pathlib.Path]) -> dict[str, list]:
     for path in token_files:
         custom_properties(path.read_bytes().decode(), found, ranked)
     return found
-
-
-def written(nodes: list) -> str:
-    """Component values as CSS, for a message."""
-    try:
-        return tinycss2.serialize(nodes)
-    except RecursionError:
-        return "a value nested too deeply to show"
 
 
 def var_reference(nodes: list) -> tuple[str, list | None] | None:
@@ -231,34 +181,11 @@ def var_reference(nodes: list) -> tuple[str, list | None] | None:
     return name, stripped(rest[1:]) if rest else None
 
 
-def enter(name: str, declared: dict[str, list], through: dict[str, None]) -> None:
-    """Add token ``name`` to those passed, refusing one unknown or passed already."""
-    if name in through:
-        loop = " -> ".join((*through, name))
-        raise BuildError(f"{name} is defined through itself: {loop}")
+def token_value(name: str, declared: dict[str, list]) -> list:
+    """Token ``name``'s value, refusing a name that is no token."""
     if name not in declared:
         raise BuildError(f"{name} is not a design-system token")
-    through[name] = None
-
-
-def mix_space(nodes: list) -> str | None:
-    """The colour space of color-mix()'s first argument, or None if it is invalid."""
-    words = [
-        node.lower_value if node.type == "ident" else None
-        for node in nodes
-        if node.type != "whitespace"
-    ]
-    if len(words) < 2 or words[0] != "in" or words[1] not in _MIX_SPACES:
-        return None
-    if len(words) == 2:
-        return words[1]
-    is_hue_method = (
-        len(words) == 4
-        and words[1] in _POLAR_SPACES
-        and words[2] in _HUE_METHODS
-        and words[3] == "hue"
-    )
-    return words[1] if is_hue_method else None
+    return declared[name]
 
 
 def mix_terms(function) -> tuple[str, list[tuple[list, float | None]]] | None:
@@ -271,9 +198,9 @@ def mix_terms(function) -> tuple[str, list[tuple[list, float | None]]] | None:
     space = "oklab"
     head = arguments[0][0] if arguments[0] else None
     if head is not None and head.type == "ident" and head.lower_value == "in":
-        space = mix_space(arguments[0])
+        space = tinycss2.serialize(stripped(arguments[0][1:])).lower()
         arguments = arguments[1:]
-    if space is None or not arguments:
+    if not arguments:
         return None
     terms = []
     for argument in arguments:
@@ -328,24 +255,6 @@ def blend(inks: list[tuple[str, float]]) -> str:
     return "#" + "".join(f"{c:02X}" for c in mixed)
 
 
-def run(task: Generator) -> str:
-    """The result of a generator that yields each sub-task it needs done first.
-
-    A stack in place of recursion, so a chain of any length resolves.
-    """
-    stack, result = [task], None
-    while stack:
-        try:
-            needed = stack[-1].send(result)
-        except StopIteration as done:
-            stack.pop()
-            result = done.value
-        else:
-            stack.append(needed)
-            result = None
-    return result
-
-
 def colour(name: str, declared: dict[str, list]) -> str:
     """Token ``name`` as an opaque RRGGBB, as Word writes a colour.
 
@@ -354,24 +263,18 @@ def colour(name: str, declared: dict[str, list]) -> str:
     cannot.
     """
     inks = {}
-    # Each token being worked out, in order.
-    through = {}
 
-    def token(target: str) -> Generator:
-        if target in inks:
-            return inks[target]
-        enter(target, declared, through)
-        ink = yield value(target, declared[target])
-        del through[target]
-        inks[target] = ink
-        return ink
+    def token(target: str) -> str | None:
+        if target not in inks:
+            inks[target] = value(target, token_value(target, declared))
+        return inks[target]
 
-    def value(owner: str, nodes: list) -> Generator:
+    def value(owner: str, nodes: list) -> str | None:
         if (reference := var_reference(nodes)) is not None:
             target, fallback = reference
             if target in declared or fallback is None:
-                return (yield token(target))
-            return (yield value(owner, fallback))
+                return token(target)
+            return value(owner, fallback)
         if is_transparent(nodes):
             return None
         node = nodes[0] if len(nodes) == 1 else None
@@ -391,7 +294,7 @@ def colour(name: str, declared: dict[str, list]) -> str:
             for (colours, _), weight in zip(
                 mixed, mix_weights(percentages), strict=True
             ):
-                ink = yield value(owner, colours)
+                ink = value(owner, colours)
                 if ink is not None:
                     weighted.append((ink, weight))
             # Mixed only with transparent, a colour is the same in any space.
@@ -402,10 +305,11 @@ def colour(name: str, declared: dict[str, list]) -> str:
                 "srgb can be resolved"
             )
         raise BuildError(
-            f"{owner} is {written(nodes)!r}, which is not a colour Word can take"
+            f"{owner} is {tinycss2.serialize(nodes)!r}, which is not a colour Word "
+            "can take"
         )
 
-    ink = run(token(name))
+    ink = token(name)
     if ink is None:
         raise BuildError(
             f"{name} is 'transparent', which is not a colour Word can take"
@@ -415,65 +319,45 @@ def colour(name: str, declared: dict[str, list]) -> str:
 
 def tracking_em(name: str, declared: dict[str, list]) -> float:
     """Letter-spacing token ``name`` in em, followed through any var()."""
-    through = {}
-    enter(name, declared, through)
-    owner, nodes = name, declared[name]
-    while (reference := var_reference(nodes)) is not None:
-        target, fallback = reference
-        if target in declared or fallback is None:
-            enter(target, declared, through)
-            owner, nodes = target, declared[target]
-        else:
-            nodes = fallback
-    node = nodes[0] if len(nodes) == 1 else None
-    if node is not None and (
-        (node.type == "dimension" and node.lower_unit == "em")
-        or (node.type == "number" and node.value == 0)
-    ):
-        return float(node.value)
-    raise BuildError(f"{owner} is {written(nodes)!r}, not a length in em")
+
+    def length(owner: str, nodes: list) -> float:
+        if (reference := var_reference(nodes)) is not None:
+            target, fallback = reference
+            if target in declared or fallback is None:
+                return length(target, token_value(target, declared))
+            return length(owner, fallback)
+        node = nodes[0] if len(nodes) == 1 else None
+        if node is not None and (
+            (node.type == "dimension" and node.lower_unit == "em")
+            or (node.type == "number" and node.value == 0)
+        ):
+            return float(node.value)
+        raise BuildError(
+            f"{owner} is {tinycss2.serialize(nodes)!r}, not a length in em"
+        )
+
+    return length(name, token_value(name, declared))
 
 
-def ancestors(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
-    """Style ``style_id`` and each style along its basedOn chain, refusing a break."""
-    reached = []
-    name = style_id
-    while True:
-        if name is None:
-            raise BuildError("its basedOn chain reaches a basedOn with no w:val")
-        style = by_id.get(name)
-        if style is None:
-            raise BuildError(f"its basedOn chain reaches {name}, which is no style")
-        if name in reached:
-            raise BuildError(f"its basedOn chain loops back to {name}")
-        reached.append(name)
-        yield style
-        based = style.find(W + "basedOn")
-        if based is None:
-            return
-        name = based.get(W + "val")
+def based_chain(
+    by_id: dict[str, ET.Element], style: ET.Element | None
+) -> list[ET.Element]:
+    """``style`` and each style along its basedOn chain, up to any break or loop.
 
-
-def reachable(by_id: dict[str, ET.Element], style_id: str) -> Iterator[ET.Element]:
-    """Style ``style_id`` and each style along its basedOn chain, up to any break.
-
-    A style inherits nothing from beyond a break, which ooxml-check reports.
+    A style inherits nothing from beyond either, which ooxml-check reports.
     """
-    reached = set()
-    name = style_id
-    while name is not None and name not in reached and name in by_id:
-        reached.add(name)
-        style = by_id[name]
-        yield style
+    chain = []
+    while style is not None and style not in chain:
+        chain.append(style)
         based = style.find(W + "basedOn")
-        if based is None:
-            return
-        name = based.get(W + "val")
+        name = None if based is None else based.get(W + "val")
+        style = None if name is None else by_id.get(name)
+    return chain
 
 
 def style_size(styles: ET.Element, by_id: dict[str, ET.Element], style_id: str) -> int:
     """Style ``style_id``'s font size in half-points, inherited as Word does."""
-    for style in ancestors(by_id, style_id):
+    for style in based_chain(by_id, by_id[style_id]):
         size = style.find(f"{W}rPr/{W}sz")
         if size is not None:
             return int(size.get(W + "val"))
@@ -491,11 +375,9 @@ def conditional_formatting(
     """
     sizes = {}
     spaced = set()
-    for style in reachable(by_id, style_id):
+    for style in based_chain(by_id, by_id[style_id]):
         for conditional in style.iterfind(W + "tblStylePr"):
             kind = conditional.get(W + "type")
-            if kind is None:
-                raise BuildError("a w:tblStylePr has no w:type")
             size = conditional.find(f"{W}rPr/{W}sz")
             if size is not None and kind not in sizes:
                 sizes[kind] = int(size.get(W + "val"))
@@ -580,11 +462,6 @@ def spacing_tags(source: bytes) -> list[tuple[int, int, str, str | None, str]]:
                     condition = None
                     if grandparent == f"{W[1:]}tblStylePr":
                         condition = grandparent_attributes.get(f"{W[1:]}type")
-                        if condition is None:
-                            raise BuildError(
-                                f"{open_styles[-1]}: {token.group(0)} is in a "
-                                "w:tblStylePr with no w:type"
-                            )
                     found.append(
                         (begin, end, open_styles[-1], condition, token.group(1))
                     )
@@ -607,7 +484,7 @@ def spacing_source(
 
     In conditional formatting of type ``condition``, or the run properties for None.
     """
-    for style in reachable(by_id, style_id):
+    for style in based_chain(by_id, by_id[style_id]):
         if condition is None:
             holders = [style]
         else:
@@ -650,24 +527,14 @@ def check_inherited_tracking(
 
 
 def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
-    """styles.xml with each ``{--name}`` character spacing in twips.
-
-    A styleId held twice is refused, since sizes are looked up by id. A self-closed
-    ``w:spacing`` is written in one layout, and any other keeps its own.
-    """
+    """styles.xml with each ``{--name}`` character spacing in twips."""
     source = styles.encode()
     root = ET.fromstring(source)
-    by_id = {}
-    for style in root.iter(W + "style"):
-        style_id = style.get(W + "styleId")
-        if style_id is not None and style_id in by_id:
-            raise BuildError(f"{style_id}: styleId is held by more than one style")
-        by_id[style_id] = style
+    by_id = {style.get(W + "styleId"): style for style in root.iter(W + "style")}
     tracked = {}
     pieces = []
     position = 0
     for begin, end, style_id, condition, name in spacing_tags(source):
-        tag = source[begin:end].decode()
         try:
             size = token_size(root, by_id, style_id, condition, f"{{{name}}}")
             tracked[style_id, condition] = (f"{{{name}}}", size)
@@ -676,11 +543,7 @@ def resolve_tracking(styles: str, declared: dict[str, list]) -> str:
         except BuildError as error:
             raise BuildError(f"{style_id}: {error}") from error
         pieces.append(source[position:begin])
-        pieces.append(
-            f'<w:spacing w:val="{twips}"/>'.encode()
-            if _SPACING.fullmatch(tag)
-            else tag.replace(f"{{{name}}}", str(twips)).encode()
-        )
+        pieces.append(source[begin:end].replace(f"{{{name}}}".encode(), b"%d" % twips))
         position = end
     check_inherited_tracking(root, by_id, tracked)
     pieces.append(source[position:])
@@ -725,21 +588,7 @@ def view_box(svg: str) -> tuple[float, float]:
     )
     if box is None:
         raise BuildError("the logo has no viewBox")
-    fields = _SVG_SEPARATOR.split(box.strip(" \t\r\n"))
-    if len(fields) != 4:
-        raise BuildError(f"the logo's viewBox {box!r} is not four numbers")
-    for field in fields:
-        if _SVG_NUMBER.fullmatch(field) is None:
-            raise BuildError(
-                f"the logo's viewBox: could not convert string to float: {field!r}"
-            )
-    width, height = float(fields[2]), float(fields[3])
-    if width < 0 or height < 0:
-        raise BuildError(f"the logo's viewBox {box!r} has a negative size")
-    if width == 0:
-        raise BuildError("the logo's viewBox has no width to scale its height by")
-    if math.isinf(width) or math.isinf(height):
-        raise BuildError("the logo's viewBox is too large to scale")
+    _, _, width, height = map(float, _SVG_SEPARATOR.split(box.strip(" \t\r\n")))
     return width, height
 
 
