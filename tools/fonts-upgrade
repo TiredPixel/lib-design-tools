@@ -100,28 +100,10 @@ def fetch(url, accept="application/vnd.github+json"):
         raise Refusal(f"{url}: {error}") from error
 
 
-def read(path, binary=False):
-    try:
-        return path.read_bytes() if binary else path.read_text()
-    except FileNotFoundError as error:
-        raise Refusal(f"{path}: no such file") from error
-
-
 def read_families(directory):
     path = directory / FAMILIES
-    try:
-        table = tomllib.loads(read(path, binary=True).decode())
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise Refusal(f"{path}: {error}") from error
-    if not table.get("family"):
-        raise Refusal(f"{path}: no [[family]] table")
-    if not isinstance(table["family"], list):
-        raise Refusal(f"{path}: family is not an array of [[family]] tables")
     families = []
-    for number, family in enumerate(table["family"], 1):
-        for key in ("prefix", "repository"):
-            if key not in family:
-                raise Refusal(f"{path}: [[family]] {number}: no {key}")
+    for family in tomllib.loads(path.read_bytes().decode())["family"]:
         where = f"{path}: {family['prefix']}"
         folder = family.get("path")
         if folder is None and "directories" not in family:
@@ -157,9 +139,7 @@ def read_families(directory):
 def read_releases(directory, families):
     path = directory / RELEASES
     releases = {}
-    for number, line in enumerate(read(path).splitlines(), 1):
-        if " " not in line:
-            raise Refusal(f"{path}: line {number}: {line!r} is not KEY TAG")
+    for line in path.read_text().splitlines():
         # At the last space, since a path may hold one and a tag or commit never does.
         key, held = line.rsplit(" ", 1)
         if key in releases:
@@ -177,7 +157,7 @@ def read_releases(directory, families):
 
 def read_names(directory):
     """The names SHA256SUMS lists, refusing any a write would carry out of DIRECTORY."""
-    names = listed_names(read(directory / SUMS))
+    names = listed_names((directory / SUMS).read_text())
     for name in names:
         if name in ("", ".", "..", SUMS, RELEASES, FAMILIES) or "/" in name:
             raise Refusal(f"{directory / SUMS}: {name!r} is not a file of {directory}")
@@ -201,11 +181,7 @@ def latest(fetch, repository):
             expected = digest.partition(":")[2]
             if hashlib.sha256(content).hexdigest() != expected:
                 raise Refusal(f"{asset['name']}: does not match its digest")
-        try:
-            archive = zipfile.ZipFile(io.BytesIO(content))
-        except zipfile.BadZipFile as error:
-            raise Refusal(f"{asset['name']}: {error}") from error
-        archives.append((asset["name"], archive))
+        archives.append((asset["name"], zipfile.ZipFile(io.BytesIO(content))))
     return tag, archives
 
 
@@ -258,36 +234,24 @@ def release_files(fetch, family, names, tag, archives):
             continue
         try:
             contents[name] = member(archives, own, release, None)
-        except Missing as missing:
-            try:
-                contents[name] = repository_file(fetch, family.repository, tag, own)
-            except Refusal as refusal:
-                raise Refusal(f"{missing}, and {refusal}") from refusal
+        except Missing:
+            contents[name] = repository_file(fetch, family.repository, tag, own)
     return contents
 
 
 def newest_commit(fetch, repository, path):
     url = f"{API}/repos/{repository}/commits?path={urllib.parse.quote(path)}&per_page=1"
-    commits = json.loads(fetch(url))
-    if not commits:
-        raise Refusal(
-            f"{repository}/{path}: no commit on the default branch touches it"
-        )
-    return commits[0]["sha"]
+    return json.loads(fetch(url))[0]["sha"]
 
 
 def folder_files(fetch, family, names, commit):
-    pinned = f"{family.key} {commit}"
     folder = f"{RAW}/{family.repository}/{commit}/{urllib.parse.quote(family.path)}"
     contents = {}
     for name in names:
         own = name if name.endswith(FONT_SUFFIXES) else family.own(name)
-        try:
-            contents[name] = fetch(
-                f"{folder}/{urllib.parse.quote(own)}", "application/octet-stream"
-            )
-        except Refusal as refusal:
-            raise Refusal(f"{pinned}: {own}: {refusal}") from refusal
+        contents[name] = fetch(
+            f"{folder}/{urllib.parse.quote(own)}", "application/octet-stream"
+        )
     return contents
 
 
@@ -301,9 +265,7 @@ def upgrade(directory, fetch):
     held = read_releases(directory, families)
     by_family = {family: [] for family in families}
     for name in read_names(directory):
-        family = next((f for f in families if name.startswith(f.prefix + "-")), None)
-        if family is None:
-            raise Refusal(f"{directory / SUMS}: {name} is of no family in {FAMILIES}")
+        family = next(f for f in families if name.startswith(f.prefix + "-"))
         by_family[family].append(name)
 
     # Families sharing a key take one release's or commit's files.

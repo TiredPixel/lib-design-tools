@@ -403,11 +403,6 @@ class RefusalTest(ReleaseFonts):
         self.assertEqual(stderr, f"fonts-upgrade: {link}: is a symbolic link\n")
         self.assertEqual(self.contents(), before)
 
-    def test_name_of_no_family(self):
-        sums = (self.directory / "SHA256SUMS").read_text()
-        self.write_file("SHA256SUMS", sums + f"{'0' * 64}  Other-Regular.ttf\n")
-        self.assert_refused("Other-Regular.ttf is of no family in families.toml")
-
     def test_releases_missing_a_publisher(self):
         self.write_file("RELEASES", f"{SANS} v1.006\n{SERIF} 4.004R\n")
         self.assert_refused("RELEASES: lists")
@@ -421,17 +416,6 @@ class RefusalTest(ReleaseFonts):
         self.github.release(MONO, "v1.100", {"a.zip": (archive({"x": b"x"}), None)})
         self.assert_refused(
             f"{MONO} v1.100: no ExampleSansMono-Bold.woff2 in a webfont/ of its assets"
-        )
-
-    def test_licence_missing_from_the_release_and_the_repository(self):
-        self.github.release(
-            SANS,
-            "v1.007",
-            {"a.zip": (archive({"ttf/ExampleSans-Regular.ttf": b"x"}), None)},
-        )
-        self.assert_refused(
-            f"{SANS} v1.007: no LICENCE.txt at the top of its assets, and "
-            f"{file_url(SANS, 'v1.007', 'LICENCE.txt')}: HTTP Error 404"
         )
 
     def test_font_twice_in_the_release(self):
@@ -482,10 +466,6 @@ class RefusalTest(ReleaseFonts):
             MONO, "v1.100", {"a.zip": (archive({}), "sha256:" + "0" * 64)}
         )
         self.assert_refused("a.zip: does not match its digest")
-
-    def test_asset_not_an_archive(self):
-        self.github.release(MONO, "v1.100", {"a.zip": (b"not a zip", None)})
-        self.assert_refused("a.zip: File is not a zip file")
 
 
 FOLDERS = "example-type/fonts"
@@ -681,19 +661,6 @@ class MixedTest(ReleaseFonts):
 
 
 class FolderRefusalTest(Folders):
-    def test_font_missing_at_the_commit(self):
-        url = folder_url(FOLDERS, SERIF_NEW, "ofl/serif", "Serif-Regular.ttf")
-        del self.github.bodies[url]
-        self.assert_refused(
-            f"{FOLDERS}/ofl/serif {SERIF_NEW}: Serif-Regular.ttf: {url}: HTTP Error 404"
-        )
-
-    def test_folder_no_commit_touches(self):
-        self.github.commits(FOLDERS, "ofl/mono")
-        self.assert_refused(
-            f"{FOLDERS}/ofl/mono: no commit on the default branch touches it"
-        )
-
     def assert_table_refused(self, table, message):
         self.families = families_toml(table, MONO_FOLDER)
         self.write_directory()
