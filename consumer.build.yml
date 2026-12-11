@@ -1,0 +1,144 @@
+---
+# TRACK USES actions/checkout@v7
+# TRACK USES actions/create-github-app-token@v3
+# TRACK USES actions/upload-artifact@v7
+# TRACK USES docker/login-action@v4
+# A repository taking lib-design-tools copies this file to
+# .github/workflows/build.yml. Each token step names the owner and the private
+# repositories the checkout reads; a repository with none drops the token steps,
+# the checkouts' token lines and the create-github-app-token TRACK line, which
+# would otherwise match nothing and stop make upgrade. One rendering no
+# documents drops the Render and Upload steps and the upload-artifact TRACK
+# line. The upload paths follow DOCX_OUT and DOTX_OUT, and the lib/design-tools
+# paths the submodule. The branches, runner, timeouts, LFS and upload may be
+# edited, and the last build step dropped; each job's permissions,
+# persist-credentials: false and the cache job's if: are the token's limits and
+# stay as they are.
+concurrency:
+  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+defaults:
+  run:
+    shell: bash -Eeuo pipefail -O inherit_errexit -O failglob {0}
+jobs:
+  build:
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    steps:
+      - id: submodules-token
+        name: Mint submodules token
+        # A full commit SHA cannot be wrapped.
+        # yamllint disable-line rule:line-length
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.SUBMODULES_APP_CLIENT_ID }}
+          owner: OWNER
+          permission-contents: read
+          private-key: ${{ secrets.SUBMODULES_APP_PRIVATE_KEY }}
+          repositories: |
+            SUBMODULE_REPO
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # Full history and tags, for the version make docx stamps.
+          fetch-depth: 0
+          lfs: true
+          persist-credentials: false
+          submodules: recursive
+          token: ${{ steps.submodules-token.outputs.token }}
+      # Takes back each tag's annotated object, which actions/checkout can drop
+      # and git describe needs.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        name: Fetch tags
+        run: |
+          lib/design-tools/lib/shell-common/github/tags-fetch
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+      # Takes its layers from the .dev images the cache job pushes, the branch's
+      # own and, in a pull request, its base branch's, for the Compose build to
+      # reuse on the same daemon.
+      - name: Build dev
+        run: |
+          make dev
+          make build
+      - name: Test
+        run: |
+          make test
+      - name: Render documents
+        run: |
+          make docx
+      - name: Upload documents
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          if-no-files-found: error
+          name: documents
+          # A sidecar's kind: template renders a .dotx.
+          path: |
+            dist/*.docx
+            dist/*.dotx
+      # Last, so the job's other results still report beside a proposal.
+      - name: Check no workflow is pending
+        run: |
+          lib/design-tools/lib/shell-common/github/workflows-pending
+    timeout-minutes: 15
+  # Only on a person's push to a branch: an app's push would otherwise run its
+  # tree here with packages write, and a tag's dev image is never read. An app's
+  # commit on latest still runs here at a person's next push unless a ruleset
+  # keeps latest to people.
+  cache:
+    if: |-
+      github.event_name == 'push' && github.ref_type == 'branch' &&
+      github.event.sender.type == 'User'
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - id: submodules-token
+        name: Mint submodules token
+        # A full commit SHA cannot be wrapped.
+        # yamllint disable-line rule:line-length
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.SUBMODULES_APP_CLIENT_ID }}
+          owner: OWNER
+          permission-contents: read
+          private-key: ${{ secrets.SUBMODULES_APP_PRIVATE_KEY }}
+          repositories: |
+            SUBMODULE_REPO
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: recursive
+          token: ${{ steps.submodules-token.outputs.token }}
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+      - name: Push dev
+        run: |
+          make dev-push
+    timeout-minutes: 15
+name: CI
+"on":
+  pull_request:
+    branches:
+      - latest
+  push:
+    branches:
+      - latest
+    # Each tag runs CI at its version, since a tag pushed alone on a commit
+    # latest already holds would otherwise run none.
+    tags:
+      - '**'

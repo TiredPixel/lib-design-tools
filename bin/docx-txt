@@ -17,8 +17,8 @@ usage() {
 
 [ $# -eq 1 ] || usage
 
-# The tool by its path from the root, which in a repository linking this script
-# runs through lib/design-tools.
+# The tool by its path from the root, which in a repository taking this one runs
+# through lib/design-tools.
 dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 tool=.${dir#"$(pwd -P)"}/tools/docx-txt
 exec docker compose --profile test run --rm -T tooling_test "$tool" <"$1"

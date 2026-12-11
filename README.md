@@ -1,134 +1,193 @@
 # lib-design-tools
 
-Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, rendering Markdown to DOCX against one and diffing Word files, with the image, Compose services, runners and make targets that run them. A repository takes it as a submodule and wires in the parts it wants. Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
+Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, rendering Markdown to DOCX against one and diffing Word files, with the image, Compose services, runners and make targets that run them. A repository takes it as a submodule, includes its make and Compose files, and keeps seven small files of its own. Every convention is a default the repository can change (*Changing a default*), save the guards in *What stays fixed*. Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
 
 ## Adding the tools to a repository
 
-The host needs Docker with Compose v2, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 2026-12-11), and the Bash lib-shell-common's *Adding the library to a repository* gives; `make docx` also needs `tar`, GNU `mv` and GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the library to a repository* lists for `docker/` and `github/`.
+The host needs Docker with Compose 2.26 or newer, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 2026-12-11), and Bash 4.4 or newer, for `inherit_errexit` (lib-shell-common's *Adding the library to a repository*); `make docx` and `make dotx` also need `tar` and GNU `mv`, `make docx` GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the library to a repository* lists for `docker/` and `project/`.
 
 ```sh
 git submodule add https://github.com/TiredPixel/lib-design-tools.git lib/design-tools
 git submodule update --init --recursive lib/design-tools
 ```
 
-A repository links the image, the services, their settings and the runners it uses, each runner finding this repository by resolving its link:
+### The seven files
 
-```sh
-ln -s lib/design-tools/Dockerfile Dockerfile
-ln -s lib/design-tools/Dockerfile.lock Dockerfile.lock
-ln -s lib/design-tools/docker-compose.yml docker-compose.yml
-ln -s lib/design-tools/.env.example .env.example
-mkdir -p bin
-for runner in format lint test preview; do ln -s "../lib/design-tools/bin/$runner" "bin/$runner"; done
-```
+- `.gitmodules`, which `git submodule add` writes.
 
-The linked files are this repository's, so the repository's `bin/settings` sets and `FORMAT_PATHS` leave them out: a rewrite through a link would change the submodule.
+- `Makefile`, the include, then any setting or target of the repository's own (*Changing a default*):
 
-### Linking the image
+  ```make
+  include lib/design-tools/common.mk
+  ```
 
-The `Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r` and which every service runs. The repository's `.dockerignore` keeps `.git`, `.env*`, `tmp/` and local files out of that copy but lets in `Dockerfile.lock`, `lib/design-tools`, `.github` and the dot files its passes read, as this repository's own `.dockerignore` does. The image's `org.opencontainers.image.source` label names the repository that builds it, so building it needs an `origin` on GitHub (lib-shell-common's *Building and pushing images*).
+- `compose.yml`:
 
-### Linking the services
+  ```yaml
+  ---
+  include:
+    - path: lib/design-tools/consumer.compose.yml
+      project_directory: .
+  ```
 
-`docker-compose.yml` holds four services, each run from the `test` stage on the image's copy of the tree, Compose resolving their paths and reading `.env` against the repository holding the link:
+- `.gitignore`, adding `/dist/*.docx` where rendered documents are not committed:
 
-- `tooling` runs `bin/format` for `make format`, with no network.
-- `tooling_test` runs the lint, the gate, the builds and `bin/docx-txt`'s tool, with no network, no mount but what `DOCX_RUN_ARGS` binds, and `no_proxy` set to `*`, so a test reaches a loopback server past any proxy Docker passes in.
+  ```text
+  # The .env files and Compose overrides hold a checkout's settings, not the
+  # tree's; the make targets keep their working files in tmp/.
+  /.env*
+  /compose.*.yml
+  /docker-compose.*.yml
+  /tmp/
+  ```
+
+- `.dockerrepo`, the image `make dev` tags and `make dev-push` pushes, such as `ghcr.io/OWNER/REPO`.
+
+- `.github/workflows/build.yml` and `.github/workflows/review.yml`, copies (*Running CI*).
+
+### The default layout
+
+| Path                            | Holds                                                                           | Read by                                                                    |
+| ------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `src/`                          | pages, design files and assets; `src/index.html`, the page `make preview` opens | lint, `make preview`                                                       |
+| `src/NAME.dotx.yml`             | a Word template's source                                                        | `make dotx`, writing `dist/NAME.dotx`; lint                                |
+| `src/palette/palette.yml`       | a palette                                                                       | lint and `make format`, writing `palette.json` and `palette.css` beside it |
+| `src/fonts/families.toml`       | vendored fonts                                                                  | `make upgrade-fonts`, run by `make upgrade`                                |
+| `docs/NAME.md`, `docs/NAME.yml` | a document and its sidecar                                                      | `make test`'s draft render; `make docx`, writing `dist/NAME.docx`          |
+| `test/`                         | pytest tests                                                                    | `make test`                                                                |
+| `lib/` and every submodule      | others' files                                                                   | nothing: never checked or formatted                                        |
+
+Built templates are committed, since lint, the gate and `make docx` read them from the tree and CI never builds them; rendered documents may be.
+
+Two sidecars carry what differs per template and per document, each key failing the run where it is unknown:
+
+- a template source, `src/NAME.dotx.yml`: the design system, tokens, part folders, logo, embedded and checked fonts, literal colours, and whether documents render against it and its glyphs are checked (*Building a Word template*)
+- a document's sidecar, `ROOT/NAME.yml`: its title, language, category, subtitle, author, template, kind, opening, contents and render options, each winning over the repository's `docx_render_args` (*Rendering Markdown to DOCX*).
+
+### The image and its services
+
+`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, nested submodules' libraries, Compose overrides and `tmp/` out of it. Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
+
+`consumer.compose.yml` runs each service from `test`, binding over the copy only what make passes:
+
+- `tooling` runs `make format`, with no network, the tree's top-level entries bound.
+- `tooling_test` runs lint, the gate and the builds, with no network, the document roots bound read-only, and `no_proxy` set to `*`, so a test reaches a loopback server past any proxy Docker passes in.
 - `tooling_upgrade` runs `make upgrade-fonts`, with a network and `src/fonts` bound.
-- `preview` serves the tree for `make preview` (*Checking pages*).
+- `preview` serves the tree for `make preview`, `src` bound read-only.
 
-Every target works with no `.env`; `.env.example` lists its settings, each with its default:
+Every target works with no `.env`. To change a setting for one checkout, `cp lib/design-tools/consumer.env.example .env` and set it there:
 
 - `DC_BIND_USER`, the user `tooling` and `tooling_upgrade` run as, the image's own where empty; `0:0` where Docker is rootless, so `make format` and `make upgrade-fonts` write to the tree as the host user.
-- `DC_GID` and `DC_UID`, the image user's ids; the host user's where Docker is rootful and they differ, followed by `make build`.
-- `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT`, where `make preview` publishes its port, `0` for one Docker assigns.
-- `PYTEST_XDIST_AUTO_NUM_WORKERS`, the workers pytest-xdist's `-n auto` starts where `pytest_args` passes it, one for each CPU the container may use where empty.
+- `DC_GID` and `DC_UID`, the image user's ids, 1000; the host user's where Docker is rootful and they differ, followed by `make build`.
+- `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT`, where `make preview` publishes its port, `127.0.0.1` and `0`, one Docker assigns.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS`, the workers pytest-xdist's `-n auto` starts, one for each CPU the container may use where empty.
 
-### Configuring the passes
+## Changing a default
 
-`bin/settings` is the repository's own, sourced by every runner; lib-shell-common's *Linting and formatting a repository* gives its generic sets, such as `shell_files` and `md_files`. It sources `lib/design-tools/bin/layer`, which adds the passes below, each reading a function that prints NUL-separated paths or arguments as lib-shell-common's sets are read, though `pytest_args` may print nothing. `bin/layer` defines lib-shell-common's `lint_extra` and `format_extra` hooks, so `bin/settings` defines neither.
+Most defaults change in one of three ways; the rest by a file the repository owns, as its row says.
 
-`bin/format` and `bin/lint`:
+- **A Makefile variable,** set after `include lib/design-tools/common.mk`: `=` replaces, `+=` extends, `NAME =` empties; `make NAME=value` overrides for one run. A path in a variable takes no spaces.
 
-- `svg_files` – Prettier with `@prettier/plugin-xml`.
-- `palette_args` – `tools/palette-generate`'s arguments, run by `bin/format` after every other pass and by `bin/lint` with `--check` (*Generating a palette*).
+- **A check's setting,** in an optional `bin/settings` (Bash, `# shellcheck shell=bash`), sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays and sets; `found FIND-TEST...`, `files_sorted`, `check`, `design_lint`, `design_format` and `$tools` are available.
 
-`bin/lint` alone:
+- **A target of the repository's own,** for `build`, `format`, `preview`, `dev`, `dev-push`, `docx`, `dotx` or `upgrade-fonts`: named in `OWN_TARGETS` before the `include` and written after it; `common.mk` leaves its own out, and refuses any other name. It may use `$(DESIGN_TOOLS)`, the submodule's path, `$(design_env)`, the settings the image reads, `$(design_doc_binds)`, the document roots' binds, and `$(design_format_args)`, `make format`'s binds. `lint`, `test` and the upgrade targets cannot be replaced; a step goes before any target as a rule with no recipe. checkmake does not follow the `include`, so each target is declared `.PHONY`:
 
-- `xml_lint_files` – XML a reader takes byte for byte, such as an OOXML part, checked by `xmlwf -n` and never formatted, so left out of `svg_files`.
-- `references_args` and `render_args` – `tools/references-check`'s and `tools/render-check`'s arguments (*Checking pages*).
-- `ooxml_args` and `glyph_args` – `tools/ooxml-check`'s and `tools/glyph-check`'s arguments (*Checking templates and glyphs*).
+  ```make
+  OWN_TARGETS = preview
+  include lib/design-tools/common.mk
+  preview:
+  	docker compose --profile preview run --rm --build --service-ports -v ./pages:/home/x/r/pages:ro preview lib/design-tools/tools/preview-serve --address=0.0.0.0 --port=8080 --root=. --start=/pages/
+  test: projects-check
+  projects-check:
+  	bin/projects-check
+  .PHONY: preview projects-check test
+  ```
 
-`bin/test`, the gate, runs `bin/lint`, then, where `docx_args` is defined, renders every document `bin/build-docx` would as an unstamped draft and discards it, then runs pytest where `pytest_args` is defined; named tests skip the lint and the render, and fail the run where `pytest_args` is not defined.
+| Default                                                                                                                                                     | Change it with                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Documents in `docs`, rendered at its top level                                                                                                              | `DOCX_ROOTS = doc`; several: `DOCX_ROOTS = docs alpha/docs`; only those checked out: `DOCX_ROOTS = docs $(wildcard alpha/docs)`; none: `DOCX_ROOTS =`. A listed root that is missing stops `make docx`                                                                                                                                                                                        |
+| Documents rendered to `dist`, beside the built templates; `make docx` owns its `*.docx`, and refuses a `kind: template` document while it shares the folder | `DOCX_OUT = out`, with `build.yml`'s upload paths and any `.gitignore` line                                                                                                                                                                                                                                                                                                                   |
+| No documents outside the tree                                                                                                                               | `DOCX_RUN_ARGS = -v ../handbook/docs:/home/x/r/handbook:ro` with `DOCX_ROOTS = handbook`; CI needs the same files at that path                                                                                                                                                                                                                                                                |
+| Cover stamped with the commit's version and date; refused on a changed tree                                                                                 | `make docx DOCX_VERSION=2.0 DOCX_DATE=2026-01-31`; unstamped: `make docx DOCX_DRAFT=1`                                                                                                                                                                                                                                                                                                        |
+| `docx-render` options: none                                                                                                                                 | `docx_render_args=(--author 'Example Author' --number-headings --lang=en-GB)`; options: `--author`, `--lang`, `--opening`, `--no-contents`, `--character-styles`, `--number-headings`, `--new-page-chapters`, `--header-title`, `--list-styles`                                                                                                                                               |
+| Templates found: each built here, and `SUB/dist/NAME.dotx` for each `SUB/src/NAME.dotx.yml` in a submodule                                                  | `docx_templates() { printf '%s\0' lib/house/out/*.dotx; }`                                                                                                                                                                                                                                                                                                                                    |
+| Template sources `src/*.dotx.yml`                                                                                                                           | `DOTX_SOURCES = templates/*.dotx.yml`; repositories taking this one set `docx_templates`                                                                                                                                                                                                                                                                                                      |
+| Templates built to `dist`; `make dotx` owns its `*.dotx`                                                                                                    | `DOTX_OUT = templates`, with the upload paths                                                                                                                                                                                                                                                                                                                                                 |
+| Built templates committed                                                                                                                                   | ignore them in `.gitignore` and add `make dotx` before `make test` in `build.yml`                                                                                                                                                                                                                                                                                                             |
+| Paths no check takes and `make format` leaves: `lib` and every submodule                                                                                    | `skip_paths+=(vendor 'src/legacy/*.css')`                                                                                                                                                                                                                                                                                                                                                     |
+| Which files one check takes: its `SET_found` (*Checking a repository*)                                                                                      | add: `docker_found() { found \( -name Dockerfile -o -name '*.Dockerfile' \); }`; off: `xml_found() { :; }`; key order kept: `skip_paths+=(conf/order.yml)` with `yaml_unsorted_files() { printf '%s\0' conf/order.yml; }`                                                                                                                                                                     |
+| External resources refused                                                                                                                                  | `references_check_args=()`; stricter: `references_check_args+=(--require-integrity)`                                                                                                                                                                                                                                                                                                          |
+| Render-check options: none                                                                                                                                  | `render_check_args=(--timeout-s 30 --budget-ms 500)`                                                                                                                                                                                                                                                                                                                                          |
+| Site root `.` for the page checks and preview                                                                                                               | `site_root=site`                                                                                                                                                                                                                                                                                                                                                                              |
+| Preview opens `/src/`, showing `src` live                                                                                                                   | an own `preview`, as above                                                                                                                                                                                                                                                                                                                                                                    |
+| Palette `src/palette/palette.yml`, writing `palette.json` and `palette.css` beside it, prefix `palette`                                                     | `palette=design/colours.yml`; none: `palette=`; other outputs or prefix: `palette=`, `skip_paths+=(dist/brand.css dist/brand.json)`, and `lint_extra() { design_lint; check palette-generate "$tools/palette-generate" design/c.yml --prefix brand --json dist/brand.json --css dist/brand.css --check; }` with the same in `format_extra` less `--check`                                     |
+| Templates and glyphs checked: each template source's                                                                                                        | another: `lint_extra() { design_lint; check ooxml-check "$tools/ooxml-check" --pandoc vendor/House.dotx; }`; `glyph-check` likewise                                                                                                                                                                                                                                                           |
+| Tests in `test`                                                                                                                                             | `test_dir=tests`                                                                                                                                                                                                                                                                                                                                                                              |
+| pytest options: `pytest_args` (*Testing a design in Python*)                                                                                                | `pytest_args+=(--maxfail=1)`; a root `pytest.ini` is also read, but its `filterwarnings` exceptions lose to `-W error`: `pytest_args+=(-W 'ignore::UserWarning')`                                                                                                                                                                                                                             |
+| No network for tooling                                                                                                                                      | a `network.yml` listed after `lib/design-tools/consumer.compose.yml` in `compose.yml`'s `include` `path`, as below                                                                                                                                                                                                                                                                            |
+| Preview on `127.0.0.1`, a port Docker assigns; UID and GID 1000; bind user; pytest workers                                                                  | `.env` (*The image and its services*)                                                                                                                                                                                                                                                                                                                                                         |
+| Fonts `src/fonts`                                                                                                                                           | an own `upgrade-fonts`, recipe `docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN -v ./assets/fonts:/home/x/r/assets/fonts tooling_upgrade lib/design-tools/tools/fonts-upgrade assets/fonts` then `git add -A -- assets/fonts`; `UPGRADE_STEPS = upgrade-fonts`, adding ` dotx` where templates are built; `check-fonts` in each template source that reads them |
+| Upgrade steps: `upgrade-fonts` where `src/fonts/families.toml` exists, then `dotx` where a template source exists                                           | `UPGRADE_STEPS += notes`, `notes` being a target of the repository's own that ends `git add -A -- PATH...` for what it writes                                                                                                                                                                                                                                                                 |
+| Files re-pinned: `.github/workflows/*.yml` and `*.yaml`                                                                                                     | `UPGRADE_PIN_ARGS += compose.yml`; an own image: `UPGRADE_PIN_ARGS += Dockerfile`, its `Dockerfile.lock` committed with it                                                                                                                                                                                                                                                                    |
+| Submodules moved: those checked out; `make upgrade` initialises each it lists                                                                               | `UPGRADE_SUBMODULES = lib/design-tools`, leaving the rest where they are                                                                                                                                                                                                                                                                                                                      |
+| Image `lib/design-tools/Dockerfile`, with `Dockerfile.dockerignore`                                                                                         | other exclusions: `DOCKERFILE = Dockerfile`, a root link to `lib/design-tools/Dockerfile`, and a `.dockerignore` copied from `lib/design-tools/Dockerfile.dockerignore` with lines added                                                                                                                                                                                                      |
+| Tool configs: this repository's                                                                                                                             | one at the root: `ruff.toml`, `.ruff.toml`, `pyproject.toml`, `.yamllint*`, `.mdformat.toml`, `.shellcheckrc`, `.hadolint.y*ml`, `.prettierrc*`, `.taplo.toml`, `.editorconfig`, `.github/actionlint.yaml`, `checkmake.ini` (which replaces this repository's whole)                                                                                                                          |
+| Submodule at `lib/design-tools`                                                                                                                             | the path in the `Makefile`'s and `compose.yml`'s `include` and in `build.yml`; outside `lib/`, an own `.dockerignore` keeps its `tmp/` and Compose overrides out                                                                                                                                                                                                                              |
+| CI: branch `latest`, `ubuntu-latest`, 15 minutes, LFS, artifact `documents`                                                                                 | edit `build.yml`                                                                                                                                                                                                                                                                                                                                                                              |
 
-- `pytest_args` – pytest's options, which may be none, with `tools/pytest_no_skips.py` loaded for its `--no-skips`. With no tests named, pytest is given no paths, so a configuration that does not confine collection, as `testpaths` does, also collects this repository's tests.
+`network.yml`:
 
-The rest:
-
-- `dotx_args` – read by `bin/build-dotx` (*Building a Word template*).
-- `docx_args` – read by `bin/build-docx` and `bin/test` (*Rendering Markdown to DOCX*).
-- `preview_start`, a variable – read by `bin/preview` (*Checking pages*).
-
-A `bin/settings` for a design system with a palette and a preview page:
-
-```bash
-# shellcheck shell=bash
-# shellcheck source=lib/design-tools/bin/layer
-source lib/design-tools/bin/layer
-
-palette_args() {
-    printf '%s\0' src/palette/palette.yml --prefix x --json src/palette/palette.json --css src/palette/palette.css
-}
-
-# The palette's CSS is palette-generate's alone.
-css_files() {
-    files_sorted preview src -type f -name '*.css' ! -path src/palette/palette.css
-}
-
-render_args() {
-    printf '%s\0' --root . preview/index.html
-}
-
-pytest_args() {
-    printf '%s\0' --no-skips
-}
-
-# shellcheck disable=SC2034 # Read by bin/preview, which sources this file.
-preview_start=/preview/
+```yaml
+---
+services:
+  tooling_test:
+    network_mode: bridge
 ```
 
-### Running the make targets
+A plain `docker compose run` reads none of the Makefile's settings and stops, so the checks run through make.
 
-A repository's `Makefile` includes `common.mk`, setting `DOTX` and `DOCX` before the include and its other variables after it:
+## What stays fixed
 
-```make
-include lib/design-tools/common.mk
+- **The review gate** (`review.yml`, copied whole, and its `review` environment): keeps an unreviewed pull request from running with the repository's secrets.
+- **`build.yml`'s token limits** (each job's `permissions`, `persist-credentials: false`, the `cache` job's `if:`): keep a pull request's or an app's code from writing with the token.
+- **`make lint` and `make test`:** CI runs `make test` as the gate, so neither can be replaced; a check changes in `bin/settings`, and a step goes before either.
+- **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change or untracked file, or a changed library checkout, refuses an untracked file in a lock `docker/upgrade` did not write, and commits tracked files only, as `Upgrade pins`.
+- **Not settings:** the image's tree at `/home/x/r` and user `x`; `tmp/` for working files; what `make format` binds, every top-level entry git tracks or would add, less `lib`, submodules and links, which `skip_paths` narrows.
 
-FORMAT_PATHS = .github README.md bin preview src
-UPGRADE_STEPS += upgrade-fonts
-```
+## Running the make targets
 
-`common.mk` runs every recipe, the including `Makefile`'s own among them, in Bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`, and gives:
+`common.mk` runs every recipe, the `Makefile`'s own included, in Bash with `-Eeuo pipefail`, `inherit_errexit` and `failglob`.
 
-- `make build` – the image.
-- `make lint` – `bin/lint`.
-- `make test` – `bin/test`, with `TESTS` naming tests as paths from the root, and with what `DOCX_RUN_ARGS` binds, as `make docx` has, so the gate renders documents held outside the tree; CI's `make test` needs the same binds, and so the documents checked out where they read them, which `actions/checkout`'s `path` places only under the workspace.
-- `make format` – `bin/format`, with each of `FORMAT_PATHS`, the directories and top-level files its passes write, bound over the image's copy; a file written anywhere else is lost, and with no `FORMAT_PATHS` it refuses to run.
-- `make preview` – *Checking pages*.
-- `make upgrade` – lib-shell-common's *Upgrading the library*, with its `upgrade-pre`, `upgrade-post`, `upgrade-check`, `upgrade-commit` and `upgrade-discard`. `UPGRADE_SUBMODULES` names the submodules it moves, `UPGRADE_PIN_ARGS` what `docker/upgrade` re-pins and `UPGRADE_STEPS` the targets run between, each defaulting as the head of `common.mk` gives; `dotx` runs after them where `DOTX` is set, so the template takes the fonts a step moves.
+- `make build`, the default – the image, through Compose.
+- `make lint` – the checks (*Checking a repository*).
+- `make test` – the gate: lint, a draft render of the documents where a template is found or a sidecar names one, then pytest where the tests folder exists; `make test TESTS='test/test_a.py test/test_b.py'` runs those tests alone.
+- `make format` – the formatters, writing to the tree.
+- `make preview` – *Previewing pages*.
+- `make docx` – *Rendering Markdown to DOCX*; `DOCX_VERSION`, `DOCX_DATE` or `DOCX_DRAFT=1` for one run.
+- `make dotx` – *Building a Word template*; `make dotx TEMPLATE=NAME` builds `NAME.dotx` alone, adding it and removing nothing.
+- `make dev` – the `.dev` image, under `.dockerrepo`'s name, its cache taken from the registry; `make dev-push` pushes it.
 - `make upgrade-fonts` – *Upgrading fonts*.
-- `make dotx`, where `DOTX` is set – *Building a Word template*.
-- `make docx`, where `DOCX` is set – *Rendering Markdown to DOCX*.
+- `make upgrade` – lib-shell-common's *Upgrading the library*: moves the submodules, re-pins what `UPGRADE_PIN_ARGS` names, the workflows by default, runs each of `UPGRADE_STEPS`, builds, formats, tests and commits as `Upgrade pins`; it never pushes.
 
-The targets keep their working files in `tmp/`, which the repository's `.gitignore` names as `/tmp/`. A repository naming its `Makefile` in `make_files` turns off checkmake's `minphony` rule, as this repository's `checkmake.ini` does, since checkmake does not follow the include.
+Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing what `docker/upgrade` wrote.
 
-### Upgrading from a release without FORMAT_PATHS
+## Running CI
 
-A repository whose `lib/design-tools` predates `FORMAT_PATHS` sets it in its `Makefile`, and drops any use of `make workflows-approve`, which lib-shell-common's *Approving workflows* replaces. Its old `common.mk` passes `--record` to the new `docker/upgrade`, which refuses it, so it finishes that first `make upgrade` by hand, leaving `lib/design-tools` moved: it runs `rm -f tmp/upgrade.record && touch tmp/upgrading`, then, where its `UPGRADE_PIN_ARGS` names any, `lib/design-tools/lib/shell-common/docker/upgrade` with them, then `make` for each of its `UPGRADE_STEPS`, then `make dotx` where it sets `DOTX`, then `make upgrade-post`. `make upgrade-discard` instead returns it to the old pin and the same refusal.
+```sh
+mkdir -p .github/workflows
+cp lib/design-tools/consumer.build.yml .github/workflows/build.yml
+cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.yml
+```
 
-### Running CI
+`build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, renders and uploads the documents, and checks no workflow proposal is left in `.github/workflows.new/`; its `cache` job pushes the `.dev` image on a person's push to a branch. In the copy:
 
-A repository's CI copies this repository's `.github/workflows/build.yml`, with `lib/design-tools/lib/shell-common` in place of `lib/shell-common`, a step minting a token for the checkout where a submodule is private, and `lfs: true` on the checkout where it keeps files in Git LFS. It names its image in `.dockerrepo`, and a repository rendering documents on a tag runs lib-shell-common's `github/tags-fetch` straight after the checkout, so `make docx` reads the tag's version (lib-shell-common's *Building and pushing images*).
+- The token steps name the owner and the private repositories the checkout reads, as lib-shell-common's *Checking out private submodules in CI* gives. With no private submodule, drop both token steps, both checkouts' `token` lines and the `create-github-app-token` `# TRACK USES` line, which would otherwise match nothing and stop `make upgrade`.
+- With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
+- The last step, lib-shell-common's *Checking for workflow proposals in CI*, is optional.
+- The branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the token limits stay (*What stays fixed*).
+- With no cache image, drop the `cache` job, `make dev` and `.dockerrepo`.
+
+`review.yml` needs its app, environment and ruleset (lib-shell-common's *Setting a repository up*). `make upgrade` re-pins both copies' actions; any other change to either template reaches the repository only when it copies the template again.
 
 ## Checking pages
 
@@ -241,12 +300,11 @@ A repository holding a Word template tests it with a sample render through `tool
 
 ## Diffing Word files
 
-`bin/docx-txt FILE` writes the text of a Word document or template as `tools/docx-txt` reads it, in the image, for git's `textconv`; it runs the image as built, since a build's progress would go to stdout, so `make build` comes first. A repository links it and names it the diff driver for Word files, the attributes committed and the driver set in each clone:
+`lib/design-tools/bin/docx-txt FILE` writes the text of a Word document or template as `tools/docx-txt` reads it, in the image, for git's `textconv`; it runs the image as built, since a build's progress would go to stdout, so `make build` comes first. A repository names it the diff driver for Word files, the attributes committed and the driver set in each clone:
 
 ```sh
-ln -s ../lib/design-tools/bin/docx-txt bin/docx-txt
 printf '%s\n' '*.docx diff=word' '*.dotx diff=word' >> .gitattributes
-git config diff.word.textconv bin/docx-txt
+git config diff.word.textconv lib/design-tools/bin/docx-txt
 git config diff.word.cachetextconv true
 ```
 
@@ -258,6 +316,49 @@ git config diff.word.cachetextconv true
 - `design_render` – serving a tree, and rendering or taking a screenshot of a page in headless Chromium, the harness under `tools/render-check`.
 - `design_ttf` – a TrueType font's tables, single lines, Windows US English names, the ones Word reads, and `coverage`, the characters it maps to a glyph.
 - `design_fonts` – a fonts directory checked against its `SHA256SUMS`, and a stylesheet's `@font-face` rules against the font files they name.
+
+## Migrating from a release with links
+
+A repository that links this repository's `Dockerfile`, `docker-compose.yml` or runners, sources `bin/layer` or sets `DOTX`, `DOCX` or `FORMAT_PATHS` is on a release with links. Since then, a repository includes `common.mk` and `consumer.compose.yml` and links nothing; the checks find files by kind, so `bin/settings` holds only what differs from the defaults; each template's settings live in its source; and `make format` binds the tree.
+
+In one commit, by hand, since the old `make upgrade` re-pins through links this commit deletes:
+
+1. Move the submodule and its library: `git -C lib/design-tools fetch && git -C lib/design-tools checkout COMMIT && git submodule update --init --recursive lib/design-tools`.
+1. Delete those present: the root links (`Dockerfile`, `Dockerfile.lock`, `docker-compose.yml`, `.env.example`, `checkmake.ini`, `ruff.toml`, `.mdformat.toml`, `.shellcheckrc`, `.yamllint.yaml`), every link in `bin/`, and `.dockerignore` unless the repository builds its own image (*Changing a default*).
+1. Trim `bin/settings` and the `Makefile` by the table below, deleting `bin/settings` where nothing is left; the runners stop on a setting that is gone, naming it.
+1. Make the `Makefile` the `include`, then any setting or target left; add `compose.yml` and the `.gitignore` lines, dropping `!/.env.example` (*Adding the tools to a repository*).
+1. Move a `preview/` index to `src/index.html`, or write an own `preview` target.
+1. Write a template source for each template.
+1. Copy `build.yml` and `review.yml` (*Running CI*), dropping the steps and `# TRACK USES` lines that do not apply.
+1. Make the changes lib-shell-common's *Replacing removed scripts and settings*, *Passing the checks an upgrade adds* and *Keeping a repository's own files in step* list that touch the repository.
+1. Run `make build test`, then `make docx`, `make dotx` or `make preview` where used; a file a check newly finds is fixed or added to `skip_paths`. Commit.
+1. In each clone diffing Word files: `git config diff.word.textconv lib/design-tools/bin/docx-txt`.
+1. On GitHub: make the required checks the new workflow's (`build`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
+
+| Was                                                                            | Becomes                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source lib/design-tools/bin/layer`                                            | nothing                                                                                                                                                                                                                                             |
+| a `*_files` set                                                                | nothing where the default finds the same files; else kept, `skip_paths`, or the set's `SET_found` again                                                                                                                                             |
+| `md_links_files`                                                               | nothing                                                                                                                                                                                                                                             |
+| `xml_lint_files`                                                               | nothing where the default finds the same files; else `xml_files` or `skip_paths`                                                                                                                                                                    |
+| `palette_args`                                                                 | `palette` where not `src/palette/palette.yml`; other outputs or prefix: own passes (*Changing a default*)                                                                                                                                           |
+| `references_args`                                                              | `references_check_args`, `--no-external` now the default; `site_root`; `references_found`                                                                                                                                                           |
+| `render_args`                                                                  | `render_check_args`, `site_root`, `render_found`                                                                                                                                                                                                    |
+| `ooxml_args` and `glyph_args`                                                  | each template source's `pandoc`, `check-fonts` and `glyphs`; another template or file through `lint_extra`                                                                                                                                          |
+| `dotx_args` and `DOTX = dist/NAME.dotx`                                        | a template source `src/NAME.dotx.yml`, a key for each long option (*Building a Word template*); `DOTX_OUT` where not `dist`                                                                                                                         |
+| `docx_args`                                                                    | `DOCX_ROOTS` for `--root`; for `--template`, nothing where it is the only template found, else `template: NAME` in each document's sidecar or `docx_templates` naming it; `docx_render_args` for the rest                                           |
+| `DOCX = DIR`                                                                   | `DOCX_OUT = DIR` where not `dist`                                                                                                                                                                                                                   |
+| `DOCX_RUN_ARGS`                                                                | kept, each folder it binds named in `DOCX_ROOTS`                                                                                                                                                                                                    |
+| a draft by `docker compose run ... bin/build-docx`                             | `make docx DOCX_DRAFT=1`                                                                                                                                                                                                                            |
+| `pytest_args` (a function) and `pytest.ini`                                    | `pytest_args` (an array) and `test_dir`, or `pytest.ini` kept; the defaults add `-W error`, which beats the ini's `filterwarnings` exceptions (each moves to `pytest_args+=(-W 'ignore::CATEGORY')`), `--strict-markers` and `-o xfail_strict=true` |
+| `preview_start`                                                                | an own `preview` target; the start is now `/src/`                                                                                                                                                                                                   |
+| `FORMAT_PATHS`                                                                 | nothing: `make format` binds the tree; `skip_paths` narrows it                                                                                                                                                                                      |
+| `UPGRADE_PIN_ARGS` with `--workflows`                                          | nothing where it named the workflows; else the files                                                                                                                                                                                                |
+| `UPGRADE_SUBMODULES`, default `lib/design-tools`                               | now every submodule checked out                                                                                                                                                                                                                     |
+| `UPGRADE_STEPS`, default none, then `dotx` where `DOTX` was set                | nothing where it added only `upgrade-fonts`, now a default step with `dotx` where their inputs exist; else each other step it added, with `+=`                                                                                                      |
+| `make workflows-approve`                                                       | nothing; a proposal in `.github/workflows.new/` is moved by hand                                                                                                                                                                                    |
+| `lib/design-tools/bin/NAME` linked as `bin/NAME` and run by a target or script | `lib/design-tools/bin/NAME`, or `$(DESIGN_TOOLS)/bin/NAME` in the `Makefile`                                                                                                                                                                        |
+| `docker/build-dev-latest-nopush` and `docker/build-dev-latest` in CI           | `make dev` and `make dev-push`                                                                                                                                                                                                                      |
 
 ## Working on this repository
 
