@@ -33,10 +33,10 @@ upgrade-pre:
 	$(DESIGN_TOOLS)/lib/shell-common/github/workflows-pending && mkdir -p tmp && touch tmp/upgrading
 	$(DESIGN_TOOLS)/lib/shell-common/project/submodule-upgrade $(UPGRADE_SUBMODULES)
 	$(if $(UPGRADE_PIN_ARGS),$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade $(UPGRADE_PIN_ARGS))
-# In order even under -j.
+# In order even under -j; dotx last, since it reads the fonts a step may move.
 upgrade:
 	$(MAKE) upgrade-pre
-	for step in $(UPGRADE_STEPS); do $(MAKE) "$$step"; done
+	for step in $(UPGRADE_STEPS) $(if $(DOTX),dotx); do $(MAKE) "$$step"; done
 	$(MAKE) upgrade-post
 upgrade-post:
 	$(MAKE) upgrade-check
@@ -69,7 +69,6 @@ upgrade-fonts:
 
 # After every other target, so that build stays the default goal.
 ifdef DOTX
-UPGRADE_STEPS += dotx
 # Built first, since run --build writes its progress to stdout. Through stdout,
 # since the test service mounts nothing, and through a partial file, since a
 # redirect into the template would empty it before a failed build.

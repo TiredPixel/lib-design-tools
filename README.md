@@ -115,7 +115,7 @@ UPGRADE_STEPS += upgrade-fonts
 - `make test` – `bin/test`, with `TESTS` naming tests as paths from the root, and with what `DOCX_RUN_ARGS` binds, as `make docx` has, so the gate renders documents held outside the tree; CI's `make test` needs the same binds, and so the documents checked out where they read them, which `actions/checkout`'s `path` places only under the workspace.
 - `make format` – `bin/format`, with each of `FORMAT_PATHS`, the directories and top-level files its passes write, bound over the image's copy; a file written anywhere else is lost, and with no `FORMAT_PATHS` it refuses to run.
 - `make preview` – *Checking pages*.
-- `make upgrade` – lib-shell-common's *Upgrading the library*, with its `upgrade-pre`, `upgrade-post`, `upgrade-check`, `upgrade-commit` and `upgrade-discard`. `UPGRADE_SUBMODULES` names the submodules it moves, `UPGRADE_PIN_ARGS` what `docker/upgrade` re-pins and `UPGRADE_STEPS` the targets run between, each defaulting as the head of `common.mk` gives; `dotx` joins `UPGRADE_STEPS` where `DOTX` is set, so a step is added with `+=`.
+- `make upgrade` – lib-shell-common's *Upgrading the library*, with its `upgrade-pre`, `upgrade-post`, `upgrade-check`, `upgrade-commit` and `upgrade-discard`. `UPGRADE_SUBMODULES` names the submodules it moves, `UPGRADE_PIN_ARGS` what `docker/upgrade` re-pins and `UPGRADE_STEPS` the targets run between, each defaulting as the head of `common.mk` gives; `dotx` runs after them where `DOTX` is set, so the template takes the fonts a step moves.
 - `make upgrade-fonts` – *Upgrading fonts*.
 - `make dotx`, where `DOTX` is set – *Building a Word template*.
 - `make docx`, where `DOCX` is set – *Rendering Markdown to DOCX*.
@@ -124,7 +124,7 @@ The targets keep their working files in `tmp/`, which the repository's `.gitigno
 
 ### Upgrading from a release without FORMAT_PATHS
 
-A repository whose `lib/design-tools` predates `FORMAT_PATHS` sets it in its `Makefile`, and drops any use of `make workflows-approve`, which lib-shell-common's *Approving workflows* replaces. Its old `common.mk` passes `--record` to the new `docker/upgrade`, which refuses it, so it finishes that first `make upgrade` by hand, leaving `lib/design-tools` moved: it runs `rm -f tmp/upgrade.record && touch tmp/upgrading`, then, where its `UPGRADE_PIN_ARGS` names any, `lib/design-tools/lib/shell-common/docker/upgrade` with them, then `make` for each of its `UPGRADE_STEPS`, then `make upgrade-post`. `make upgrade-discard` instead returns it to the old pin and the same refusal.
+A repository whose `lib/design-tools` predates `FORMAT_PATHS` sets it in its `Makefile`, and drops any use of `make workflows-approve`, which lib-shell-common's *Approving workflows* replaces. Its old `common.mk` passes `--record` to the new `docker/upgrade`, which refuses it, so it finishes that first `make upgrade` by hand, leaving `lib/design-tools` moved: it runs `rm -f tmp/upgrade.record && touch tmp/upgrading`, then, where its `UPGRADE_PIN_ARGS` names any, `lib/design-tools/lib/shell-common/docker/upgrade` with them, then `make` for each of its `UPGRADE_STEPS`, then `make dotx` where it sets `DOTX`, then `make upgrade-post`. `make upgrade-discard` instead returns it to the old pin and the same refusal.
 
 ### Running CI
 
