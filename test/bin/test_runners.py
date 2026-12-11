@@ -28,16 +28,10 @@ OOXML_PART = (
     "<w:document xmlns:w=\"u\"  w:a='1'><w:body/></w:document>"
 )
 MALFORMED_XML = "<a><b></a>\n"
-# Every lint and format run takes the workflows, so each tree holds one.
-WORKFLOW = (
-    "---\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a\n"
-    '"on": push\n'
-)
+# Every lint and format run reports the workflows, which these trees hold none of.
 WORKFLOW_LINES = (
-    "lint: checking 1 sorted YAML file(s)",
-    "lint: checking 1 YAML file(s) with yamllint",
-    "lint: checking 1 workflow(s)",
-    "format: formatting 1 sorted YAML file(s)",
+    "lint: checking 0 workflow(s)",
+    "format: formatting 0 workflow(s)",
 )
 
 PASSING_TEST = (
@@ -50,31 +44,22 @@ SKIPPING_TEST = (
 )
 
 
-# What runner/format-host sets alongside its binds, which bin/format refuses to run
-# without; the fabricated repositories here are the tree itself, so need no bind.
-MOUNTED = {"FORMAT_MOUNTS": "1"}
-
-
 class Repository(consumer.ConsumerTestCase):
     RUNNERS = LINKED_RUNNERS
-
-    def setUp(self):
-        super().setUp()
-        self.write(".github/workflows/a.yml", WORKFLOW)
 
     def write(self, name, text):
         if isinstance(text, str):
             text = textwrap.dedent(text).lstrip()
         return super().write(name, text)
 
-    def run_bin(self, runner, *args, env=None):
+    def run_bin(self, runner, *args):
         # Without the caller's PYTEST_ADDOPTS, so a nested pytest reads only the
         # options the runner gives it.
         inherited = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
         return subprocess.run(
             [f"bin/{runner}", *args],
             cwd=self.root,
-            env={**inherited, **MOUNTED, **(env or {})},
+            env=inherited,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

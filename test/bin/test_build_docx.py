@@ -181,7 +181,7 @@ class RunnerTest(Repository):
         result = self.build(*VERSION)
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(
-            b"build-docx: bin/settings: docx_args failed",
+            b"build-docx: docx_args failed (127)",
             result.stderr.splitlines()[-1],
         )
 

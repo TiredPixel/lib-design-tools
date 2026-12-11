@@ -134,9 +134,9 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/dotenv-linter.tar.gz -C /usr/local/bin dotenv-linter \
         && rm /tmp/dotenv-linter.tar.gz
 
-ARG HADOLINT_SHA256_AMD64=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
-ARG HADOLINT_SHA256_ARM64=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
-ARG HADOLINT_VERSION=2.15.1
+ARG HADOLINT_SHA256_AMD64=a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+ARG HADOLINT_SHA256_ARM64=1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e
+ARG HADOLINT_VERSION=2.16.1
 RUN case $(uname -m) in \
         aarch64) arch=arm64 sha256=${HADOLINT_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${HADOLINT_SHA256_AMD64} ;; \
@@ -146,9 +146,9 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/hadolint /usr/local/bin/hadolint \
         && rm /tmp/hadolint
 
-ARG RUFF_SHA256_AMD64=94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3
-ARG RUFF_SHA256_ARM64=d4eea36ee6228f6c6bbcf0aea4ebf66fe0e595eedc6cffe628d7b8ba3623390f
-ARG RUFF_VERSION=0.17.6
+ARG RUFF_SHA256_AMD64=1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf
+ARG RUFF_SHA256_ARM64=e89128ab7eee13d3d641b40098146ad7d4171f70bbb11a358838dc019a9dede3
+ARG RUFF_VERSION=0.17.7
 RUN case $(uname -m) in \
         aarch64) arch=aarch64 sha256=${RUFF_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${RUFF_SHA256_AMD64} ;; \

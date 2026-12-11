@@ -27,7 +27,7 @@ services:
         source: ./preview
         target: /home/x/r/preview
         type: bind
-  # make format binds the tree's own paths over the copy at run time.
+  # make format binds the paths FORMAT_PATHS names over the copy.
   tooling:
     build: *preview_build
     init: true
@@ -54,3 +54,5 @@ services:
     profiles:
       - test
     user: ${DC_BIND_USER:-}
+    volumes:
+      - ./src/fonts:/home/x/r/src/fonts

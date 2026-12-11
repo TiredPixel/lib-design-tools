@@ -1,10 +1,8 @@
 ---
 # Distribution packages are left unpinned and taken current at each uncached
-# build; other tools are pinned by their locks and ARGs.
+# build.
 ignored:
   - DL3008
-  - DL3013
-  - DL3016
   - DL3018
   - DL3028
   - DL3033

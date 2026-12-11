@@ -2,7 +2,7 @@
 # wherever the submodule sits.
 DESIGN_TOOLS := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
-UPGRADE_PIN_ARGS ?= --workflows .github/workflows/*.yml
+UPGRADE_PIN_ARGS ?= .github/workflows/*.yml
 UPGRADE_STEPS ?=
 UPGRADE_SUBMODULES ?= lib/design-tools
 
@@ -15,46 +15,62 @@ SHELL := bash
 
 build:
 	$(DESIGN_TOOLS)/lib/shell-common/docker/build-compose --profile test
+# FORMAT_PATHS, which the including Makefile sets, names the directories and
+# top-level files the format passes write, each bound over the image's copy,
+# since what bin/format writes anywhere else is lost with the container.
 format:
-	$(DESIGN_TOOLS)/lib/shell-common/runner/format-host --build -- tooling bin/format
+	test -n '$(FORMAT_PATHS)'
+	docker compose run --rm --build -T $(foreach path,$(FORMAT_PATHS),-v ./$(path):/home/x/r/$(path)) \
+		tooling bin/format
 lint:
 	docker compose --profile test run --rm --build -T tooling_test bin/lint
 preview:
 	docker compose --profile preview up --build preview
 test:
 	docker compose --profile test run --rm --build -T tooling_test bin/test $(TESTS)
-# Guarded before the submodule update where the guard is checked out, since the
-# update would move a submodule an unfinished upgrade advanced back to the
-# commit the tree records; and again after it, for a fresh clone, where the
-# update is what checks the guard out.
+# A clean tree first, since upgrade-post commits every tracked change. The mark
+# lets upgrade-post commit, and upgrade-discard remove untracked files, only
+# once an upgrade has begun.
 upgrade-pre:
-	if [ -e $(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard ]; then $(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard tmp/upgrade.record; fi
+	test -z "$$(git status --porcelain --ignore-submodules=all)"
 	git submodule sync $(UPGRADE_SUBMODULES) && git submodule update --init --checkout --recursive $(UPGRADE_SUBMODULES)
-	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-guard tmp/upgrade.record
+	$(DESIGN_TOOLS)/lib/shell-common/github/workflows-pending && mkdir -p tmp && touch tmp/upgrading
 	$(DESIGN_TOOLS)/lib/shell-common/project/submodule-upgrade $(UPGRADE_SUBMODULES)
-	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade --record tmp/upgrade.record $(UPGRADE_PIN_ARGS)
+	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade $(UPGRADE_PIN_ARGS)
 # One step at a time even under -j, since each needs the one before it done.
 upgrade:
 	$(MAKE) upgrade-pre
 	for step in $(UPGRADE_STEPS); do $(MAKE) "$$step"; done
 	$(MAKE) upgrade-post
 upgrade-post:
+	$(MAKE) upgrade-check
 	$(MAKE) build
 	$(MAKE) format
 	$(MAKE) test
-	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-commit tmp/upgrade.record .
+	$(MAKE) upgrade-commit
+# Refuses, listing it, an untracked file docker/upgrade does not write, such as
+# a credential.
+upgrade-check:
+	test -e tmp/upgrading
+	! git ls-files -o --exclude-standard -- Dockerfile.lock .github/workflows.new \
+		| grep -Ev -e '^Dockerfile\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt)$$' \
+		-e '^\.github/workflows\.new/[^/.][^/]*\.ya?ml$$'
+upgrade-commit:
+	git add -A -- Dockerfile.lock $(wildcard .github/workflows.new)
+	git diff --quiet HEAD || git commit -a -m 'Upgrade pins'
+	rm tmp/upgrading
 upgrade-discard:
-	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-discard tmp/upgrade.record $(UPGRADE_SUBMODULES)
+	git reset --hard
+	git submodule update --checkout --recursive $(UPGRADE_SUBMODULES)
+	test ! -e tmp/upgrading || git clean -fd -- Dockerfile.lock .github/workflows.new
+	rm -f tmp/upgrading
+# Adds what it writes, since upgrade-commit commits only tracked files.
 upgrade-fonts:
-	docker compose --profile test build tooling_upgrade
-	$(DESIGN_TOOLS)/lib/shell-common/runner/format-host -T -e GH_TOKEN -e GITHUB_TOKEN \
-		-- tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts \
-		| $(DESIGN_TOOLS)/lib/shell-common/docker/upgrade-record tmp/upgrade.record src/fonts
-# On the host rather than in the image, since it asks on the terminal and
-# pushes.
-workflows-approve:
-	$(DESIGN_TOOLS)/lib/shell-common/github/workflows-approve
-.PHONY: build format lint preview test upgrade-pre upgrade upgrade-post upgrade-discard workflows-approve upgrade-fonts
+	docker compose run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade \
+		$(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts
+	git add -A -- src/fonts
+.PHONY: build format lint preview test upgrade-pre upgrade upgrade-post \
+	upgrade-check upgrade-commit upgrade-discard upgrade-fonts
 
 # After every other target, so that build stays the default goal.
 ifdef DOTX
@@ -73,9 +89,9 @@ endif
 ifdef DOCX
 # The version and date the documents are stamped with, read on the host, since
 # the image's copy of the tree holds no .git: lib/shell-common's version of the
-# commit, which needs a tag in reach, and the commit's date rather than the
-# render's, so one version always carries one date however often it is
-# rendered.
+# commit, which needs a tag in reach and ends -dirty where the tree has changes
+# or untracked files, and the commit's date rather than the render's, so one
+# version always carries one date however often it is rendered.
 DOCX_VERSION ?= $(shell $(DESIGN_TOOLS)/lib/shell-common/project/version)
 DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
 # A version or date that cannot be read, as with no tag in reach or no .git,

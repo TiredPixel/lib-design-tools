@@ -118,12 +118,6 @@ def read_families(directory):
                     f"{where}: path {folder!r} is not a folder's from the repository's"
                     " root"
                 )
-            # As docker/upgrade-record takes a move naming the folder.
-            if folder.split() != folder.split(" ") or "->" in folder.split():
-                raise Refusal(
-                    f"{where}: path {folder!r} is not words joined by single spaces,"
-                    " none of them ->"
-                )
         families.append(
             Family(
                 family["prefix"],
@@ -145,10 +139,6 @@ def read_releases(directory, families):
         if key in releases:
             raise Refusal(f"{path}: {key}: listed twice")
         releases[key] = held
-    # As docker/upgrade-record takes a move's OLD.
-    for key, held in releases.items():
-        if held.split() != [held] or held == "->":
-            raise Refusal(f"{path}: {key}: {held!r} is not a tag or commit")
     expected = {family.key for family in families}
     if set(releases) != expected:
         raise Refusal(f"{path}: lists {sorted(releases)}, not {sorted(expected)}")
