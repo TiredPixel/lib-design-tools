@@ -6,8 +6,6 @@ shopt -s inherit_errexit failglob
 
 prog=${0##*/}
 dir=$(dirname "$(dirname "$(readlink -f "$0")")")
-# shellcheck source=SCRIPTDIR/../lib/shell-common/testing/common
-source "$dir/lib/shell-common/testing/common"
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 

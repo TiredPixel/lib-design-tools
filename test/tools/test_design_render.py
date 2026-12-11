@@ -51,14 +51,6 @@ os.replace(record.with_suffix(".tmp"), record)
 """
 
 
-class LoopbackTestCase(FakeChromiumTestCase):
-    def setUp(self) -> None:
-        super().setUp()
-        # urlopen, here or in a fake Chromium, which inherits this environment, would
-        # send a loopback request through the unreachable proxy http_proxy names.
-        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}))
-
-
 class InjectCaptureTest(unittest.TestCase):
     def test_goes_first_inside_head(self) -> None:
         page = '<!DOCTYPE html><html><head lang="en"><title>t</title></head></html>'
@@ -176,7 +168,7 @@ class FindMarkedTest(unittest.TestCase):
         )
 
 
-class ServeTest(LoopbackTestCase):
+class ServeTest(FakeChromiumTestCase):
     def fetch(self, url: str) -> tuple[bytes, str]:
         with urllib.request.urlopen(url, timeout=10) as response:
             return response.read(), response.headers["Content-Type"]

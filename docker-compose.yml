@@ -15,18 +15,8 @@ services:
     profiles:
       - preview
     volumes:
-      - bind:
-          create_host_path: false
-        read_only: true
-        source: ./src
-        target: /home/x/r/src
-        type: bind
-      - bind:
-          create_host_path: false
-        read_only: true
-        source: ./preview
-        target: /home/x/r/preview
-        type: bind
+      - ./preview:/home/x/r/preview:ro
+      - ./src:/home/x/r/src:ro
   # make format binds the paths FORMAT_PATHS names over the copy.
   tooling:
     build: *preview_build
@@ -40,9 +30,8 @@ services:
     build: *preview_build
     environment:
       PYTEST_XDIST_AUTO_NUM_WORKERS: ${PYTEST_XDIST_AUTO_NUM_WORKERS:-}
-      # Unreachable, as no network is, so a test requesting a loopback server
-      # through urllib fails unless it exempts the server from the proxy.
-      http_proxy: http://proxy.invalid:9
+      # So tests reach their loopback servers past any proxy Docker passes in.
+      no_proxy: '*'
     init: true
     network_mode: none
     profiles:
