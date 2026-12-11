@@ -84,8 +84,10 @@ endif
 
 ifdef DOCX
 # Read on the host, since the image's copy holds no .git; the commit's date
-# rather than the render's, so one version always carries one date.
-docx_commit_version = $(shell $(DESIGN_TOOLS)/lib/shell-common/project/version)
+# rather than the render's, so one version always carries one date. Less the
+# -dirty a changed tree adds, since the check below, reading the tree as
+# project/version does, refuses any change but the rendered documents.
+docx_commit_version = $(patsubst %-dirty,%,$(shell $(DESIGN_TOOLS)/lib/shell-common/project/version))
 DOCX_VERSION ?= $(docx_commit_version)
 DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
 # Exported so the refusal's hint prints it as written, quotes and all.
@@ -100,7 +102,7 @@ export DOCX_RUN_ARGS ?=
 # as a tar, since the test service mounts nothing but what DOCX_RUN_ARGS binds;
 # through a partial file, so a run cut short writes no document.
 docx:
-	[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(docx_commit_version)' ] || { docs=$$(realpath -m --relative-to=. -- '$(DOCX)'); exclude=(); case $$docs in ..|../*) ;; *) exclude=(":(exclude,glob)$$docs/*.docx" ":(exclude,glob)$$docs/*.dotx") ;; esac; changes=$$(git status --porcelain -- "$${exclude[@]}"); [ -z "$$changes" ] || { printf '%s\n' "$$changes" "docx: the tree has changes; set DOCX_VERSION, or render a draft by docker compose --profile test run --rm -T $$DOCX_RUN_ARGS tooling_test bin/build-docx --version '' --date '' > docx.tar" >&2; exit 1; }; }
+	[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(docx_commit_version)' ] || { docs=$$(realpath -m --relative-to=. -- '$(DOCX)'); exclude=(); case $$docs in ..|../*) ;; *) exclude=(":(exclude,glob)$$docs/*.docx" ":(exclude,glob)$$docs/*.dotx") ;; esac; changes=$$(git status --porcelain --untracked-files=normal --ignore-submodules=none -- "$${exclude[@]}"); [ -z "$$changes" ] || { printf '%s\n' "$$changes" "docx: the tree has changes; set DOCX_VERSION, or render a draft by docker compose --profile test run --rm -T $$DOCX_RUN_ARGS tooling_test bin/build-docx --version '' --date '' > docx.tar" >&2; exit 1; }; }
 	docker compose --profile test build tooling_test
 	mkdir -p tmp
 	docker compose --profile test run --rm -T $(DOCX_RUN_ARGS) tooling_test bin/build-docx --version '$(DOCX_VERSION)' --date '$(DOCX_DATE)' > tmp/docx.partial
