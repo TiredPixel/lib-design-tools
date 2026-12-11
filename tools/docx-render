@@ -61,16 +61,6 @@ VALUED = ("--template", "--out", "--root", "--version", "--date", "--author")
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-class Sidecar(yaml.SafeLoader):
-    """A loader reading each scalar but null as the text written, so 1.10 stays 1.10."""
-
-
-for tag in ("bool", "int", "float", "binary", "timestamp"):
-    Sidecar.add_constructor(f"tag:yaml.org,2002:{tag}", Sidecar.construct_scalar)
-# Every tag with no constructor of its own, such as a plain = or !note.
-Sidecar.add_constructor(None, Sidecar.construct_scalar)
-
-
 class Once(argparse.Action):
     """An option given at most once, even where its first value is empty."""
 
@@ -203,7 +193,7 @@ def pointers(docx):
 def sidecar(meta):
     """The sidecar `meta`'s fields, each the text written, an absent one its default."""
     with open(meta, encoding="utf-8") as f:
-        data = yaml.load(f, Loader=Sidecar)
+        data = yaml.load(f, Loader=cli.Sidecar)
     if not isinstance(data, dict):
         sys.exit(f"{PROG}: {meta}: not a YAML mapping")
     for key in data:

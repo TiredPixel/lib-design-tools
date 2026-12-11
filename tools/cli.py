@@ -4,7 +4,19 @@ import argparse
 import datetime
 import re
 
+import yaml
+
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+class Sidecar(yaml.SafeLoader):
+    """A loader reading each scalar but null as the text written, so 1.10 stays 1.10."""
+
+
+for tag in ("bool", "int", "float", "binary", "timestamp"):
+    Sidecar.add_constructor(f"tag:yaml.org,2002:{tag}", Sidecar.construct_scalar)
+# Every tag with no constructor of its own, such as a plain = or !note.
+Sidecar.add_constructor(None, Sidecar.construct_scalar)
 
 
 class UsageFormatter(argparse.HelpFormatter):
