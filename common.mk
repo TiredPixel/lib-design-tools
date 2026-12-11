@@ -1,7 +1,7 @@
 # This file's directory, wherever the submodule sits.
 DESIGN_TOOLS := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
-UPGRADE_PIN_ARGS ?= .github/workflows/*.yml
+UPGRADE_PIN_ARGS ?= $(if $(wildcard .github/workflows/*.yml),.github/workflows/*.yml)
 UPGRADE_STEPS ?=
 UPGRADE_SUBMODULES ?= lib/design-tools
 
@@ -23,13 +23,15 @@ preview:
 test:
 	docker compose --profile test run --rm --build -T tooling_test bin/test $(TESTS)
 # A clean tree first, since upgrade-post commits every tracked change. The mark
-# lets upgrade-post commit, and upgrade-discard clean, only mid-upgrade.
+# lets upgrade-post commit, and upgrade-discard clean, only mid-upgrade. Nothing
+# to re-pin skips docker/upgrade, which would read ./Dockerfile, a link it
+# refuses.
 upgrade-pre:
 	test -z "$$(git status --porcelain --ignore-submodules=all)"
 	git submodule sync $(UPGRADE_SUBMODULES) && git submodule update --init --checkout --recursive $(UPGRADE_SUBMODULES)
 	$(DESIGN_TOOLS)/lib/shell-common/github/workflows-pending && mkdir -p tmp && touch tmp/upgrading
 	$(DESIGN_TOOLS)/lib/shell-common/project/submodule-upgrade $(UPGRADE_SUBMODULES)
-	$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade $(UPGRADE_PIN_ARGS)
+	$(if $(UPGRADE_PIN_ARGS),$(DESIGN_TOOLS)/lib/shell-common/docker/upgrade $(UPGRADE_PIN_ARGS))
 # In order even under -j.
 upgrade:
 	$(MAKE) upgrade-pre
