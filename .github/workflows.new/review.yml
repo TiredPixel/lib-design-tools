@@ -8,8 +8,8 @@ concurrency:
   group: review-${{ github.event.number || github.event.issue.number }}
 jobs:
   review:
-    # Holds the review app's key, readable only on the branches pull requests
-    # target.
+    # Holds the review app's key, readable only on the default branch, which
+    # GitHub checks the environment against for both events.
     environment: review
     # A comment on a plain issue has no checks to post, and the gate fails on a
     # number naming no pull request.
@@ -37,7 +37,7 @@ jobs:
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@a61f7988ab5c779c964e3c446799112b7f381ad2
+        uses: TiredPixel/lib-shell-common/github/review@c296691e37f5ff2ab79c0ea2a5b9ed13a938db86
         with:
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
