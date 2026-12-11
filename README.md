@@ -128,20 +128,7 @@ A repository whose `lib/design-tools` predates `FORMAT_PATHS` sets it in its `Ma
 
 ### Running CI
 
-A repository's CI names its image in `.dockerrepo`, as `ghcr.io/OWNER/NAME`, which lib-shell-common's `docker/build` reads (*Building and pushing images*). Its `build` job, holding `contents: read` and `packages: read`, checks the repository out with its submodules, recursively, logs in to the registry and runs:
-
-```sh
-lib/design-tools/lib/shell-common/docker/build dev
-make build
-make test
-lib/design-tools/lib/shell-common/github/workflows-pending
-```
-
-Its `cache` job, run only on a person's push to a branch and holding `packages: write`, pushes the `dev` image as the branch's build cache after the same checkout and login:
-
-```sh
-lib/design-tools/lib/shell-common/docker/build dev --push
-```
+A repository's CI copies this repository's `.github/workflows/build.yml`, with `lib/design-tools/lib/shell-common` in place of `lib/shell-common`, a step minting a token for the checkout where a submodule is private, and `lfs: true` on the checkout where it keeps files in Git LFS. It names its image in `.dockerrepo`, and a repository rendering documents on a tag runs lib-shell-common's `github/tags-fetch` straight after the checkout, so `make docx` reads the tag's version (lib-shell-common's *Building and pushing images*).
 
 ## Checking pages
 
