@@ -17,7 +17,7 @@ prettier_xml_plugin() {
 }
 
 lint_extra() {
-    local -a palette svg xml_lint references render ooxml
+    local -a palette svg xml_lint references render ooxml glyph
 
     if defines palette_args; then
         collect palette palette_args
@@ -51,6 +51,11 @@ lint_extra() {
         collect ooxml ooxml_args
         echo "$prog: running ooxml-check" >&2
         check ooxml-check "$tools/ooxml-check" "${ooxml[@]}"
+    fi
+    if defines glyph_args; then
+        collect glyph glyph_args
+        echo "$prog: running glyph-check" >&2
+        check glyph-check "$tools/glyph-check" "${glyph[@]}"
     fi
 }
 
