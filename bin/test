@@ -1,39 +1,62 @@
 #!/usr/bin/env bash
 #
-# The gate: bin/lint, then, where bin/settings defines docx_args, every document
-# rendered as an unstamped draft and discarded, then the tests, from the root of
-# the repository.
+# The gate, from the root of the repository: the lint beside this file; then,
+# where the document roots hold a *.md and a template is found or a sidecar
+# there names one, every document rendered as an unstamped draft and discarded;
+# then pytest on test_dir, where it exists. So a repository whose template goes
+# missing fails, while a docs/ never rendered, with neither, is left alone.
+# Named tests skip the lint and the render.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
-prog=${0##*/}
 dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 
-if [ $# -gt 0 ] && ! defines pytest_args; then
-    echo "$prog: bin/settings: pytest_args is not set," \
-        "so there are no tests to name" >&2
+# Prints yes where the gate renders the documents, as above.
+render_wanted() (
+    local -a md=() sidecars=() templates
+    local root
+
+    shopt -s nullglob
+    shopt -u failglob
+    # shellcheck disable=SC2086 # Split and globbed, as make passes patterns.
+    for root in $DOCX_ROOTS; do
+        md+=("$root"/*.md)
+        sidecars+=("$root"/*.yml)
+    done
+    if [ ${#md[@]} -gt 0 ]; then
+        collect templates --may-be-empty docx_templates
+        if [ ${#templates[@]} -gt 0 ] || { [ ${#sidecars[@]} -gt 0 ] &&
+            [ -n "$(yq 'select(has("template")) | filename' "${sidecars[@]}")" ]; }; then
+            echo yes
+        fi
+    fi
+)
+
+# shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
+if [ $# -gt 0 ] && [ ! -d "$test_dir" ]; then
+    echo "$prog: $test_dir is not a folder, so there are no tests to name" >&2
     exit 1
 fi
 
 if [ $# -eq 0 ]; then
-    # Skipped for named tests: the lint covers the whole tree, the render every
-    # document.
-    bin/lint
-    if defines docx_args; then
+    "$(dirname "$0")/lint"
+    # Assigned first, so a failure stops the run rather than reads as no.
+    render=$(render_wanted)
+    if [ -n "$render" ]; then
         echo "$prog: rendering the documents as drafts" >&2
-        check build-docx "$dir/bin/build-docx" --version '' --date '' >/dev/null
+        check build-docx "$(dirname "$0")/build-docx" --version '' --date '' \
+            >/dev/null
     fi
 fi
 
-if defines pytest_args; then
-    options=()
-    collect options --may-be-empty pytest_args
+if [ -d "$test_dir" ]; then
     echo "$prog: running pytest" >&2
-    # shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
-    check python env PYTHONPATH="$tools" pytest -p pytest_no_skips \
-        "${options[@]}" "$@"
+    # The fixed options first, so one in pytest_args wins.
+    # shellcheck disable=SC2154 # Set by bin/settings, sourced by runner/core.
+    check pytest env PYTHONPATH="$tools" pytest -p pytest_no_skips \
+        -o testpaths="$test_dir" -o pythonpath="$test_dir" "${pytest_args[@]}" "$@"
 fi
 
 finish

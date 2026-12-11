@@ -136,7 +136,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--start",
         required=True,
-        help="the page the preview opens on, which / redirects to, such as /preview/",
+        help="the page the preview opens on, which / redirects to, such as /src/",
     )
     arguments = parser.parse_args(argv)
     if not arguments.root.is_dir():
