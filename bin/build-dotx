@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# Builds the Word template bin/settings' dotx_args describes, from the root of
-# the repository, in the image.
+# Builds the Word template TEMPLATE from the arguments bin/settings' dotx_args
+# prints when given TEMPLATE, from the root of the repository, in the image.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
 prog=${0##*/}
 
 usage() {
-    echo "Usage: $prog > FILE" >&2
+    echo "Usage: $prog TEMPLATE > FILE" >&2
     exit 2
 }
 
-[ $# -eq 0 ] || usage
+[ $# -eq 1 ] || usage
 
 dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 
 dotx=()
-collect dotx dotx_args
+collect dotx dotx_args "$1"
 # shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
 PYTHONPATH=$tools exec python3 -m dotx "${dotx[@]}"

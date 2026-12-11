@@ -782,7 +782,11 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
         super().setUp()
         self.settings(
             "dotx_args() {\n"
-            "    printf '%s\\0' --design-system design --tokens tokens.css\n"
+            "    case $1 in\n"
+            "    House.dotx)\n"
+            "        printf '%s\\0' --design-system design --tokens tokens.css\n"
+            "        ;;\n"
+            "    esac\n"
             "}\n"
         )
 
@@ -795,8 +799,8 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
             timeout=WAIT_S,
         )
 
-    def test_writes_the_template_to_stdout(self):
-        result = self.run_runner()
+    def test_writes_the_named_template_to_stdout(self):
+        result = self.run_runner("House.dotx")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertEqual(result.stdout, self.build())
 
@@ -805,7 +809,7 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
             "src/word__document.xml",
             f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
         )
-        result = self.run_runner()
+        result = self.run_runner("House.dotx")
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
             (
@@ -818,9 +822,9 @@ class RunnerTest(Template, consumer.ConsumerTestCase):
             ),
         )
 
-    def test_refuses_an_argument(self):
-        result = self.run_runner("out.dotx")
+    def test_refuses_no_template(self):
+        result = self.run_runner()
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
-            (2, b"", b"Usage: build-dotx > FILE\n"),
+            (2, b"", b"Usage: build-dotx TEMPLATE > FILE\n"),
         )

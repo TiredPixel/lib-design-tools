@@ -75,9 +75,10 @@ UPGRADE_STEPS += dotx
 # redirect into the template would empty it before a failed build.
 dotx:
 	docker compose --profile test build tooling_test
-	mkdir -p tmp
-	docker compose --profile test run --rm -T tooling_test bin/build-dotx > tmp/dotx.partial
-	mv tmp/dotx.partial '$(DOTX)'
+	mkdir -p tmp $(dir $(DOTX))
+	for file in $(DOTX); do \
+		docker compose --profile test run --rm -T tooling_test bin/build-dotx "$$file" > tmp/dotx.partial; mv tmp/dotx.partial "$$file"; \
+	done
 .PHONY: dotx
 endif
 
