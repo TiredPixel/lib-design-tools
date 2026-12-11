@@ -237,7 +237,7 @@ docx_args() {
 }
 ```
 
-This repository's tests run the finisher on fixtures of their own, so a repository holding a Word template tests it by rendering a sample document through `bin/build-docx`, with the flags it needs in `docx_args`.
+A repository holding a Word template tests it with a sample render through `tools/docx-render`, with its own `--template`, `--root` and flags, rather than through `bin/build-docx` and `docx_args`.
 
 ## Diffing Word files
 
