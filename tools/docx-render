@@ -53,9 +53,9 @@ FINISH_FLAGS = (
     "--header-title",
     "--list-styles",
 )
-# How every git-lfs pointer file opens. actions/checkout fetches LFS for the
-# checked-out repository, not for its submodules, and pandoc embeds a pointer as
-# though it were an image.
+# How every git-lfs pointer file opens. actions/checkout fetches LFS for the checked-out
+# repository, not for its submodules, and pandoc embeds a pointer as though it were an
+# image.
 LFS = b"version https://git-lfs.github.com/spec/"
 VALUED = ("--template", "--out", "--root", "--version", "--date", "--author")
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -253,8 +253,8 @@ def build_one(arguments, build, built_from, root, name):
             f"{expect}.md"
         )
 
-    # Defaults metadata, unlike a metadata file's, is literal text rather than
-    # Markdown, and overrides the document's own front matter. JSON is YAML.
+    # Defaults metadata, unlike a metadata file's, is literal text rather than Markdown,
+    # and overrides the document's own front matter. JSON is YAML.
     metadata = {"title": title, "lang": lang}
     if category:
         metadata["category"] = category
@@ -373,8 +373,8 @@ def main(argv=None):
             for src in sorted(glob.glob(f"{glob.escape(root)}/*.md")):
                 document = os.path.basename(src).removesuffix(".md")
                 build_one(arguments, pathlib.Path(build), built_from, root, document)
-    # One empty root among several may pass, as where each checkout gives one, but
-    # a run that renders nothing at all is a caller's mistake.
+    # One empty root among several may pass, as where each checkout gives one, but a run
+    # that renders nothing at all is a caller's mistake.
     if not built_from:
         sys.exit(f"{PROG}: no documents under: {' '.join(roots)}")
     print(f"{PROG}: built {len(built_from)} document(s)", file=sys.stderr)

@@ -347,8 +347,8 @@ class Package:
             self.names = z.namelist()
             self.data = {n: z.read(n) for n in self.names}
             self.dates = {i.filename: i.date_time for i in z.infolist()}
-        # Only one entry of a name held twice could be read or written back, and
-        # zipfile reads the last without complaint.
+        # Only one entry of a name held twice could be read or written back, and zipfile
+        # reads the last without complaint.
         if len(self.data) != len(self.names):
             twice = next(n for n in self.names if self.names.count(n) > 1)
             fail(f"{path} holds {twice} twice")

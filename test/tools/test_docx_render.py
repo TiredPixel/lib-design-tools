@@ -747,8 +747,8 @@ class TestCalls(Case):
     def test_keeps_a_quote_a_backslash_and_an_emoji_in_the_metadata(self):
         """Neither ends its value early nor is read as an escape.
 
-        The emoji is written as itself, since pandoc's YAML reader refuses JSON's
-        escape for a character beyond the BMP.
+        The emoji is written as itself, since pandoc's YAML reader refuses JSON's escape
+        for a character beyond the BMP.
         """
         source = self.document("docs", title="Guide", name='A-"B"-\\-C')
         self.write(
