@@ -822,14 +822,12 @@ def place_opening(out, template, source, body, rels, opening, stories, toc):
     declare(doc.documentElement, needed, ignorable, opening)
 
 
-def head_contents(doc):
-    """pandoc's contents heading, its one TOCHeading paragraph, as Contents."""
-    [heading] = [
-        p
-        for p in walk(doc)
-        if is_element(p, "p") and paragraph_style(p) == "TOCHeading"
-    ]
-    write_english(heading, "Contents")
+def head_contents(toc):
+    """pandoc's contents heading, the first paragraph in `toc`, as Contents.
+
+    pandoc gives it whatever style id the template names TOC Heading.
+    """
+    write_english(child(child(toc, "sdtContent"), "p"), "Contents")
 
 
 def carry_images(out, template, source, body, rels, stem):
@@ -1547,7 +1545,7 @@ def finish(a):
     if a.opening in OPENINGS:
         place_opening(out, template, source, body, rels, a.opening, stories, toc)
     if a.contents:
-        head_contents(out.part(DOCUMENT))
+        head_contents(toc)
     else:
         toc.parentNode.removeChild(toc)
 

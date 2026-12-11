@@ -324,6 +324,18 @@ class TestOpenings(Case):
             self.body(),
         )
 
+    def test_heads_the_contents_whatever_id_the_template_gives_its_style(self):
+        heading = "Inhaltsverzeichnisberschrift"
+        self.finish(output=output_parts(titled(H1).replace("TOCHeading", heading)))
+        self.assertIn(
+            canon(
+                f'<w:p><w:pPr><w:pStyle w:val="{heading}"/></w:pPr><w:r><w:rPr>'
+                '<w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">Contents'
+                "</w:t></w:r></w:p>"
+            ),
+            self.body(),
+        )
+
 
 class TestNamespaces(Case):
     def word_saved(self):
