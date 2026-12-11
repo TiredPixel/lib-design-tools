@@ -25,7 +25,8 @@ services:
     profiles:
       - test
     user: ${DC_BIND_USER:-}
-  # No mount, so what a run checks cannot change under it.
+  # No mount, so what a run checks cannot change under it; make docx binds only
+  # what DOCX_RUN_ARGS names.
   tooling_test:
     build: *preview_build
     environment:
