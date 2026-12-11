@@ -245,42 +245,46 @@ A run that bypasses make, such as a plain `docker compose run`, has no `DOCX_ROO
 
 ## Building a Word template
 
-`bin/build-dotx TEMPLATE` builds a Word template from its parts and a design system, in the image, writing it to stdout. A repository links it and names in `dotx_args`, given a template's path, that template's arguments, a template it names none for failing the build:
+`make dotx` builds a Word template from each template source `DOTX_SOURCES` matches, `src/*.dotx.yml` by default, through `tools/dotx.py` in the image; `src/NAME.dotx.yml` builds `NAME.dotx`. Once every template has built and the set has unpacked, it replaces every `*.dotx` at the top of `DOTX_OUT`, `dist` by default, made where missing, so a template renamed or removed leaves none behind, and a failed build leaves the last set in place. Anything else there, such as `dist/README.md` or the documents `make docx` renders, is left alone, so a hand-made template lies outside `DOTX_OUT`. `make dotx TEMPLATE=NAME` builds only `NAME.dotx`, adding it and removing nothing. `make upgrade` runs `make dotx` as its last step where a template source exists, so the templates take the fonts it moves. Both variables change in the `Makefile` (*Changing a default*). A template source, `src/House.dotx.yml`:
 
-```sh
-ln -s ../lib/design-tools/bin/build-dotx bin/build-dotx
+```yaml
+design-system: lib/house
+tokens:
+  - tokens/colour.css
+  - tokens/type.css
+source:
+  - src/word
+  - src/letter
+logo: logo/house.svg
+fonts: fonts
+literal:
+  - word/theme/theme1.xml=838486
 ```
 
-```bash
-dotx_args() {
-    case $1 in
-    House.dotx)
-        printf '%s\0' --source src/house --design-system design --tokens tokens.css
-        ;;
-    dist/Letter.dotx)
-        printf '%s\0' --source src/house --source src/letter --design-system design \
-            --tokens tokens.css
-        ;;
-    esac
-}
-```
+| Key             | Values                                                                                         | Default                                                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `design-system` | a folder, from the root                                                                        | required                                                                                                                                                           |
+| `tokens`        | stylesheets, in the design system                                                              | required                                                                                                                                                           |
+| `source`        | part folders, from the root, base first                                                        | required                                                                                                                                                           |
+| `logo`          | an SVG, in the design system                                                                   | none                                                                                                                                                               |
+| `fonts`         | a folder of TrueType files, in the design system, that a multiple line's leading reads         | none                                                                                                                                                               |
+| `literal`       | `PART=RRGGBB` colours a part may write as literals rather than tokens                          | none                                                                                                                                                               |
+| `check-fonts`   | a folder of TrueType files, in the design system, that `make lint` checks the template against | `fonts`'s folder, else `src/fonts`                                                                                                                                 |
+| `pandoc`        | `true`, `false`                                                                                | `true`: checked for the styles pandoc reads, and found for documents to render against (*Rendering Markdown to DOCX*); `false` for a template used by hand in Word |
+| `glyphs`        | `true`, `false`                                                                                | `true`: every face in `check-fonts` must map every character of the template's parts and the documents                                                             |
 
-A repository setting `DOTX` to one or more template paths before including `common.mk` gets `make dotx`, which builds each in turn, making its directory where missing, and replaces it only once its build succeeds, a failed build stopping the run; `make upgrade` runs it too. `make docx` owns the `*.dotx` files at the top of the `DOCX` directory, so a template lies outside it:
+Each value is read as the text written, so `pandoc: no` fails rather than reads as false, and a null or empty list is absent. `source`, `tokens` and `literal` take a list or one value. Any other key fails the build.
 
-```make
-DOTX = House.dotx dist/Letter.dotx
+`make lint` checks each built template and its glyphs (*Checking a repository*); a template built elsewhere is checked by a `lint_extra` of the repository's own (*Changing a default*).
 
-include lib/design-tools/common.mk
-```
+The keys:
 
-The arguments:
-
-- `--source DIR`, `src` by default, is a layer of parts, given once per layer from the base. Each file in it is a part, its package path flattened, so `word__styles.xml` is `word/styles.xml` and `-Content_Types-.xml` is `[Content_Types].xml`; a subdirectory fails the build. A later layer's part replaces the one below whole, but for `word/styles.xml` and `word/numbering.xml`, whose root holds only the layer's own `w:style` elements, or its own `w:abstractNum` and `w:num` elements, each added after the last of its kind below, else at the root's end; that root declares only namespaces the root below declares, with the same prefixes. No layer holds the glossary's styles, numbering and font table, which are built from the template's where the parts hold `word__glossary__document.xml`.
-- `--design-system PATH` is the directory the `--tokens`, `--logo` and `--fonts` paths are read from.
-- Each `--tokens FILE` is a stylesheet whose custom properties, in a rule whose selector list holds a plain `:root`, at the top level or in `@layer` but in no other at-rule, are the tokens a part names as `{--name}`, a later file's winning and one declared more than once with `@layer` or `!important` failing the build. A token is a colour, a hex colour, a `var()` of another token or a `color-mix()` in `srgb`, its alpha flattened over white, wherever a part names it but in a `w:spacing` of `word/styles.xml`.
-- In `word/styles.xml`, a token as a `w:spacing`'s only attribute, `w:val`, in the `w:rPr` of a style or its `w:tblStylePr` is a letter-spacing in `em`, worked out from the style's size, and a token as `w:line` in the `w:pPr` of a style, its `w:tblStylePr` or `w:pPrDefault` is a leading, a plain number. An exact or at-least line takes the leading times the style's size, and a multiple line, whose `w:lineRule` as the style inherits it is `auto` or absent, the leading over the single line of the `w:rFonts` `w:ascii` face the style takes, read from `--fonts DIR`; a face whose hhea, OS/2 typographic and OS/2 Windows lines differ, or a family whose faces differ, fails the build. So does a style inheriting a spacing or line worked out for another face, size or line rule, and a table style whose conditional formatting would put such a token in a cell of another.
-- `--logo FILE`, an SVG, is embedded as `word/media/image2.svg`, with a PNG fallback as `word/media/image1.png`, the names the template's relationships target.
-- Each `--literal PART=RRGGBB` lets `PART` write that colour as a literal; any other literal but the page's `FFFFFF`, and a `--literal` no part writes, fail the build. Tokens and literals are worked out on the merged parts.
+- `source` lists layers of parts from the base. Each file in a layer is a part, its package path flattened, so `word__styles.xml` is `word/styles.xml` and `-Content_Types-.xml` is `[Content_Types].xml`; a subdirectory fails the build. A later layer's part replaces the one below whole, but for `word/styles.xml` and `word/numbering.xml`, whose root holds only the layer's own `w:style` elements, or its own `w:abstractNum` and `w:num` elements, each added after the last of its kind below, else at the root's end; that root declares only namespaces the root below declares, with the same prefixes. No layer holds the glossary's styles, numbering and font table, which are built from the template's where the parts hold `word__glossary__document.xml`.
+- `design-system` is the folder the `tokens`, `logo`, `fonts` and `check-fonts` paths are read from.
+- Each of `tokens` is a stylesheet whose custom properties, in a rule whose selector list holds a plain `:root`, at the top level or in `@layer` but in no other at-rule, are the tokens a part names as `{--name}`, a later file's winning and one declared more than once with `@layer` or `!important` failing the build. A token is a colour, a hex colour, a `var()` of another token or a `color-mix()` in `srgb`, its alpha flattened over white, wherever a part names it but in a `w:spacing` of `word/styles.xml`.
+- In `word/styles.xml`, a token as a `w:spacing`'s only attribute, `w:val`, in the `w:rPr` of a style or its `w:tblStylePr` is a letter-spacing in `em`, worked out from the style's size, and a token as `w:line` in the `w:pPr` of a style, its `w:tblStylePr` or `w:pPrDefault` is a leading, a plain number. An exact or at-least line takes the leading times the style's size, and a multiple line, whose `w:lineRule` as the style inherits it is `auto` or absent, the leading over the single line of the `w:rFonts` `w:ascii` face the style takes, read from `fonts`; a face whose hhea, OS/2 typographic and OS/2 Windows lines differ, or a family whose faces differ, fails the build. So does a style inheriting a spacing or line worked out for another face, size or line rule, and a table style whose conditional formatting would put such a token in a cell of another.
+- `logo` is embedded as `word/media/image2.svg`, with a PNG fallback as `word/media/image1.png`, the names the template's relationships target.
+- Each of `literal`, `PART=RRGGBB`, lets `PART` write that colour as a literal; any other literal but the page's `FFFFFF`, and a `literal` no part writes, fail the build. Tokens and literals are worked out on the merged parts.
 
 Every entry is dated at `docProps/core.xml`'s `dcterms:modified`, which must be a date at midnight UTC, `YYYY-MM-DDT00:00:00Z`, so the same parts give the same bytes.
 

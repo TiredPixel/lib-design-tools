@@ -1,24 +1,84 @@
 #!/usr/bin/env bash
 #
-# Builds the Word template TEMPLATE from the arguments bin/settings' dotx_args
-# prints when given TEMPLATE, from the root of the repository, in the image.
+# Builds the Word template each template source DOTX_SOURCES matches gives, or
+# with a NAME only the one NAME.dotx.yml gives, from the root of the repository,
+# in the image, writing them to stdout as a tar once every one is built. Each
+# DOTX_SOURCES word is split and globbed, a glob matching nothing refused.
+#
+# On the host, --extract reads such a tar from stdin and puts it at the top of
+# DIR as bin/extract gives, replacing every *.dotx there, or with --add only
+# those the set holds.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
 prog=${0##*/}
 
 usage() {
-    echo "Usage: $prog TEMPLATE > FILE" >&2
+    echo "Usage: $prog [NAME] > TAR" >&2
+    echo "       $prog --extract DIR [--add] < TAR" >&2
     exit 2
 }
 
-[ $# -eq 1 ] || usage
+if [ "${1-}" = --extract ]; then
+    if [ $# -lt 2 ] || [ $# -gt 3 ] || [ -z "$2" ]; then usage; fi
+    extract_args=()
+    if [ $# -eq 3 ]; then
+        [ "$3" = --add ] || usage
+        extract_args=(--add)
+    fi
+    # shellcheck source=SCRIPTDIR/extract
+    source "$(dirname "$(readlink -f "$0")")/extract"
+    extract "${extract_args[@]}" "$2" '*.dotx'
+fi
+
+case $# in
+0) ;;
+1) [[ $1 != -* ]] || usage ;;
+*) usage ;;
+esac
 
 dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 
-dotx=()
-collect dotx dotx_args "$1"
-# shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
-PYTHONPATH=$tools exec python3 -m dotx "${dotx[@]}"
+# DOTX_SOURCES unset stops the run.
+# shellcheck disable=SC2206 # Split and globbed, as make reads its words.
+sources=($DOTX_SOURCES)
+if [ ${#sources[@]} -eq 0 ]; then
+    echo "$prog: DOTX_SOURCES names no template source" >&2
+    exit 1
+fi
+
+# The tar alone goes to stdout.
+exec 3>&1 1>&2
+
+out=$(mktemp -d)
+trap 'rm -rf -- "$out"' EXIT
+
+for source in "${sources[@]}"; do
+    if [[ $source != *.dotx.yml ]]; then
+        echo "$prog: $source is not a template source, NAME.dotx.yml" >&2
+        exit 1
+    fi
+    name=$(basename "$source" .dotx.yml)
+    if [ $# -eq 1 ] && [ "$name" != "$1" ]; then
+        continue
+    fi
+    if [ -e "$out/$name.dotx" ]; then
+        echo "$prog: two template sources build $name.dotx" >&2
+        exit 1
+    fi
+    echo "$prog: building $source" >&2
+    # shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
+    PYTHONPATH=$tools python3 -m dotx "$source" >"$out/$name.dotx"
+done
+if [ -z "$(find "$out" -mindepth 1 -print -quit)" ]; then
+    echo "$prog: no template source $1.dotx.yml in DOTX_SOURCES" >&2
+    exit 1
+fi
+
+# Each template by name rather than the directory itself, whose own entry would
+# give the directory it is unpacked into this one's mode.
+cd -- "$out"
+find . -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z |
+    tar --null -T - -cf - >&3

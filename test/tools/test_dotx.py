@@ -1,8 +1,11 @@
 """tools/dotx.py and bin/build-dotx, on a template and design system built per test."""
 
 import io
+import os
+import pathlib
 import struct
 import subprocess
+import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -11,6 +14,7 @@ import consumer
 import design_ttf
 import dotx
 import temp_tree
+import yaml
 from child import WAIT_S
 from ttf_fixture import font, name_table
 
@@ -81,23 +85,19 @@ class Template(temp_tree.TempTreeTestCase):
             self.write(f"src/{name}", text)
         self.write("design/tokens.css", TOKENS)
 
-    def build(self, *arguments, layers=("src",)):
-        """The template built from LAYERS and design/tokens.css, ARGUMENTS added."""
-        return dotx.build(
-            dotx.arguments(
-                [
-                    *(f"--source={self.root / layer}" for layer in layers),
-                    "--design-system",
-                    str(self.root / "design"),
-                    "--tokens",
-                    "tokens.css",
-                    *arguments,
-                ]
-            )
-        )
+    def build(self, layers=("src",), **keys):
+        """The template built from LAYERS and design/tokens.css, KEYS added."""
+        source = {
+            "design-system": str(self.root / "design"),
+            "tokens": ["tokens.css"],
+            "source": [str(self.root / layer) for layer in layers],
+            **keys,
+        }
+        path = self.write("House.dotx.yml", yaml.safe_dump(source))
+        return dotx.build(dotx.settings(path))
 
-    def built(self, *arguments, layers=("src",)):
-        return zipfile.ZipFile(io.BytesIO(self.build(*arguments, layers=layers)))
+    def built(self, layers=("src",), **keys):
+        return zipfile.ZipFile(io.BytesIO(self.build(layers, **keys)))
 
     def nest_source(self):
         """Move the parts to src/word/, beside another kind's src/other/."""
@@ -122,9 +122,9 @@ class Template(temp_tree.TempTreeTestCase):
             "src/word__styles.xml", f"<w:styles {W}>{''.join(styles)}</w:styles>"
         )
 
-    def assertRefused(self, message, *arguments, layers=("src",)):
+    def assertRefused(self, message, layers=("src",), **keys):
         with self.assertRaises(dotx.BuildError) as refusal:
-            self.build(*arguments, layers=layers)
+            self.build(layers, **keys)
         self.assertIn(message, str(refusal.exception))
 
 
@@ -144,7 +144,7 @@ class BuildTest(Template):
 
     def test_a_later_token_file_wins(self):
         self.write("design/more.css", ":root { --ink: #445566; }\n")
-        archive = self.built("--tokens", "more.css")
+        archive = self.built(tokens=["tokens.css", "more.css"])
         self.assertIn('w:val="445566"', self.part(archive, "word/document.xml"))
 
     def colour_of(self, css, token="--t"):
@@ -197,7 +197,8 @@ class BuildTest(Template):
                 self.write("design/more.css", second)
                 self.name_colour("--t")
                 self.assertRefused(
-                    "--t is declared more than once with @layer", "--tokens", "more.css"
+                    "--t is declared more than once with @layer",
+                    tokens=["tokens.css", "more.css"],
                 )
 
     def test_var_with_a_fallback(self):
@@ -297,7 +298,7 @@ class BuildTest(Template):
 
     def test_a_view_box_in_another_form(self):
         self.write("design/logo.svg", LOGO.replace("0 0 8 2", "+0,-0 8e0 , .2e1"))
-        png = self.built("--logo", "logo.svg").read(dotx.LOGO_PNG)
+        png = self.built(logo="logo.svg").read(dotx.LOGO_PNG)
         self.assertEqual(png[16:24], (1600).to_bytes(4) + (400).to_bytes(4))
 
     def test_dates_every_entry_at_the_modified_date(self):
@@ -398,11 +399,11 @@ class BuildTest(Template):
             "src/word__document.xml",
             f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
         )
-        self.built("--literal", "word/document.xml=ABCDEF")
+        self.built(literal=["word/document.xml=ABCDEF"])
 
     def test_embeds_the_logo_with_a_png_fallback(self):
         self.write("design/logo.svg", LOGO)
-        archive = self.built("--logo", "logo.svg")
+        archive = self.built(logo="logo.svg")
         self.assertEqual(archive.read(dotx.LOGO_SVG), LOGO.encode())
         png = archive.read(dotx.LOGO_PNG)
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
@@ -428,13 +429,12 @@ class RefusalTest(Template):
         )
         message = "word/document.xml writes colour literals ['abcdef']; name tokens"
         self.assertRefused(message)
-        self.assertRefused(message, "--literal", "word/styles.xml=ABCDEF")
+        self.assertRefused(message, literal=["word/styles.xml=ABCDEF"])
 
     def test_a_literal_nothing_writes(self):
         self.assertRefused(
-            "unused --literal word/theme/thme1.xml=838486",
-            "--literal",
-            "word/theme/thme1.xml=838486",
+            "unused literal word/theme/thme1.xml=838486",
+            literal=["word/theme/thme1.xml=838486"],
         )
 
     def test_a_modified_date_not_at_midnight_utc(self):
@@ -443,14 +443,6 @@ class RefusalTest(Template):
         self.assertRefused(
             "docProps/core.xml: dcterms:modified is 2026-01-02T00:00:01Z, not "
             "DATET00:00:00Z"
-        )
-
-    def test_an_argument_that_is_not_part_and_colour(self):
-        self.assertIn(
-            "is not PART=RRGGBB",
-            command_line.usage_error(
-                self, dotx.arguments, "build-dotx", "--literal", "word/document.xml"
-            ),
         )
 
     def test_tracking_outside_a_styles_run_properties(self):
@@ -532,7 +524,7 @@ class RefusalTest(Template):
 
     def test_a_logo_without_a_view_box(self):
         self.write("design/logo.svg", LOGO.replace(' viewBox="0 0 8 2"', ""))
-        self.assertRefused("the logo has no viewBox", "--logo", "logo.svg")
+        self.assertRefused("the logo has no viewBox", logo="logo.svg")
 
 
 class TableStyleTest(Template):
@@ -704,7 +696,7 @@ class LeadingTest(Template):
             '<w:style w:type="character" w:styleId="Code"><w:rPr>'
             '<w:rFonts w:ascii="Mono"/></w:rPr></w:style>',
         )
-        styles = self.part(self.built("--fonts", "fonts"), "word/styles.xml")
+        styles = self.part(self.built(fonts="fonts"), "word/styles.xml")
         # 1.5 and 1.25 em over Sans's 1.2 em line, in 240ths.
         self.assertIn('<w:spacing w:after="120" w:line="300"/>', styles)
         self.assertIn('<w:spacing w:line="250" w:lineRule="auto"/>', styles)
@@ -730,16 +722,14 @@ class LeadingTest(Template):
         self.assertRefused(
             "word/styles.xml: w:pPrDefault: Sans's fonts give single lines of [1.2, "
             "1.3] em, where a multiple needs one",
-            "--fonts",
-            "fonts",
+            fonts="fonts",
         )
 
     def test_a_token_in_another_spacing_attribute(self):
         self.defaults('<w:spacing w:before="{--leading}" w:line="{--leading}"/>')
         self.assertRefused(
             "word/styles.xml: --leading is '1.5', which is not a colour Word can take",
-            "--fonts",
-            "fonts",
+            fonts="fonts",
         )
 
     def test_a_style_inheriting_a_line_for_another_face_or_rule(self):
@@ -756,8 +746,7 @@ class LeadingTest(Template):
                 self.assertRefused(
                     "word/styles.xml: S: it takes {--leading} from w:pPrDefault, "
                     f"worked out for Sans, but has {has}, so needs the token itself",
-                    "--fonts",
-                    "fonts",
+                    fonts="fonts",
                 )
 
     def test_a_cell_that_could_take_another_face(self):
@@ -770,61 +759,328 @@ class LeadingTest(Template):
         self.assertRefused(
             "word/styles.xml: Grid: {--leading} is worked out for Sans, but its "
             "firstRow formatting takes Serif and no spacing of its own",
-            "--fonts",
-            "fonts",
+            fonts="fonts",
         )
 
 
-class RunnerTest(Template, consumer.ConsumerTestCase):
-    RUNNERS = ("build-dotx",)
+class SettingsTest(Template):
+    """The template source, read as the text written."""
+
+    def settings(self, text):
+        return dotx.settings(self.write("House.dotx.yml", text))
+
+    def test_a_key_of_a_list_takes_one_value(self):
+        self.assertEqual(self.build(tokens="tokens.css"), self.build())
+
+    def test_a_null_or_an_empty_list_is_absent(self):
+        self.assertEqual(self.build(logo=None, literal=[]), self.build())
+
+    def test_reads_each_key(self):
+        self.assertEqual(
+            self.settings(
+                "design-system: design\n"
+                "tokens: [a.css, b.css]\n"
+                "source: [src/base, src/2024]\n"
+                "logo: logo.svg\n"
+                "fonts: fonts\n"
+                "literal: [word/document.xml=abcdef]\n"
+                "check-fonts: fonts/check\n"
+                "pandoc: false\n"
+                "glyphs: true\n"
+            ),
+            dotx.Settings(
+                design_system=pathlib.Path("design"),
+                tokens=["a.css", "b.css"],
+                source=[pathlib.Path("src/base"), pathlib.Path("src/2024")],
+                logo="logo.svg",
+                fonts="fonts",
+                literal=[("word/document.xml", "ABCDEF")],
+            ),
+        )
+
+    def test_defaults(self):
+        self.assertEqual(
+            self.settings("design-system: design\ntokens: a.css\nsource: word\n"),
+            dotx.Settings(
+                design_system=pathlib.Path("design"),
+                tokens=["a.css"],
+                source=[pathlib.Path("word")],
+                logo=None,
+                fonts=None,
+                literal=[],
+            ),
+        )
+
+    def test_refuses_a_malformed_source(self):
+        required = "design-system: design\ntokens: a.css\nsource: src\n"
+        for text, message in (
+            ("- design\n", "not a YAML mapping"),
+            ("tokens: a.css\nsource: src\n", "no design-system"),
+            ("design-system: design\nsource: src\n", "no tokens"),
+            ("design-system: design\ntokens: []\nsource: src\n", "no tokens"),
+            ("design-system: design\ntokens: a.css\n", "no source"),
+            ("design-system: design\ntokens: a.css\nsource: []\n", "no source"),
+            (required + "colour: red\n", "colour: no such key"),
+            (required + "logo: [a.svg]\n", "logo: ['a.svg'] is not text"),
+            (required + "fonts: {a: b}\n", "fonts: {'a': 'b'} is not text"),
+            (required + "source: [src, ~]\n", "source: None is not text"),
+            (required + "source: [[src]]\n", "source: ['src'] is not text"),
+            (required + "pandoc: no\n", "pandoc: no, not one of true, false"),
+            (required + "glyphs: 1\n", "glyphs: 1, not one of true, false"),
+            (
+                required + "literal: word/document.xml\n",
+                "literal: 'word/document.xml' is not PART=RRGGBB",
+            ),
+        ):
+            with self.subTest(text):
+                with self.assertRaises(dotx.BuildError) as refusal:
+                    self.settings(text)
+                self.assertEqual(
+                    str(refusal.exception), f"{self.root / 'House.dotx.yml'}: {message}"
+                )
+
+    def test_takes_one_template_source(self):
+        for arguments in ([], ["a.dotx.yml", "b.dotx.yml"], ["--source", "src"]):
+            with self.subTest(arguments):
+                command_line.usage_error(self, dotx.arguments, "build-dotx", *arguments)
+
+
+def archive(members):
+    """A tar holding MEMBERS, each name mapped to its bytes, as build-dotx writes."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(f"./{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def members(data):
+    """Each file in the tar DATA, by name, mapped to its bytes."""
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        return {
+            member.name: tar.extractfile(member).read()
+            for member in tar
+            if member.isfile()
+        }
+
+
+class Runner(Template, consumer.ConsumerTestCase):
+    USAGE = (
+        b"Usage: build-dotx [NAME] > TAR\n"
+        b"       build-dotx --extract DIR [--add] < TAR\n"
+    )
 
     def setUp(self):
         super().setUp()
-        self.settings(
-            "dotx_args() {\n"
-            "    case $1 in\n"
-            "    House.dotx)\n"
-            "        printf '%s\\0' --design-system design --tokens tokens.css\n"
-            "        ;;\n"
-            "    esac\n"
-            "}\n"
-        )
+        self.settings("")
 
-    def run_runner(self, *arguments):
+    def run_runner(self, *arguments, data=b"", **env):
         return subprocess.run(
-            ["bin/build-dotx", *arguments],
+            ["lib/design-tools/bin/build-dotx", *arguments],
             cwd=self.root,
+            env={**os.environ, **consumer.MAKE_ENV, **env},
+            input=data,
             capture_output=True,
             check=False,
             timeout=WAIT_S,
         )
 
-    def test_writes_the_named_template_to_stdout(self):
-        result = self.run_runner("House.dotx")
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertEqual(result.stdout, self.build())
 
-    def test_refuses_a_template(self):
+class RunnerTest(Runner):
+    SOURCE = "design-system: design\ntokens: [tokens.css]\nsource: [src/word]\n"
+
+    def setUp(self):
+        super().setUp()
+        self.nest_source()
+        self.write("src/House.dotx.yml", self.SOURCE)
+        self.write("design/logo.svg", LOGO)
+        self.write("src/Letter.dotx.yml", self.SOURCE + "logo: logo.svg\n")
+
+    def test_writes_every_template_as_a_tar(self):
+        result = self.run_runner()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                0,
+                (
+                    b"build-dotx: building src/House.dotx.yml\n"
+                    b"build-dotx: building src/Letter.dotx.yml\n"
+                ),
+            ),
+        )
+        self.assertEqual(
+            members(result.stdout),
+            {
+                "./House.dotx": self.build(layers=("src/word",)),
+                "./Letter.dotx": self.build(layers=("src/word",), logo="logo.svg"),
+            },
+        )
+
+    def test_writes_the_named_template(self):
+        result = self.run_runner("Letter")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(members(result.stdout)), ["./Letter.dotx"])
+
+    def test_takes_each_word_globbed(self):
+        (self.root / "src" / "Letter.dotx.yml").rename(self.root / "Letter.dotx.yml")
+        result = self.run_runner(DOTX_SOURCES="Letter.dotx.yml src/*.dotx.yml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            list(members(result.stdout)), ["./House.dotx", "./Letter.dotx"]
+        )
+
+    def test_refuses_a_template_writing_nothing(self):
         self.write(
-            "src/word__document.xml",
+            "src/word/word__document.xml",
             f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
         )
-        result = self.run_runner("House.dotx")
+        result = self.run_runner()
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
             (
                 1,
                 b"",
                 (
+                    b"build-dotx: building src/House.dotx.yml\n"
                     b"build-dotx: word/document.xml writes colour literals "
                     b"['abcdef']; name tokens\n"
                 ),
             ),
         )
 
-    def test_refuses_no_template(self):
-        result = self.run_runner()
+    def test_refuses_what_names_no_template(self):
+        for env, args, message in (
+            (
+                {},
+                ["Gone"],
+                b"build-dotx: no template source Gone.dotx.yml in DOTX_SOURCES",
+            ),
+            (
+                {"DOTX_SOURCES": "src/*.dotx.yml templates/*.dotx.yml"},
+                [],
+                b"no match: templates/*.dotx.yml",
+            ),
+            (
+                {"DOTX_SOURCES": ""},
+                [],
+                b"build-dotx: DOTX_SOURCES names no template source",
+            ),
+            (
+                {"DOTX_SOURCES": "src/House.yml"},
+                [],
+                b"build-dotx: src/House.yml is not a template source, NAME.dotx.yml",
+            ),
+        ):
+            with self.subTest(env=env, args=args):
+                result = self.run_runner(*args, **env)
+                self.assertEqual(
+                    (result.returncode, result.stdout), (1, b""), result.stderr
+                )
+                self.assertTrue(
+                    result.stderr.endswith(message + b"\n"),
+                    result.stderr,
+                )
+
+    def test_refuses_a_run_with_no_dotx_sources(self):
+        env = {**os.environ, **consumer.MAKE_ENV}
+        del env["DOTX_SOURCES"]
+        result = subprocess.run(
+            ["lib/design-tools/bin/build-dotx"],
+            cwd=self.root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=WAIT_S,
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(b"DOTX_SOURCES: unbound variable", result.stderr)
+
+    def test_refuses_two_sources_of_one_name(self):
+        self.write("alt/House.dotx.yml", self.SOURCE)
+        result = self.run_runner(DOTX_SOURCES="src/*.dotx.yml alt/*.dotx.yml")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertTrue(
+            result.stderr.endswith(
+                b"build-dotx: two template sources build House.dotx\n"
+            ),
+            result.stderr,
+        )
+
+    def test_refuses_a_malformed_command_line(self):
+        for args in (
+            ["House", "Letter"],
+            ["--help"],
+            ["--extract"],
+            ["--extract", ""],
+            ["--extract", "dist", "dist"],
+            ["--extract", "dist", "--keep-dotx"],
+            ["--extract", "dist", "--add", "--add"],
+        ):
+            with self.subTest(args):
+                result = self.run_runner(*args)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (2, b"", self.USAGE),
+                )
+
+
+# What ExtractTest's folder holds beside the templates, as make docx leaves it.
+KEPT = {"Guide.docx": b"guide", "README.md": b"readme"}
+
+
+class ExtractTest(Runner):
+    """--extract, run on the host, into the folder make docx shares by default."""
+
+    def setUp(self):
+        super().setUp()
+        for name, data in KEPT.items():
+            self.write(f"dist/{name}", data)
+        self.write("dist/House.dotx", b"old house")
+        self.write("dist/Old.dotx", b"old")
+
+    def tree(self):
+        return {path.name: path.read_bytes() for path in (self.root / "dist").iterdir()}
+
+    def test_replaces_every_template_and_nothing_else(self):
+        result = self.run_runner(
+            "--extract", "dist", data=archive({"House.dotx": b"new house"})
+        )
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
-            (2, b"", b"Usage: build-dotx TEMPLATE > FILE\n"),
+            (0, b"", b"build-dotx: unpacked into dist\n"),
+        )
+        self.assertEqual(self.tree(), {**KEPT, "House.dotx": b"new house"})
+
+    def test_adds_removing_nothing_where_asked(self):
+        result = self.run_runner(
+            "--extract", "dist", "--add", data=archive({"House.dotx": b"new house"})
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (0, b"", b"build-dotx: unpacked into dist\n"),
+        )
+        self.assertEqual(
+            self.tree(), {**KEPT, "House.dotx": b"new house", "Old.dotx": b"old"}
+        )
+
+    def test_refuses_a_file_it_does_not_own(self):
+        result = self.run_runner(
+            "--extract", "dist", data=archive({"Guide.docx": b"new guide"})
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                (
+                    b"build-dotx: Guide.docx matches none of *.dotx; dist is left as "
+                    b"it was\n"
+                ),
+            ),
+        )
+        self.assertEqual(
+            self.tree(), {**KEPT, "House.dotx": b"old house", "Old.dotx": b"old"}
         )

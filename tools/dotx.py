@@ -1,9 +1,10 @@
-"""Assemble a Word template from its parts and a design system, writing it to stdout.
+"""Build a Word template from its template source, writing it to stdout.
 
 README.md's *Building a Word template* gives the rules.
 """
 
 import argparse
+import dataclasses
 import datetime
 import io
 import itertools
@@ -22,6 +23,7 @@ import design_colour
 import design_render
 import design_ttf
 import tinycss2
+import yaml
 
 LOGO_PNG = "word/media/image1.png"
 LOGO_SVG = "word/media/image2.svg"
@@ -49,6 +51,13 @@ _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
+
+# A template source's keys: those the build reads, taking a list or one value, then one
+# value; then those lint alone reads, of which the switches take true or false.
+LISTS = ("source", "tokens", "literal")
+SINGLES = ("design-system", "logo", "fonts")
+LINT = ("check-fonts", "pandoc", "glyphs")
+SWITCHES = ("pandoc", "glyphs")
 
 
 class BuildError(Exception):
@@ -857,7 +866,7 @@ def parts(
         for hex_colour in sorted(allowed - written_literals.get(path, set()))
     ]
     if unused:
-        raise BuildError(f"unused --literal {', '.join(unused)}")
+        raise BuildError(f"unused literal {', '.join(unused)}")
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
             built[f"word/glossary/{twin}"] = built[f"word/{twin}"]
@@ -877,51 +886,77 @@ def package(built: dict[str, bytes], date: datetime.date) -> bytes:
     return buffer.getvalue()
 
 
-def literal(value: str) -> tuple[str, str]:
-    """A --literal PART=RRGGBB as its part and colour."""
-    path, separator, hex_colour = value.partition("=")
-    if not separator or not _HEX.fullmatch(hex_colour):
-        raise argparse.ArgumentTypeError(f"{value!r} is not PART=RRGGBB")
-    return path, hex_colour.upper()
+@dataclasses.dataclass
+class Settings:
+    """A template source's build settings, each path as written."""
+
+    design_system: pathlib.Path
+    tokens: list[str]
+    source: list[pathlib.Path]
+    logo: str | None
+    fonts: str | None
+    literal: list[tuple[str, str]]
+
+
+def settings(path: pathlib.Path) -> Settings:
+    """The template source at `path`, each value the text written.
+
+    A null or an empty list is absent, and a key of LISTS takes a list or one value.
+    """
+    with path.open(encoding="utf-8") as f:
+        data = yaml.load(f, Loader=cli.Sidecar)
+    if not isinstance(data, dict):
+        raise BuildError(f"{path}: not a YAML mapping")
+    keys = {}
+    for key, value in data.items():
+        if key not in (*LISTS, *SINGLES, *LINT):
+            raise BuildError(f"{path}: {key}: no such key")
+        if value is None or value == []:
+            continue
+        values = value if key in LISTS and isinstance(value, list) else [value]
+        for item in values:
+            if not isinstance(item, str):
+                raise BuildError(f"{path}: {key}: {item!r} is not text")
+        keys[key] = values if key in LISTS else value
+    for key in ("design-system", "tokens", "source"):
+        if key not in keys:
+            raise BuildError(f"{path}: no {key}")
+    for key in SWITCHES:
+        if keys.get(key, "true") not in ("true", "false"):
+            raise BuildError(f"{path}: {key}: {keys[key]}, not one of true, false")
+    literals = []
+    for value in keys.get("literal", []):
+        part, separator, hex_colour = value.partition("=")
+        if not separator or not _HEX.fullmatch(hex_colour):
+            raise BuildError(f"{path}: literal: {value!r} is not PART=RRGGBB")
+        literals.append((part, hex_colour.upper()))
+    return Settings(
+        design_system=pathlib.Path(keys["design-system"]),
+        tokens=keys["tokens"],
+        source=[pathlib.Path(folder) for folder in keys["source"]],
+        logo=keys.get("logo"),
+        fonts=keys.get("fonts"),
+        literal=literals,
+    )
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         formatter_class=cli.UsageFormatter,
         prog="build-dotx",
-        description="Assemble a Word template from its parts and a design system.",
+        description="Assemble a Word template from its parts and a design system, as "
+        "its template source gives.",
     )
     parser.add_argument(
-        "--source",
-        action="append",
+        "sidecar",
+        metavar="NAME.dotx.yml",
         type=pathlib.Path,
-        help="a directory of the template's parts, once per layer from the base, src "
-        "by default",
-    )
-    parser.add_argument("--design-system", type=pathlib.Path, required=True)
-    parser.add_argument(
-        "--tokens",
-        action="append",
-        required=True,
-        help="a token stylesheet in the design system, a later one's tokens winning",
-    )
-    parser.add_argument("--logo", help="the logo's SVG in the design system")
-    parser.add_argument(
-        "--fonts",
-        help="the directory of TrueType files in the design system a multiple line's "
-        "face is read from",
-    )
-    parser.add_argument(
-        "--literal",
-        action="append",
-        default=[],
-        type=literal,
-        help="a colour PART may write as a literal, as PART=RRGGBB",
+        help="the template source, its paths read from the working directory",
     )
     return parser.parse_args(argv)
 
 
-def build(options: argparse.Namespace) -> bytes:
+def build(options: Settings) -> bytes:
     """The template's bytes."""
     declared = tokens([options.design_system / path for path in options.tokens])
     literals = {}
@@ -934,8 +969,7 @@ def build(options: argparse.Namespace) -> bytes:
     fonts = None
     if options.fonts is not None:
         fonts = options.design_system / options.fonts
-    layers = options.source or [pathlib.Path("src")]
-    built = parts(layers, declared, literals, logo, fonts)
+    built = parts(options.source, declared, literals, logo, fonts)
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 
@@ -944,9 +978,9 @@ def main(argv: list[str]) -> None:
     # Strict as the shell scripts are: a warning stops the run.
     warnings.simplefilter("error")
 
-    options = arguments(argv)
+    sidecar = arguments(argv).sidecar
     try:
-        template = build(options)
+        template = build(settings(sidecar))
     except (BuildError, design_render.RenderError) as error:
         sys.exit(f"build-dotx: {error}")
     sys.stdout.buffer.write(template)
