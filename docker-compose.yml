@@ -1,34 +1,38 @@
 ---
 services:
-  preview:
-    build: &preview_build
+  # make format writes through these mounts to the tree on the host.
+  tooling:
+    build: &tooling_build
       args:
         USER_GID: ${DC_GID:-1000}
         USER_UID: ${DC_UID:-1000}
       context: .
       target: test
-    command:
-      - preview
-    init: true
-    ports:
-      - ${DC_PREVIEW_HOST:-127.0.0.1}:${DC_PREVIEW_PORT:-0}:8080
-    profiles:
-      - preview
-    volumes:
-      - ./preview:/home/x/r/preview:ro
-      - ./src:/home/x/r/src:ro
-  # make format binds the paths FORMAT_PATHS names over the copy.
-  tooling:
-    build: *preview_build
     init: true
     network_mode: none
     profiles:
       - test
     user: ${DC_BIND_USER:-}
-  # No mount, so what a run checks cannot change under it; make docx and make
-  # test bind only what DOCX_RUN_ARGS names.
+    volumes:
+      - ./.env.example:/home/x/r/.env.example
+      - ./.github:/home/x/r/.github
+      - ./.hadolint.yaml:/home/x/r/.hadolint.yaml
+      - ./.mdformat.toml:/home/x/r/.mdformat.toml
+      - ./.yamllint.yaml:/home/x/r/.yamllint.yaml
+      - ./Dockerfile:/home/x/r/Dockerfile
+      - ./Dockerfile.lock:/home/x/r/Dockerfile.lock
+      - ./README.md:/home/x/r/README.md
+      - ./bin:/home/x/r/bin
+      - ./consumer.build.yml:/home/x/r/consumer.build.yml
+      - ./consumer.compose.yml:/home/x/r/consumer.compose.yml
+      - ./consumer.env.example:/home/x/r/consumer.env.example
+      - ./docker-compose.yml:/home/x/r/docker-compose.yml
+      - ./ruff.toml:/home/x/r/ruff.toml
+      - ./test:/home/x/r/test
+      - ./tools:/home/x/r/tools
+  # No mount, so what a run checks cannot change under it.
   tooling_test:
-    build: *preview_build
+    build: *tooling_build
     environment:
       PYTEST_XDIST_AUTO_NUM_WORKERS: ${PYTEST_XDIST_AUTO_NUM_WORKERS:-}
       # So tests reach their loopback servers past any proxy Docker passes in.
@@ -37,12 +41,3 @@ services:
     network_mode: none
     profiles:
       - test
-  # A network, since a project's version mover fetches its releases.
-  tooling_upgrade:
-    build: *preview_build
-    init: true
-    profiles:
-      - test
-    user: ${DC_BIND_USER:-}
-    volumes:
-      - ./src/fonts:/home/x/r/src/fonts

@@ -1,0 +1,33 @@
+# Anchored at the build context: this repository's root for its own build, else
+# the root of a repository taking it. A submodule's own submodules under lib/
+# are left out, save lib/shell-common, which the runners source; first, since a
+# path let back in takes all below it. A repository needing other exclusions
+# builds from its own Dockerfile link and .dockerignore.
+/lib/*/lib/
+!/lib/*/lib/shell-common/
+# Docker reads no global excludes, so every dot path at any depth is kept out, a
+# nested repository's .git with it, and those the image reads are let back in by
+# name: .gitmodules, which names the paths the checks skip, and each config name
+# the tools read. Letting .github in lets in all it holds, so a dot path below
+# it is kept out again last. Compose overrides and tmp/ are a checkout's.
+**/.*
+/compose.*.yml
+/docker-compose.*.yml
+/tmp/
+/lib/*/compose.*.yml
+/lib/*/docker-compose.*.yml
+/lib/*/tmp/
+
+!/.env.example
+!/.github
+!/.gitignore
+!/.gitmodules
+!**/.editorconfig
+!**/.hadolint.y*ml
+!**/.mdformat.toml
+!**/.prettierrc*
+!**/.ruff.toml
+!**/.shellcheckrc
+!**/.taplo.toml
+!**/.yamllint*
+/.github/**/.*

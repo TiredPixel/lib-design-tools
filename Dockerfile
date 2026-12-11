@@ -27,6 +27,13 @@
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
 # TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
 #===============================================================================
+# The lock alone, so the stages mounting it match whether the context is this
+# repository or one taking it, the folder given by DESIGN_TOOLS.
+FROM scratch AS lock
+
+ARG DESIGN_TOOLS=.
+COPY ${DESIGN_TOOLS}/Dockerfile.lock /
+#===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels
 
 SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
@@ -36,7 +43,7 @@ RUN apt-get update \
         python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-RUN --mount=type=bind,source=Dockerfile.lock,target=/lock \
+RUN --mount=type=bind,from=lock,target=/lock \
     python3 -m pip download --disable-pip-version-check --require-hashes \
     --no-deps --only-binary=:all: -d /wheels \
     -r /lock/mdformat/requirements.txt
@@ -194,7 +201,7 @@ RUN case $(uname -m) in \
 # read 2026-11-20).
 RUN --network=none \
     --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
-    --mount=type=bind,source=Dockerfile.lock,target=/lock \
+    --mount=type=bind,from=lock,target=/lock \
     python3 -m venv /opt/mdformat \
     && /opt/mdformat/bin/python -m pip install --disable-pip-version-check \
         --no-index --find-links=/wheels -r /lock/mdformat/requirements.txt \
@@ -202,7 +209,7 @@ RUN --network=none \
 
 # The lock is linked in, since npm ci installs beside it and the mount is
 # read-only.
-RUN --mount=type=bind,source=Dockerfile.lock,target=/lock \
+RUN --mount=type=bind,from=lock,target=/lock \
     mkdir /opt/js \
     && ln -s /lock/js/package.json /lock/js/package-lock.json /opt/js/ \
     && npm ci --prefix /opt/js --engine-strict --ignore-scripts --no-audit \
@@ -223,8 +230,6 @@ USER $USER_UID:$USER_GID
 
 WORKDIR /home/x/r
 
-ENV PATH=/home/x/r/bin:$PATH
-
 # Last, so the labels invalidate no earlier layer.
 ARG GIT_DESCRIBE
 ARG IMAGE_SOURCE=https://github.com/TiredPixel/lib-design-tools
@@ -233,7 +238,19 @@ LABEL org.opencontainers.image.version=$GIT_DESCRIBE
 #===============================================================================
 FROM dev AS test
 
-COPY --chown=x:x . .
+# This repository's folder in the tree: . here, the submodule's path in a
+# repository taking it.
+ARG DESIGN_TOOLS=.
+# The tool configs, in the tree's parent, where each tool finds them for a tree
+# holding none of its own.
+COPY ${DESIGN_TOOLS}/.hadolint.yaml \
+    ${DESIGN_TOOLS}/.mdformat.toml \
+    ${DESIGN_TOOLS}/.shellcheckrc \
+    ${DESIGN_TOOLS}/.yamllint.yaml \
+    ${DESIGN_TOOLS}/checkmake.ini \
+    ${DESIGN_TOOLS}/ruff.toml \
+    /home/x/
+# The runners by bare name.
+ENV PATH=/home/x/r/${DESIGN_TOOLS}/bin:$PATH
 
-# By path, so a missing bin/test fails rather than PATH finding coreutils' test.
-CMD ["bin/test"]
+COPY --chown=x:x . .

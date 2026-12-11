@@ -261,13 +261,74 @@ git config diff.word.cachetextconv true
 
 ## Working on this repository
 
-This repository uses its own image, services, runners and make targets as a repository taking it does. It is cloned with its submodules:
+### Setting up a working copy
+
+Working on this repository needs Docker with Compose v2, git, GNU make 3.82 or newer, whose recipes run under Bash 4.4 or newer, and, for `make upgrade`, which runs on the host, what lib-shell-common's *Adding the library to a repository* lists for `docker/` and `project/`.
 
 ```sh
 git clone --recurse-submodules https://github.com/TiredPixel/lib-design-tools.git
+cd lib-design-tools
 ```
 
-`make test` runs the lint, then the tests; CI runs it on each pull request to `latest` and each push to it. Workflow changes follow lib-shell-common's *Approving workflows*, and reviews its *Gating merges on reviews*.
+It works with no `.env`. `.env.example` lists each setting `docker-compose.yml` reads, each commented out with its default or an example; copy it to `.env` only to change one:
+
+```sh
+cp .env.example .env
+```
+
+### Testing
+
+`make test` runs the lint, then the tests; CI runs it on each pull request to `latest` and each push to it:
+
+```sh
+make test
+```
+
+Named tests, as paths from the root, skip the lint:
+
+```sh
+make test TESTS=test/tools/test_dotx.py
+```
+
+### Formatting
+
+`make format` rewrites the tree in place with each tool's safe fixes, through the mounts `docker-compose.yml` names for the `tooling` service; a write anywhere else is lost, so a new top-level file or folder a tool formats gets a mount there:
+
+```sh
+make format
+```
+
+### Linting
+
+`make lint` runs the lint alone and writes nothing:
+
+```sh
+make lint
+```
+
+### Building the image
+
+```sh
+make build
+```
+
+### Upgrading
+
+`make upgrade` is lib-shell-common's *Upgrading the library*: it refuses a tree with changes, moves `lib/shell-common`, re-pins each `# TRACK` line in the `Dockerfile`, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*), then builds, formats, tests and commits the result as `Upgrade pins`, and never pushes. A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
+
+```sh
+make upgrade
+```
+
+Where the build or tests fail, fix them, then finish with `make upgrade-post`; to abandon the upgrade instead, run `make upgrade-discard`.
+
+### Changing the workflows
+
+A change to a workflow is proposed as the whole file under `.github/workflows.new/`, for a maintainer to move into `.github/workflows/`; `make lint` checks it there.
+
+### Reviewing pull requests
+
+Reviews gate merges as lib-shell-common's *Gating merges on reviews* gives.
 
 ## Licence
 
