@@ -5,16 +5,19 @@ style alone sets them. Under --character-styles, Strong and Emph become spans st
 Strong and Emphasis; pandoc gives a run only its innermost character style, so either
 stays direct formatting beside a link, code or another styled span, the Strong taking
 the style where bold and italic meet, as Word fakes a direct bold the face lacks, and a
-note is styled apart from the text around its reference. Inlines between
-<span lang="X"> and </span> in one inline list, or blocks between <div lang="X"> and
-</div> in one block list, become a Span or Div in language X, which the writer gives
-each run as w:lang's val alone, so Word checks the spelling in X of all but its East
-Asian and complex-script text, whose languages, w:eastAsia and w:bidi, stay unset. Raw
-markup the writer drops without a warning, any but openxml, is refused, but for html
-holding only comments and whitespace.
+note is styled apart from the text around its reference. Inlines between <span lang="X">
+and </span> in one inline list, or blocks between <div lang="X"> and </div> in one block
+list, become a Span or Div in language X, which the writer gives each run as w:lang's
+val alone, so Word checks the spelling in X of all but its East Asian and complex-script
+text, whose languages, w:eastAsia and w:bidi, stay unset. Raw markup the writer drops
+without a warning, any but openxml, is refused, but for html holding only comments and
+whitespace. A link to an id no element carries, or to a local file missing from the
+document's root, is refused too, as pandoc writes either without a warning.
 """
 
+import pathlib
 import re
+import urllib.parse
 
 STYLES = {"Strong": "Strong", "Emph": "Emphasis"}
 # The inlines pandoc's DOCX writer gives a character style of their own.
@@ -22,6 +25,10 @@ STYLED = {"Strong", "Emph", "Link", "Code"}
 # The styled inlines each may sit inside or around and still take its style.
 BESIDE = {"Strong": frozenset({"Emph"}), "Emph": frozenset()}
 RAW = {"RawBlock", "RawInline"}
+# Where in its content each element with attributes holds them.
+ATTRIBUTED = {"Header": 1} | dict.fromkeys(
+    ("CodeBlock", "Div", "Table", "Figure", "Code", "Link", "Image", "Span"), 0
+)
 # An HTML comment, ended as HTML5 and pandoc's reader end it, so <!--> and <!---> are
 # whole comments and --!> ends one.
 COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
@@ -65,12 +72,14 @@ def tagged(items):
     return out
 
 
-def transform(document, character_styles):
-    """Return `document` as the writer is to have it, and the raw markup it drops.
+def transform(document, character_styles, root):
+    """Return `document` as the writer is to have it, and what it is to refuse.
 
-    The raw markup is checked last at each element, so it is what the writer is handed.
+    That is the raw markup the writer drops, checked last at each element so it is what
+    the writer is handed, and the target of each link to nothing in the document or
+    under `root`.
     """
-    refused = []
+    refused, ids, targets = [], set(), []
 
     def walk(node, around):
         """`node` transformed, and the tag of each styled inline it is or holds.
@@ -87,6 +96,10 @@ def transform(document, character_styles):
         tag = node.get("t")
         if not isinstance(tag, str):
             tag = None
+        if tag in ATTRIBUTED and (identifier := node["c"][ATTRIBUTED[tag]][0]):
+            ids.add(identifier)
+        if tag == "Link":
+            targets.append(node["c"][2][0])
         if tag == "Note":
             # Its text is styled as a story of its own, bearing on nothing around.
             return {k: walk(v, frozenset())[0] for k, v in node.items()}, frozenset()
@@ -104,4 +117,13 @@ def transform(document, character_styles):
             refused.append(tuple(node["c"]))
         return node, own | held
 
-    return walk(document, frozenset())[0], refused
+    def missing(target):
+        if target.startswith("#"):
+            return target[1:] not in ids
+        url = urllib.parse.urlsplit(target)
+        if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
+            return False
+        return not (pathlib.Path(root) / urllib.parse.unquote(url.path)).exists()
+
+    document = walk(document, frozenset())[0]
+    return document, refused, [target for target in targets if missing(target)]

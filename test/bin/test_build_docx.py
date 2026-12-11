@@ -761,6 +761,22 @@ class EndToEndTest(Repository):
             (1, b"", message),
         )
 
+    def test_refuses_a_link_to_a_missing_heading_or_file(self):
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + "\nSee [usage](#usage), [scope](#scopes) and [more](More.md).\n",
+        )
+        result = self.build(*VERSION)
+        prefix = "docx-render: docs/Example-Guide.md: a link to "
+        message = (
+            f"{prefix}#scopes, which does not exist\n"
+            f"{prefix}More.md, which does not exist\n"
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr.decode()),
+            (1, b"", message),
+        )
+
     def test_renders_a_passage_tagged_with_its_language_in_it(self):
         self.write(
             "docs/Example-Guide.md",

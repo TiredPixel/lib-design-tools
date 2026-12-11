@@ -274,14 +274,15 @@ def build_one(arguments, build, built_from, root, name):
         src,
         stdout=subprocess.PIPE,
     )
-    document, refused = docx_filter.transform(
-        json.loads(read.stdout), arguments.character_styles
+    document, refused, missing = docx_filter.transform(
+        json.loads(read.stdout), arguments.character_styles, root
     )
     refuse(
         f"{src}: raw {raw_format}, which the DOCX writer drops: "
         + json.dumps(text, ensure_ascii=False)
         for raw_format, text in refused
     )
+    refuse(f"{src}: a link to {target}, which does not exist" for target in missing)
     rendered = build / file
     env = dict(os.environ)
     if day := cli.date(arguments.date):

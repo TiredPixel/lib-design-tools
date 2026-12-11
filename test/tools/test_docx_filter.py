@@ -3,6 +3,7 @@
 import unittest
 
 import docx_filter
+import temp_tree
 
 WORD = {"t": "Str", "c": "word"}
 
@@ -15,8 +16,8 @@ def span(style, *inlines):
     return {"t": "Span", "c": [["", [], [["custom-style", style]]], list(inlines)]}
 
 
-def link(*inlines):
-    return {"t": "Link", "c": [["", [], []], list(inlines), ["u", ""]]}
+def link(*inlines, target="u"):
+    return {"t": "Link", "c": [["", [], []], list(inlines), [target, ""]]}
 
 
 def code_block(classes):
@@ -28,11 +29,11 @@ def raw(tag, raw_format, text):
 
 
 def transformed(node, character_styles=True):
-    return docx_filter.transform(node, character_styles)[0]
+    return docx_filter.transform(node, character_styles, root=".")[0]
 
 
 def refused(node):
-    return docx_filter.transform(node, character_styles=True)[1]
+    return docx_filter.transform(node, character_styles=True, root=".")[1]
 
 
 class TestCode(unittest.TestCase):
@@ -152,8 +153,8 @@ class TestLanguage(unittest.TestCase):
             raw("RawInline", "html", "</span>"),
         )
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True),
-            (element("Para", WORD, self.tagged("Span", "cs", WORD)), []),
+            docx_filter.transform(node, character_styles=True, root="."),
+            (element("Para", WORD, self.tagged("Span", "cs", WORD)), [], []),
         )
 
     def test_makes_a_div_of_blocks_between_div_tags(self):
@@ -163,8 +164,8 @@ class TestLanguage(unittest.TestCase):
             raw("RawBlock", "html", "</div>\n"),
         ]
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True),
-            ([self.tagged("Div", "de", element("Para", WORD))], []),
+            docx_filter.transform(node, character_styles=True, root="."),
+            ([self.tagged("Div", "de", element("Para", WORD))], [], []),
         )
 
     def test_refuses_a_tag_without_its_pair(self):
@@ -178,6 +179,42 @@ class TestLanguage(unittest.TestCase):
         )
 
 
+class TestLinks(temp_tree.TempTreeTestCase):
+    def missing(self, *blocks):
+        return docx_filter.transform(
+            list(blocks), character_styles=True, root=self.root
+        )[2]
+
+    def test_refuses_a_link_to_an_id_nothing_carries(self):
+        heading = element("Header", 1, ["intro", [], []], [WORD])
+        para = element(
+            "Para",
+            link(WORD, target="#intro"),
+            link(WORD, target="#x"),
+            link(WORD, target="#"),
+        )
+        self.assertEqual(self.missing(heading, para), ["#x", "#"])
+
+    def test_refuses_a_link_to_a_file_missing_from_the_root(self):
+        self.write("a b.md", "")
+        para = element(
+            "Para",
+            link(WORD, target="a%20b.md?q#part"),
+            link(WORD, target="c.md#part"),
+        )
+        self.assertEqual(self.missing(para), ["c.md#part"])
+
+    def test_passes_a_link_to_an_id_a_span_carries_or_a_url(self):
+        anchor = {"t": "Span", "c": [["here", [], []], [WORD]]}
+        para = element(
+            "Para",
+            anchor,
+            link(WORD, target="#here"),
+            link(WORD, target="https://example.com/none.md"),
+        )
+        self.assertEqual(self.missing(para), [])
+
+
 class TestWalk(unittest.TestCase):
     def test_reaches_every_element_wherever_it_stands(self):
         def nested(*blocks):
@@ -187,7 +224,9 @@ class TestWalk(unittest.TestCase):
             code_block(["sh"]),
             element("Para", element("Emph", WORD), raw("RawInline", "html", "<i>")),
         )
-        document, dropped = docx_filter.transform(node, character_styles=True)
+        document, dropped, _ = docx_filter.transform(
+            node, character_styles=True, root="."
+        )
         self.assertEqual(
             document,
             nested(
