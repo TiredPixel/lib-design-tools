@@ -154,6 +154,12 @@ class GateTest(Repository):
         self.assertPasses(self.run_bin("test"))
         self.assertTrue((self.root / "ran").exists())
 
+    def test_a_document_failing_to_render_fails_the_gate(self):
+        self.settings("docx_args() { printf '%s\\0' --template T.dotx --root docs; }\n")
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "lang: en\n")
+        self.assertFails(self.run_bin("test"), "docx-render: docs/A.yml: no title")
+
     def test_a_failing_test_fails_the_gate(self):
         self.settings("pytest_args() { :; }\n")
         self.write("test/test_a.py", PASSING_TEST.replace("pass", "self.fail('x')"))

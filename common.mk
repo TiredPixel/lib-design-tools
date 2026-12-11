@@ -20,8 +20,9 @@ lint:
 	docker compose --profile test run --rm --build -T tooling_test bin/lint
 preview:
 	docker compose --profile preview up --build preview
+# With what DOCX_RUN_ARGS binds, since the gate renders the documents.
 test:
-	docker compose --profile test run --rm --build -T tooling_test bin/test $(TESTS)
+	docker compose --profile test run --rm --build -T $(DOCX_RUN_ARGS) tooling_test bin/test $(TESTS)
 # A clean tree first, since upgrade-post commits every tracked change. The mark
 # lets upgrade-post commit, and upgrade-discard clean, only mid-upgrade. Nothing
 # to re-pin skips docker/upgrade, which would read ./Dockerfile, a link it

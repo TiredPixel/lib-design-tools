@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #
-# The gate: bin/lint, then the tests, from the root of the repository.
+# The gate: bin/lint, then, where bin/settings defines docx_args, every document
+# rendered as an unstamped draft and discarded, then the tests, from the root of
+# the repository.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -16,8 +18,13 @@ if [ $# -gt 0 ] && ! defines pytest_args; then
 fi
 
 if [ $# -eq 0 ]; then
-    # Skipped for named tests, since it covers the whole tree.
+    # Skipped for named tests: the lint covers the whole tree, the render every
+    # document.
     bin/lint
+    if defines docx_args; then
+        echo "$prog: rendering the documents as drafts" >&2
+        check build-docx "$dir/bin/build-docx" --version '' --date '' >/dev/null
+    fi
 fi
 
 if defines pytest_args; then
