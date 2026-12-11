@@ -286,51 +286,83 @@ Every entry is dated at `docProps/core.xml`'s `dcterms:modified`, which must be 
 
 ## Rendering Markdown to DOCX
 
-`bin/build-docx` renders a repository's documents through `tools/docx-render`, in the image, writing them to stdout as a tar once every one is rendered. A repository links it and names in `docx_args` `tools/docx-render`'s arguments but `--out`, `--version`, `--date` and the name, which `bin/build-docx` gives itself: the template, each root, and the author and flags, the same in every document:
+`make docx` renders every document in the document roots against a Word template, through `tools/docx-render` in the image, and puts the set in `DOCX_OUT`. A document is `ROOT/NAME.md`, with its images under `ROOT/NAME/` and its sidecar `ROOT/NAME.yml`. Every `*.md` at the top of a root is a document, so a root holds no `README.md`. `NAME` is the sidecar's `category`, where it has one, and `title`, each space a hyphen, so `category: Example` and `title: User Guide` make `Example-User-Guide.md`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the render, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged, and `tools/docx-finish`'s what the template must hold for each opening and flag.
 
-```sh
-ln -s ../lib/design-tools/bin/build-docx bin/build-docx
+```yaml
+category: Example
+title: User Guide
+subtitle: Installing and running
+lang: en-GB
+template: House
+opening: letterhead
+number-headings: false
 ```
 
+A key with an option of its name defaults to that option where `docx_render_args` in `bin/settings` gives it, the same for every document, and wins over it:
+
+| Key                                                                                       | Values                                                                                                                       | Default                                                                                           |
+| ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `title`                                                                                   | text                                                                                                                         | required                                                                                          |
+| `category`, `subtitle`                                                                    | text                                                                                                                         | none                                                                                              |
+| `lang`                                                                                    | a language tag                                                                                                               | `--lang`; required where that is not given                                                        |
+| `author`                                                                                  | text                                                                                                                         | `--author`, else none                                                                             |
+| `template`                                                                                | `NAME`, picking `NAME.dotx` among the templates found                                                                        | the only template found; required where more than one is found                                    |
+| `opening`                                                                                 | `cover`, `letterhead`, `none`                                                                                                | `--opening`, else `cover`                                                                         |
+| `contents`                                                                                | `true`, `false`                                                                                                              | `false` with `--no-contents`, else `true`                                                         |
+| `character-styles`, `number-headings`, `new-page-chapters`, `header-title`, `list-styles` | `true`, `false`                                                                                                              | `true` with the option of that name, else `false`; `new-page-chapters` applies only after a cover |
+| `kind`                                                                                    | `document`; `template`, rendering `NAME.dotx` in place of `NAME.docx`, refused while `DOCX_OUT` is `DOTX_OUT`, as by default | `document`                                                                                        |
+
+Each value is read as the text written, so `contents: yes` fails rather than reads as true, and a null or empty value is absent. Any other key fails the render. `character-styles` puts bold and italic in the template's character styles `Strong` and `Emphasis`, failing where the template lacks either; the other four flags are `tools/docx-finish`'s. `docx_render_args` is empty by default, and takes `--author NAME`, `--lang TAG`, `--opening cover|letterhead|none`, `--no-contents`, `--character-styles`, `--number-headings`, `--new-page-chapters`, `--header-title` and `--list-styles`:
+
 ```bash
-docx_args() {
-    printf '%s\0' --template Template.dotx --root docs --author 'Example Ltd' \
-        --number-headings
+docx_render_args=(--author 'Example Author' --lang en-GB --number-headings)
+```
+
+### Choosing the templates
+
+`docx_templates` in `bin/settings` prints the templates documents may render against, NUL-separated: by default `DOTX_OUT/NAME.dotx` for each template source `make dotx` builds (*Building a Word template*), and `SUB/dist/NAME.dotx` for each `SUB/src/NAME.dotx.yml` in each submodule `SUB`, less one whose sidecar sets `pandoc: false`. Two found with one `NAME` stop the render. A repository naming its own:
+
+```bash
+docx_templates() {
+    printf '%s\0' lib/house/out/House.dotx lib/house/out/Letter.dotx
 }
 ```
 
-`tools/docx-render`'s docstring gives a document's files and its sidecar's keys, among them `kind`, which makes a template render to a `.dotx`, and `tools/docx-finish`'s what the template must hold for each opening and flag. A document is named for its sidecar's category, where it has one, and title, each space a hyphen, so `category: Example` and `title: User Guide` are `Example-User-Guide.md`; every `*.md` in a root is a document, so a root holds no `README.md`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the run, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged.
+### Choosing the roots
 
-A draft, with no version line on its covers, renders from the image as built, so after `make build`:
-
-```sh
-docker compose --profile test run --rm -T tooling_test bin/build-docx --version '' --date '' > docx.tar
-```
-
-A repository setting `DOCX = DIR` before including `common.mk` gets `make docx`, which renders every document and, once the set has unpacked, replaces each `*.docx` and `*.dotx` file at the top of `DIR`, or of the directory it links to, so a document renamed or removed leaves none behind. It stamps them with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date. It refuses to run where it can read no version or date, or where, under the commit's version, `git status` lists any change but those `*.docx` and `*.dotx` files, since the stamp would name a commit that does not hold what was rendered. `DOCX_VERSION` and `DOCX_DATE` set either instead, and a `DOCX_VERSION` other than the commit's skips the check on changes:
+`DOCX_ROOTS`, `docs` by default, names the roots in the `Makefile`, each word a folder from the root, a glob expanded in order. Documents come from each in turn; a glob matching nothing, a listed folder that is missing, two documents of one name and a run finding no document at all stop the render, though one empty root among others passes. `make docx`, `make lint` and `make test` bind each root that exists read-only over the image's copy of the tree, so they read the checkout's documents, even those the image leaves out:
 
 ```make
-DOCX = dist
-
 include lib/design-tools/common.mk
+
+DOCX_ROOTS = docs $(wildcard alpha/docs beta/docs)
 ```
 
-`make docx` renders from the image's copy of the tree, at `/home/x/r`. A repository whose documents live elsewhere, such as in other checkouts, sets `DOCX_RUN_ARGS` to the `docker compose run` options that bind them read-only into `tooling_test`, and names each bound directory in `docx_args` by `--root`. Only the repository's own tree is checked for changes, so bound documents take the commit's version and date whatever their state, unless `DOCX_VERSION` and `DOCX_DATE` are set:
+`$(wildcard)` keeps only the roots checked out. Documents outside the tree are bound by `DOCX_RUN_ARGS`, `docker compose run` options the same three targets pass; CI needs the same files at that path:
 
 ```make
-DOCX = dist
-DOCX_RUN_ARGS = -v $(abspath ../handbook/docs):/home/x/r/handbook:ro
-
-include lib/design-tools/common.mk
+DOCX_ROOTS = handbook
+DOCX_RUN_ARGS = -v ../handbook/docs:/home/x/r/handbook:ro
 ```
 
-```bash
-docx_args() {
-    printf '%s\0' --template Template.dotx --root handbook --author 'Example Ltd'
-}
-```
+### Stamping and drafts
 
-A repository holding a Word template tests it with a sample render through `tools/docx-render`, with its own `--template`, `--root` and flags, rather than through `bin/build-docx` and `docx_args`.
+`make docx` stamps each cover with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date, so the same sources, template, version and date give the same bytes. It refuses where it can read no version or date, and, under the commit's version, where `git status` shows any change but the files it writes, since the stamp would name a commit not holding what was rendered. Only the repository's own tree is checked, so documents bound from elsewhere take the commit's version and date whatever their state.
+
+- `make docx DOCX_VERSION=2.0 DOCX_DATE=2026-01-31` stamps those instead; a version other than the commit's skips the check on changes.
+- `make docx DOCX_DRAFT=1` stamps nothing and checks nothing, each document dated as it renders.
+
+`make test` renders every document as a draft and discards it, so one that fails to render fails the gate. A repository building a Word template tests it the same way: a sample document in its document roots renders against the template it builds.
+
+### Choosing the output folder
+
+`DOCX_OUT`, `dist` by default, is where `make docx` puts the set. Once every document has rendered and the set has unpacked, it replaces every `*.docx` at the top of the folder, made where missing, and every `*.dotx`, which a `kind: template` document renders, so a document renamed or removed leaves none behind, and a failed render leaves the last set in place. Anything else there, such as `dist/README.md` or a subfolder, is left alone.
+
+Where `DOCX_OUT` is `DOTX_OUT`, as by default, the folder's `*.dotx` are `make dotx`'s: `make docx` leaves them, refuses a stamped render while one differs from the commit, and refuses a `kind: template` document. A repository rendering one sets the folders apart, changing `build.yml`'s upload paths and any `.gitignore` line with it:
+
+```make
+DOCX_OUT = out
+```
 
 ## Diffing Word files
 
