@@ -255,6 +255,17 @@ class ExtractTest(Repository):
             {"Guide.docx": b"new guide", "New.docx": b"new", ".NET.docx": b"dot"},
         )
 
+    def test_replaces_the_top_level_templates_too(self):
+        self.write("dist/Old.dotx", b"old template")
+        result = self.extract(
+            archive({"Guide.docx": b"new guide", "House.dotx": b"new template"})
+        )
+        self.assert_unpacked(result)
+        self.assertEqual(
+            self.tree(self.root / "dist"),
+            {"Guide.docx": b"new guide", "House.dotx": b"new template"},
+        )
+
     def test_leaves_every_other_file(self):
         self.write("dist/notes.txt", b"notes")
         self.write("dist/old/Guide.docx", b"kept")

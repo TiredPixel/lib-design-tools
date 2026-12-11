@@ -6,11 +6,12 @@
 # each cover, an empty one leaving it out, as for a draft.
 #
 # --extract, on the host, reads such a tar from stdin and replaces every *.docx
-# file at the top of DIR, made where missing, with its set, so a renamed or
-# removed document leaves no stale file; any other file is left. The set is
-# staged in DIR/.build-docx.new, on the documents' filesystem so each moves in
-# by a rename, and moved in only once it has wholly unpacked and no document
-# meets a directory of its name, so a failed run leaves the old set in place.
+# and *.dotx file at the top of DIR, made where missing, with its set, so a
+# renamed or removed document leaves no stale file; any other file, such as one
+# under a subdirectory, is left. The set is staged in DIR/.build-docx.new, on
+# the documents' filesystem so each moves in by a rename, and moved in only once
+# it has wholly unpacked and no document meets a directory of its name, so a
+# failed run leaves the old set in place.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -30,11 +31,13 @@ complete() {
         [ "$(tail -c 1024 -- "$1" | tr -d '\0' | wc -c)" -eq 0 ]
 }
 
-# Whether directory $1 holds at least one entry, each a regular *.docx file.
+# Whether directory $1 holds at least one entry, each a regular *.docx or *.dotx
+# file.
 documents() {
     [ -n "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)" ] &&
         [ -z "$(find "$1" -mindepth 1 -maxdepth 1 \
-            ! \( -type f -name '*.docx' \) -print -quit)" ]
+            ! \( -type f \( -name '*.docx' -o -name '*.dotx' \) \) \
+            -print -quit)" ]
 }
 
 if [ "${1-}" = --extract ]; then
@@ -71,7 +74,8 @@ if [ "${1-}" = --extract ]; then
     done
     # find's -H follows a DIR that is a link to a directory. Each document is
     # moved by its own name with -T, so it never lands inside a directory.
-    find -H "$dest" -mindepth 1 -maxdepth 1 -type f -name '*.docx' -delete
+    find -H "$dest" -mindepth 1 -maxdepth 1 -type f \
+        \( -name '*.docx' -o -name '*.dotx' \) -delete
     for f in "$new/set"/*; do
         mv -fT -- "$f" "$dest/${f##*/}"
     done
