@@ -1,17 +1,16 @@
 # shellcheck shell=bash
 #
-# The design passes, which bin/settings sources: lint_extra and format_extra,
-# which runner/lint and runner/format run after the generic passes, each pass
-# running only where bin/settings defines what it reads.
+# The design passes, sourced by bin/settings: runner/lint and runner/format run
+# lint_extra and format_extra, each pass only where bin/settings defines what it
+# reads.
 
 # shellcheck disable=SC2154 # Set by runner/core, which sources bin/settings.
 design_tools=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
 # Also read by the scripts that source this file.
 tools=$design_tools/tools
 
-# Prettier resolves a plugin named as a package from the working directory, the
-# repository's root, where it is not installed, so the XML plugin is named by
-# its path, resolved beside the Prettier that runs.
+# By path, since Prettier resolves a package name from the repository's root,
+# where the plugin is not installed.
 prettier_xml_plugin() {
     node -p 'require.resolve("@prettier/plugin-xml", {paths: [process.argv[1]]})' \
         "$(readlink -f "$(command -v prettier)")"
@@ -31,8 +30,8 @@ lint_extra() {
         check prettier-svg prettier --check --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
     fi
-    # expat's xmlwf, which only reports, for XML a reader takes byte for byte,
-    # such as an OOXML part; -k carries on past a failing file.
+    # Checked, never formatted, for XML a reader takes byte for byte, such as an
+    # OOXML part; -k carries on past a failing file.
     if defines xml_lint_files; then
         collect xml_lint xml_lint_files
         echo "$prog: checking ${#xml_lint[@]} lint-only XML file(s)" >&2
@@ -64,8 +63,8 @@ format_extra() {
         check prettier-svg prettier --write --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
     fi
-    # Last, after the formatters of the files it reads, and in make format rather
-    # than a target of its own, so one run leaves the palette's outputs current.
+    # Last, after the formatters of the files it reads, so one run leaves its
+    # outputs current.
     if defines palette_args; then
         collect palette palette_args
         echo "$prog: running palette-generate" >&2

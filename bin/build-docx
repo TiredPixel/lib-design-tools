@@ -1,27 +1,16 @@
 #!/usr/bin/env bash
 #
-# Renders the Markdown documents bin/settings' docx_args describes into DOCX,
-# from the root of the repository, in the image, or with a NAME only the
-# document of that name, writing them to stdout as a tar. --version and --date
-# are tools/docx-render's, which stamp each cover, an empty one leaving it out,
-# as for a draft. The tar holds only the documents, once every one is rendered,
-# so a run that fails writes none.
+# Renders the Markdown documents bin/settings' docx_args describes, or with a
+# NAME only that one, from the root of the repository, in the image, writing
+# them to stdout as a tar once every one is rendered. --version and --date stamp
+# each cover, an empty one leaving it out, as for a draft.
 #
-# --extract, on the host, reads such a tar from stdin and puts its documents in
-# DIR, made where missing. It owns the *.docx files at the top of DIR: those
-# there are all replaced by the tar's set, so a renamed or removed document
-# leaves no stale file behind, while any other file, a *.docx under a
-# subdirectory included, is left. The whole set therefore comes from a render
-# given no NAME, as make docx runs it; a NAME render's tar leaves DIR holding
-# that one document. The set is unpacked into a staging directory first and
-# moved in only once it has wholly unpacked and no document of it meets a
-# directory of its name in DIR, so an archive cut short, one that is no tar or
-# such a clash leaves the old set in place. The staging directory,
-# .build-docx.new, is in DIR rather than in tmp/ or beside DIR: there it is on
-# the documents' filesystem, so each moves in by a rename, and in the one place
-# this mode must be able to write anyway. It is removed whether the run succeeds
-# or fails, and one a run killed outright left is removed by the next. A DIR
-# that is a link to a directory is followed, the link left as it is.
+# --extract, on the host, reads such a tar from stdin and replaces every *.docx
+# file at the top of DIR, made where missing, with its set, so a renamed or
+# removed document leaves no stale file; any other file is left. The set is
+# staged in DIR/.build-docx.new, on the documents' filesystem so each moves in
+# by a rename, and moved in only once it has wholly unpacked and no document
+# meets a directory of its name, so a failed run leaves the old set in place.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -33,18 +22,15 @@ usage() {
     exit 2
 }
 
-# The tar's end-of-archive marker, two zero blocks, is the last thing a
-# complete one holds; tar itself passes a stream that stops just after a
-# member, which no member's own last blocks can pass for, since a header is
-# never all zeros and a DOCX ends in its zip directory's closing record.
+# Whether tar $1 ends in its end-of-archive marker, two zero blocks, which tar
+# itself does not require. No member ends so: a header is never all zeros, and a
+# DOCX ends in its zip directory's closing record.
 complete() {
     [ "$(wc -c <"$1")" -ge 1024 ] &&
         [ "$(tail -c 1024 -- "$1" | tr -d '\0' | wc -c)" -eq 0 ]
 }
 
-# Whether directory $1 holds a set of documents: at least one entry, and each a
-# regular *.docx file, so nothing else, such as a subdirectory or a link, is
-# ever moved into DIR.
+# Whether directory $1 holds at least one entry, each a regular *.docx file.
 documents() {
     [ -n "$(find "$1" -mindepth 1 -maxdepth 1 -print -quit)" ] &&
         [ -z "$(find "$1" -mindepth 1 -maxdepth 1 \
@@ -72,10 +58,9 @@ if [ "${1-}" = --extract ]; then
             "$dest is left as it was" >&2
         exit 1
     fi
-    # dotglob, so a name opening with a dot is moved too. A document that would
-    # meet a directory of its name is refused before anything is deleted, since
-    # mv cannot replace one; a link of that name, even to a directory, is
-    # replaced by the rename itself, so is no clash.
+    # dotglob, so a name opening with a dot moves too. A directory in a
+    # document's place is refused before anything is deleted, since mv cannot
+    # replace one; a link, even to a directory, the rename replaces.
     shopt -s dotglob
     for f in "$new/set"/*; do
         if [ -d "$dest/${f##*/}" ] && [ ! -L "$dest/${f##*/}" ]; then
@@ -94,13 +79,10 @@ if [ "${1-}" = --extract ]; then
     exit 0
 fi
 
-# Unset until given, so a repeat is refused even after an empty value, and so a
-# variable of the same name in the environment counts for nothing; prefixed, so
-# that bin/settings, sourced below, sets none of them. Any other option is
-# refused here, where docx-render would print its own usage, which names
-# arguments this runner's caller never gives. A bad value, such as a --date
-# that is no YYYY-MM-DD date, is left to docx-render, which prints its own
-# usage and what is wrong, and exits 2.
+# Unset until given, so a repeat is refused even after an empty value and the
+# environment counts for nothing. Another option is refused here, since
+# docx-render's usage names arguments this runner never takes; a bad value is
+# docx-render's to refuse.
 unset docx_version docx_date docx_name
 while [ $# -gt 0 ]; do
     case $1 in

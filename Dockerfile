@@ -158,11 +158,9 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/ruff.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/ruff' \
         && rm /tmp/ruff.tar.gz
 
-# /etc/taplo.toml, which the RUN below writes, turns schemas off: taplo's lint,
-# check and validate otherwise fetch the schema a #:schema directive or a
-# top-level $schema key names, which --no-schema does not stop (taplo's
-# Configuration File page and crates/taplo-cli/src/commands/lint.rs, read
-# 2026-12-03).
+# /etc/taplo.toml turns schemas off, which taplo otherwise fetches even under
+# --no-schema (taplo's Configuration File page and
+# crates/taplo-cli/src/commands/lint.rs, read 2026-12-03).
 ENV TAPLO_CONFIG=/etc/taplo.toml
 # taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read
 # 2026-11-20), so the hashes are of the downloads.

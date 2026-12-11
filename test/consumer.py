@@ -1,11 +1,8 @@
 """A fabricated repository taking this one, for the runners in bin/ to run in.
 
-Its lib/design-tools links to this checkout, its bin/ links to the runners through
-it, and its bin/settings sources the design layer, as a repository taking this one
-has them.
+Its lib/design-tools links to this checkout, its bin/ to the runners through it, and its
+bin/settings sources the design layer.
 """
-
-from __future__ import annotations
 
 import pathlib
 
@@ -17,7 +14,6 @@ SETTINGS = "# shellcheck shell=bash\nsource lib/design-tools/bin/layer\n"
 
 
 class ConsumerTestCase(temp_tree.TempTreeTestCase):
-    # The runners in bin/ the repository links to, each by name.
     RUNNERS: tuple[str, ...] = ()
 
     def setUp(self) -> None:
