@@ -212,12 +212,22 @@ class Case(temp_tree.TempTreeTestCase):
             timeout=WAIT_S,
         )
 
-    def docx(self, *args, roots=("docs",), version="1.2", date="2026-09-04", **env):
-        """Run the script on `roots`, whose stdout must stay empty.
+    def docx(
+        self,
+        *args,
+        templates=("Template.dotx",),
+        roots=("docs",),
+        version="1.2",
+        date="2026-09-04",
+        **env,
+    ):
+        """Run the script on `templates` and `roots`, whose stdout must stay empty.
 
         Everything it says is on stderr.
         """
-        options = ["--template", "Template.dotx", "--out", "dist"]
+        options = ["--out", "dist"]
+        for template in templates:
+            options += ["--template", template]
         for root in roots:
             options += ["--root", root]
         options += ["--version", version, "--date", date]
@@ -249,6 +259,13 @@ class Case(temp_tree.TempTreeTestCase):
         self.assertRegex(result.stderr, USAGE)
         self.assertEqual(self.calls("pandoc"), [])
         return USAGE.match(result.stderr)[2]
+
+    def finish_call(self, name="Guide"):
+        """The finisher's arguments but the input, which lies in the build directory."""
+        [call] = self.calls("finish")
+        self.assertTrue(call[0].startswith("--input="), call)
+        self.assertTrue(call[0].endswith(f"/{name}.docx"), call)
+        return call[1:]
 
     def wrote(self, name):
         return f"docx-render: wrote {name}.docx\n"
@@ -595,6 +612,174 @@ class TestSidecar(Case):
         )
 
 
+class TestTemplates(Case):
+    """Each --template, and the sidecar's template, which picks one by name."""
+
+    def test_renders_each_document_against_the_template_it_names(self):
+        self.document("docs", title="Guide", template="House")
+        self.document("docs", title="Letter", template="Template")
+        result = self.docx(templates=("Template.dotx", "lib/house/dist/House.dotx"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [call[3] for call in self.calls("pandoc")],
+            [
+                "--reference-doc=lib/house/dist/House.dotx",
+                "--reference-doc=Template.dotx",
+            ],
+        )
+        self.assertEqual(
+            [call[1] for call in self.calls("finish")],
+            ["--template=lib/house/dist/House.dotx", "--template=Template.dotx"],
+        )
+
+    def test_refuses_a_document_naming_none_where_several_are_given(self):
+        self.document("docs", title="Guide")
+        result = self.docx(templates=("Template.dotx", "House.dotx"))
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: docs/Guide.yml: no template, which must be one of "
+                    "House, Template\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_a_document_naming_one_not_given(self):
+        self.document("docs", title="Guide", template="Letter")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "docx-render: docs/Guide.yml: template: Letter, not one of Template\n"),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_a_document_where_none_is_given(self):
+        self.document("docs", title="Guide")
+        result = self.docx(templates=())
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "docx-render: docs/Guide.yml: no template to render against\n"),
+        )
+
+    def test_refuses_two_of_one_name(self):
+        self.document("docs", title="Guide", template="House")
+        result = self.docx(templates=("House.dotx", "lib/house/dist/House.dotx"))
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: two templates named House: House.dotx "
+                    "lib/house/dist/House.dotx\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_an_empty_one(self):
+        self.assert_usage(self.docx(templates=("",)))
+
+
+class TestDefaults(Case):
+    """The options a document's sidecar key of the same name overrides."""
+
+    def test_takes_each_option_where_its_key_is_absent_or_null(self):
+        self.document("docs", title="Guide", lang=None, opening="~")
+        result = self.docx(
+            "--lang",
+            "en-GB",
+            "--author",
+            "A",
+            "--opening",
+            "letterhead",
+            "--no-contents",
+            "--list-styles",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.defaults()["lang"], "en-GB")
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=letterhead", "--no-contents", "--author=A", "--list-styles"],
+        )
+
+    def test_takes_each_key_over_its_option(self):
+        self.document(
+            "docs",
+            title="Guide",
+            lang="fr",
+            author="B",
+            opening="none",
+            contents="true",
+            **{"number-headings": "false", "list-styles": "true"},
+        )
+        result = self.docx(
+            "--lang",
+            "en-GB",
+            "--author",
+            "A",
+            "--opening",
+            "letterhead",
+            "--no-contents",
+            "--number-headings",
+            "--header-title",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.defaults()["lang"], "fr")
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=none", "--author=B", "--header-title", "--list-styles"],
+        )
+
+    def test_takes_character_styles_from_the_sidecar(self):
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
+        self.write(
+            "repo/Template.dotx",
+            styles(
+                ("character", "Strong", "Strong"),
+                ("character", "Emphasis", "Emphasis"),
+            ),
+        )
+        self.document("docs", title="Guide", **{"character-styles": "true"})
+        self.assertEqual(self.docx().returncode, 0)
+        attr = ["", [], [["custom-style", "Strong"]]]
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
+        )
+
+    def test_reads_no_template_for_character_styles_the_sidecar_turns_off(self):
+        """The template here is empty, which the style check could not read."""
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
+        self.document("docs", title="Guide", **{"character-styles": "false"})
+        self.assertEqual(self.docx("--character-styles").returncode, 0)
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]}]
+        )
+
+    def test_refuses_a_switch_neither_true_nor_false(self):
+        for key in ("contents", "number-headings"):
+            with self.subTest(key):
+                self.document("docs", title="Guide", **{key: "yes"})
+                result = self.docx()
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (
+                        1,
+                        (
+                            f"docx-render: docs/Guide.yml: {key}: yes, not one of "
+                            "true, false\n"
+                        ),
+                    ),
+                )
+                self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_an_opening_option_it_does_not_know(self):
+        self.document("docs", title="Guide")
+        self.assert_usage(self.docx("--opening", "page"))
+
+
 class TestCharacterStyles(Case):
     """--character-styles, which renders bold and italic in the template's styles."""
 
@@ -654,8 +839,8 @@ class TestCharacterStyles(Case):
                 self.write("repo/Template.dotx", styles(*held))
                 result = self.docx("--character-styles")
                 message = (
-                    f"docx-render: Template.dotx: no character style named {missing}, "
-                    "for --character-styles\n"
+                    "docx-render: docs/Guide.yml: character-styles: Template.dotx "
+                    f"holds no character style named {missing}\n"
                 )
                 self.assertEqual((result.returncode, result.stderr), (1, message))
                 self.assertEqual(self.calls("read"), [])
@@ -775,13 +960,6 @@ class TestCalls(Case):
         defaults = pathlib.Path(call[5].removeprefix("--defaults="))
         self.assertFalse(defaults.parent.exists())
 
-    def finish_call(self, name="Guide"):
-        """The finisher's arguments but the input, which lies in the build directory."""
-        [call] = self.calls("finish")
-        self.assertTrue(call[0].startswith("--input="), call)
-        self.assertTrue(call[0].endswith(f"/{name}.docx"), call)
-        return call[1:]
-
     def test_hands_the_finisher_every_field(self):
         self.document(
             "docs",
@@ -874,23 +1052,23 @@ class TestCalls(Case):
     def test_hands_the_finisher_the_author_and_pandoc_none(self):
         """The finisher alone sets the Author property."""
         self.document("docs", title="Guide")
-        result = self.docx("--author", "-Nicolas Williams", "--header-title")
+        result = self.docx("--author", "-Example Author", "--header-title")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            self.finish_call()[-2:], ["--author=-Nicolas Williams", "--header-title"]
+            self.finish_call()[-2:], ["--author=-Example Author", "--header-title"]
         )
-        self.assertNotIn("Nicolas", json.dumps(self.defaults()))
+        self.assertNotIn("Example", json.dumps(self.defaults()))
         self.assertNotIn("author", self.defaults())
 
-    def test_hands_the_finisher_its_flags_as_given(self):
+    def test_hands_the_finisher_its_flags(self):
         self.document("docs", title="Guide")
         flags = [
-            "--header-title",
-            "--list-styles",
             "--number-headings",
             "--new-page-chapters",
+            "--header-title",
+            "--list-styles",
         ]
-        self.assertEqual(self.docx(*flags).returncode, 0)
+        self.assertEqual(self.docx(*reversed(flags)).returncode, 0)
         self.assertEqual(self.finish_call()[-4:], flags)
 
     def test_hands_on_the_opening_and_contents_leaving_chapters_to_a_cover(self):

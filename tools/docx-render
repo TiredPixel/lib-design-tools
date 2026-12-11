@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Render each Markdown document under the roots given to DOCX against a Word template.
 
-A document is <root>/<name>.md, with a sidecar <root>/<name>.yml beside it holding its
-title and lang and, optionally, its category and subtitle, its opening, cover,
-letterhead or none, cover where absent, its contents, true or false, true where absent,
-and its kind, document or template, document where absent, any other key failing the
-run, and its images under <root>/<name>/. pandoc reads each to its JSON AST, which
-tools/docx_filter.py changes, and writes it to <name>.docx, or a template to
-<name>.dotx, which tools/docx-finish finishes, with --new-page-chapters only after a
-cover, and tools/ooxml-check checks outside --out; it is moved into --out only once
-checked, so a run that fails leaves the documents before it in place. Both are found
-beside this script, a link to it resolved.
+A document is <root>/<name>.md, with its images under <root>/<name>/ and a sidecar
+<root>/<name>.yml beside it, each key taking the text written: title, required;
+category; subtitle; lang, --lang where absent, one of the two required; author, --author
+where absent; template, the NAME of the --template NAME.dotx it renders against, needed
+only where more than one is given; opening, cover, letterhead or none, --opening where
+absent, else cover; kind, document, the default, or template; and contents,
+character-styles, number-headings, new-page-chapters, header-title and list-styles, each
+true or false, where absent true only where the option of that name is given, but
+contents true unless --no-contents is. A null is absent, and any other key fails the
+run. pandoc reads each to its JSON AST, which tools/docx_filter.py changes, and writes
+it to <name>.docx, or a template to <name>.dotx, which tools/docx-finish finishes, with
+new-page-chapters only after a cover, and tools/ooxml-check checks outside --out; it is
+moved into --out only once checked, so a run that fails leaves the documents before it
+in place. Both are found beside this script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -38,26 +42,33 @@ import yaml
 
 PROG = "docx-render"
 HERE = pathlib.Path(__file__).resolve().parent
-FIELDS = ("category", "title", "subtitle", "lang")
-REQUIRED = ("title", "lang")
-# The keys each taking one of a few values, the first by default.
+# The sidecar's keys taking text.
+TEXT = ("category", "title", "subtitle", "lang", "author", "template")
+# Its keys each taking one of a few values.
 CHOICES = {
     "opening": ("cover", "letterhead", "none"),
-    "contents": ("true", "false"),
     "kind": ("document", "template"),
 }
+# The render flags tools/docx-finish takes; each is also a key, as is character-styles.
+FINISH_FLAGS = ("number-headings", "new-page-chapters", "header-title", "list-styles")
+FLAGS = ("character-styles", *FINISH_FLAGS)
+# Its keys taking true or false.
+SWITCHES = ("contents", *FLAGS)
 EXTENSIONS = {"document": "docx", "template": "dotx"}
-FINISH_FLAGS = (
-    "--number-headings",
-    "--new-page-chapters",
-    "--header-title",
-    "--list-styles",
-)
 # How every git-lfs pointer file opens. actions/checkout fetches LFS for the checked-out
 # repository, not for its submodules, and pandoc embeds a pointer as though it were an
 # image.
 LFS = b"version https://git-lfs.github.com/spec/"
-VALUED = ("--template", "--out", "--root", "--version", "--date", "--author")
+VALUED = (
+    "--template",
+    "--out",
+    "--root",
+    "--version",
+    "--date",
+    "--author",
+    "--lang",
+    "--opening",
+)
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
@@ -98,7 +109,12 @@ def parse_arguments(argv):
         allow_abbrev=False,
     )
     parser.add_argument(
-        "--template", required=True, action=Once, type=nonempty, metavar="DOTX"
+        "--template",
+        action="append",
+        default=[],
+        type=nonempty,
+        metavar="DOTX",
+        help="a template a document may render against, repeatable",
     )
     parser.add_argument(
         "--out", required=True, action=Once, type=nonempty, metavar="DIR"
@@ -123,8 +139,24 @@ def parse_arguments(argv):
         type=cli.date_argument,
         help="the YYYY-MM-DD date each cover shows, empty for none",
     )
+    # Each below a default, which a document's sidecar key of its name overrides.
     parser.add_argument(
         "--author", action=Once, metavar="NAME", help="each document's author"
+    )
+    parser.add_argument(
+        "--lang", action=Once, metavar="TAG", help="each document's language"
+    )
+    parser.add_argument(
+        "--opening",
+        action=Once,
+        choices=CHOICES["opening"],
+        help="what each document opens with, cover where not given",
+    )
+    parser.add_argument(
+        "--contents",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="a table of contents in each document, by default",
     )
     parser.add_argument(
         "--character-styles",
@@ -133,12 +165,7 @@ def parse_arguments(argv):
     )
     for flag in FINISH_FLAGS:
         parser.add_argument(
-            flag,
-            dest="finish",
-            action="append_const",
-            const=flag,
-            default=[],
-            help="handed to tools/docx-finish",
+            f"--{flag}", action="store_true", help="handed to tools/docx-finish"
         )
     parser.add_argument(
         "name", nargs="?", metavar="NAME", help="the one document to render"
@@ -190,37 +217,78 @@ def pointers(docx):
         ]
 
 
-def sidecar(meta):
-    """The sidecar `meta`'s fields, each the text written, an absent one its default."""
+def sidecar(meta, arguments):
+    """The sidecar `meta`'s fields, each the text written, an absent one the option's.
+
+    A switch is a bool, and an absent text key with no option None.
+    """
     with open(meta, encoding="utf-8") as f:
         data = yaml.load(f, Loader=cli.Sidecar)
     if not isinstance(data, dict):
         sys.exit(f"{PROG}: {meta}: not a YAML mapping")
-    for key in data:
-        if key not in (*FIELDS, *CHOICES):
+    for key, value in data.items():
+        if key not in (*TEXT, *CHOICES, *SWITCHES):
             sys.exit(f"{PROG}: {meta}: {key}: no such key")
-    fields = {}
-    for key in FIELDS:
-        value = data.get(key)
-        if value is None and key in REQUIRED:
-            sys.exit(f"{PROG}: {meta}: no {key}")
         if isinstance(value, dict):
             sys.exit(f"{PROG}: {meta}: {key}: a mapping, not text")
         if isinstance(value, list):
             sys.exit(f"{PROG}: {meta}: {key}: a list, not text")
-        fields[key] = "" if value is None else value
-    for key, allowed in CHOICES.items():
-        value = data.get(key)
-        value = allowed[0] if value is None else value
-        if value not in allowed:
-            sys.exit(f"{PROG}: {meta}: {key}: {value}, not one of {', '.join(allowed)}")
-        fields[key] = value
+    options = {
+        "category": "",
+        "subtitle": "",
+        "lang": arguments.lang,
+        "author": arguments.author,
+        "opening": "cover" if arguments.opening is None else arguments.opening,
+        "kind": "document",
+        "contents": "true" if arguments.contents else "false",
+    }
+    for flag in FLAGS:
+        options[flag] = (
+            "true" if getattr(arguments, flag.replace("-", "_")) else "false"
+        )
+    # A key written as null is absent, as an empty value in YAML is null.
+    fields = {
+        key: options.get(key) if data.get(key) is None else data[key]
+        for key in (*TEXT, *CHOICES, *SWITCHES)
+    }
+    for key in ("title", "lang"):
+        if fields[key] is None:
+            sys.exit(f"{PROG}: {meta}: no {key}")
+    for key, allowed in (
+        *CHOICES.items(),
+        *((switch, ("true", "false")) for switch in SWITCHES),
+    ):
+        if fields[key] not in allowed:
+            sys.exit(
+                f"{PROG}: {meta}: {key}: {fields[key]}, not one of {', '.join(allowed)}"
+            )
+    for switch in SWITCHES:
+        fields[switch] = fields[switch] == "true"
     return fields
 
 
-def build_one(arguments, build, built_from, root, name):
+def pick(meta, name, templates):
+    """The template among `templates`, by name, that the sidecar `meta` names `name`.
+
+    Where `name` is None, the only one.
+    """
+    if not templates:
+        sys.exit(f"{PROG}: {meta}: no template to render against")
+    names = ", ".join(sorted(templates))
+    if name is None:
+        if len(templates) > 1:
+            sys.exit(f"{PROG}: {meta}: no template, which must be one of {names}")
+        [template] = templates.values()
+        return template
+    if name not in templates:
+        sys.exit(f"{PROG}: {meta}: template: {name}, not one of {names}")
+    return templates[name]
+
+
+def build_one(arguments, templates, build, built_from, root, name):
     src = f"{root}/{name}.md"
-    fields = sidecar(f"{root}/{name}.yml")
+    meta = f"{root}/{name}.yml"
+    fields = sidecar(meta, arguments)
     file = f"{name}.{EXTENSIONS[fields['kind']]}"
     # A NAME selects one document, so no two roots build one name, whatever its kind.
     if name in built_from:
@@ -230,7 +298,9 @@ def build_one(arguments, build, built_from, root, name):
             f"{other_file}"
         )
     built_from[name] = (src, file)
-    category, title, subtitle, lang = (fields[key] for key in FIELDS)
+    category, title, subtitle, lang, author = (
+        fields[key] for key in ("category", "title", "subtitle", "lang", "author")
+    )
     opening = fields["opening"]
 
     # Nothing else ties the name to the title, so an edited title would otherwise ship a
@@ -242,6 +312,14 @@ def build_one(arguments, build, built_from, root, name):
             f"{PROG}: name mismatch: {src} declares '{declared}', so it must be named "
             f"{expect}.md"
         )
+    template = pick(meta, fields["template"], templates)
+    if fields["character-styles"]:
+        style = missing_style(template)
+        if style is not None:
+            sys.exit(
+                f"{PROG}: {meta}: character-styles: {template} holds no character "
+                f"style named {style}"
+            )
 
     # Defaults metadata, unlike a metadata file's, is literal text rather than Markdown,
     # and overrides the document's own front matter. JSON is YAML.
@@ -265,7 +343,7 @@ def build_one(arguments, build, built_from, root, name):
         stdout=subprocess.PIPE,
     )
     document, refused, missing = docx_filter.transform(
-        json.loads(read.stdout), arguments.character_styles, root
+        json.loads(read.stdout), fields["character-styles"], root
     )
     refuse(
         f"{src}: raw {raw_format}, which the DOCX writer drops: "
@@ -282,7 +360,7 @@ def build_one(arguments, build, built_from, root, name):
         "--fail-if-warnings",
         "--from=json",
         "--to=docx",
-        f"--reference-doc={arguments.template}",
+        f"--reference-doc={template}",
         f"--resource-path=.:{root}",
         f"--defaults={defaults}",
         "--toc",
@@ -298,23 +376,22 @@ def build_one(arguments, build, built_from, root, name):
         for entry in pointers(rendered)
     )
     # Each value joined to its option, so one opening with a hyphen stays a value.
-    author = [] if arguments.author is None else [f"--author={arguments.author}"]
     run(
         HERE / "docx-finish",
         f"--input={rendered}",
-        f"--template={arguments.template}",
+        f"--template={template}",
         f"--category={category}",
         f"--title={title}",
         f"--subtitle={subtitle}",
         f"--version={arguments.version}",
         f"--date={arguments.date}",
         f"--opening={opening}",
-        *([] if fields["contents"] == "true" else ["--no-contents"]),
-        *author,
+        *([] if fields["contents"] else ["--no-contents"]),
+        *([] if author is None else [f"--author={author}"]),
         *(
-            f
-            for f in arguments.finish
-            if opening == "cover" or f != "--new-page-chapters"
+            f"--{flag}"
+            for flag in FINISH_FLAGS
+            if fields[flag] and (opening == "cover" or flag != "new-page-chapters")
         ),
     )
     run(HERE / "ooxml-check", rendered)
@@ -341,13 +418,15 @@ def main(argv=None):
     for root in roots:
         if not os.path.isdir(root):
             sys.exit(f"{PROG}: {root}: no such directory")
-    if arguments.character_styles:
-        style = missing_style(arguments.template)
-        if style is not None:
+    # By name, as a sidecar picks one.
+    templates = {}
+    for template in arguments.template:
+        stem = pathlib.PurePath(template).stem
+        if stem in templates:
             sys.exit(
-                f"{PROG}: {arguments.template}: no character style named {style}, for "
-                "--character-styles"
+                f"{PROG}: two templates named {stem}: {templates[stem]} {template}"
             )
+        templates[stem] = template
 
     built_from = {}
     with tempfile.TemporaryDirectory() as build:
@@ -357,12 +436,21 @@ def main(argv=None):
                 sys.exit(f"{PROG}: no {name}.md in any docs root: {' '.join(roots)}")
             if len(found) > 1:
                 sys.exit(f"{PROG}: ambiguous: {name}.md exists in {' '.join(found)}")
-            build_one(arguments, pathlib.Path(build), built_from, found[0], name)
+            build_one(
+                arguments, templates, pathlib.Path(build), built_from, found[0], name
+            )
             return 0
         for root in roots:
             for src in sorted(glob.glob(f"{glob.escape(root)}/*.md")):
                 document = os.path.basename(src).removesuffix(".md")
-                build_one(arguments, pathlib.Path(build), built_from, root, document)
+                build_one(
+                    arguments,
+                    templates,
+                    pathlib.Path(build),
+                    built_from,
+                    root,
+                    document,
+                )
     # One empty root among several may pass, as where each checkout gives one, but a run
     # that renders nothing at all is a caller's mistake.
     if not built_from:
