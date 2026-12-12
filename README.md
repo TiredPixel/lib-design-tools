@@ -66,7 +66,7 @@ Two sidecars carry what differs per template and per document, each key failing 
 
 ### The image and its services
 
-`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, nested submodules' libraries, Compose overrides and `tmp/` out of it. Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
+`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, nested submodules' libraries, Compose overrides and `tmp/` out of it. It installs its Debian packages and its Python and npm tools from the locks in `lib/design-tools/Dockerfile.lock` (lib-shell-common's *Locking distribution packages* and *Locking Python and npm tools*). Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
 
 `consumer.compose.yml` runs each service from `test`, binding over the copy only what make passes:
 
@@ -441,6 +441,7 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 | `make workflows-approve`                                                       | nothing; a proposal in `.github/workflows.new/` is moved by hand                                                                                                                                                                                    |
 | `lib/design-tools/bin/NAME` linked as `bin/NAME` and run by a target or script | `lib/design-tools/bin/NAME`, or `$(DESIGN_TOOLS)/bin/NAME` in the `Makefile`                                                                                                                                                                        |
 | `docker/build-dev-latest-nopush` and `docker/build-dev-latest` in CI           | `make dev` and `make dev-push`                                                                                                                                                                                                                      |
+| this repository's `.hadolint.yaml`, ignoring the package-pin rules             | nothing ignored: a `Dockerfile` of the repository's own locks its packages (lib-shell-common's *Locking distribution packages*) or keeps a `.hadolint.yaml` of its own                                                                              |
 
 ## Working on this repository
 
@@ -497,7 +498,7 @@ make build
 
 ### Upgrading
 
-`make upgrade` is lib-shell-common's *Upgrading the library*: it refuses a tree with changes, moves `lib/shell-common`, re-pins each `# TRACK` line in the `Dockerfile`, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*), then builds, formats, tests and commits the result as `Upgrade pins`, and never pushes. A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
+`make upgrade` is lib-shell-common's *Upgrading the library*: it refuses a tree with changes, moves `lib/shell-common`, re-pins each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*), then builds, formats, tests and commits the result as `Upgrade pins`, and never pushes. A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
 
 ```sh
 make upgrade

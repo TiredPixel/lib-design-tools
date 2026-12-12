@@ -1,9 +1,0 @@
----
-# Distribution packages are left unpinned and taken current at each uncached
-# build.
-ignored:
-  - DL3008
-  - DL3018
-  - DL3033
-  - DL3037
-  - DL3041

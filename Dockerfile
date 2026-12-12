@@ -24,8 +24,12 @@
 # TRACK ARG YQ_SHA256_AMD64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_SHA256_ARM64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_VERSION github:mikefarah/yq
+# python3-psutil is left out, so xdist's -n auto counts the CPUs the container
+# may use.
+# TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:python3 debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
 # TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
+# TRACK LOCK wheels debian:python3-pip
 #===============================================================================
 # The lock alone, so the stages mounting it match whether the context is this
 # repository or one taking it, the folder given by DESIGN_TOOLS.
@@ -34,14 +38,65 @@ FROM scratch AS lock
 ARG DESIGN_TOOLS=.
 COPY ${DESIGN_TOOLS}/Dockerfile.lock /
 #===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS dev-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/dev,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
+#===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels
 
 SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
 
-RUN apt-get update \
+ARG TARGETARCH
+
+RUN --network=none \
+    --mount=type=bind,from=wheels-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        python3-pip \
-    && rm -rf /var/lib/apt/lists/*
+        /debs/*.deb
 
 RUN --mount=type=bind,from=lock,target=/lock \
     python3 -m pip download --disable-pip-version-check --require-hashes \
@@ -52,31 +107,17 @@ FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d5
 
 SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
 
-# python3-psutil is left out, so xdist's -n auto counts the CPUs the container
-# may use.
-RUN apt-get update \
+ARG TARGETARCH
+
+RUN --network=none \
+    --mount=type=bind,from=dev-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/dev,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates \
-        chromium \
-        curl \
-        diffutils \
-        docker-compose \
-        expat \
-        git \
-        jq \
-        npm \
-        pandoc \
-        python3 \
-        python3-pytest \
-        python3-pytest-subtests \
-        python3-pytest-xdist \
-        python3-tinycss2 \
-        python3-venv \
-        python3-yaml \
-        shellcheck \
-        shfmt \
-        yamllint \
-    && rm -rf /var/lib/apt/lists/*
+        /debs/*.deb
 
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -243,8 +284,7 @@ FROM dev AS test
 ARG DESIGN_TOOLS=.
 # The tool configs, in the tree's parent, where each tool finds them for a tree
 # holding none of its own.
-COPY ${DESIGN_TOOLS}/.hadolint.yaml \
-    ${DESIGN_TOOLS}/.mdformat.toml \
+COPY ${DESIGN_TOOLS}/.mdformat.toml \
     ${DESIGN_TOOLS}/.shellcheckrc \
     ${DESIGN_TOOLS}/.yamllint.yaml \
     ${DESIGN_TOOLS}/checkmake.ini \

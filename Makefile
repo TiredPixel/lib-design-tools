@@ -36,7 +36,7 @@ upgrade-post:
 upgrade-check:
 	test -e tmp/upgrading
 	! git ls-files -o --exclude-standard -- Dockerfile.lock \
-		| grep -Ev '^Dockerfile\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt)$$'
+		| grep -Ev '^Dockerfile\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt|amd64|arm64|snapshot\.sources)$$'
 upgrade-commit:
 	git add -A -- Dockerfile.lock
 	git diff --quiet HEAD || git commit -a -m 'Upgrade pins'
