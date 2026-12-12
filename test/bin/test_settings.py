@@ -153,63 +153,6 @@ class SetsTest(Repository):
         self.assertEqual(sets["json"], ["./src/palette/palette.json"])
         self.assertEqual(sets["css"], ["./src/palette/palette.css"])
 
-    def test_a_format_run_takes_only_the_read_write_mounts(self):
-        self.settings("skip_paths+=(src/legacy)\n")
-        self.tree(
-            {
-                name: ""
-                for name in (
-                    "Part 1/k.md",
-                    "d.md",
-                    "docs/a.md",
-                    "e/f.md",
-                    "g h/i.md",
-                    "src/b.md",
-                    "src/legacy/c.md",
-                    "src/new/j.md",
-                )
-            }
-        )
-        mountinfo = self.mountinfo(
-            ("Part 1", "rw"),
-            ("docs", "rw"),
-            ("e", "ro"),
-            ("g h", "rw"),
-            ("src", "rw"),
-            ("src/legacy", "rw"),
-            ("src/new", "rw"),
-        )
-        self.assertEqual(
-            self.sets(DESIGN_MOUNTINFO=mountinfo)["md"],
-            [
-                "./Part 1/k.md",
-                "./docs/a.md",
-                "./g h/i.md",
-                "./src/b.md",
-                "./src/new/j.md",
-            ],
-        )
-
-    def test_the_innermost_mount_decides_whether_a_file_is_taken(self):
-        self.tree({"src/a.md": "", "src/vendor/b.md": "", "src/vendor/new/c.md": ""})
-        mountinfo = self.mountinfo(
-            ("src", "rw"), ("src/vendor", "ro"), ("src/vendor/new", "rw")
-        )
-        self.assertEqual(
-            self.sets(DESIGN_MOUNTINFO=mountinfo)["md"],
-            ["./src/a.md", "./src/vendor/new/c.md"],
-        )
-
-    def test_a_format_run_drops_each_set_s_files_outside_the_mounts(self):
-        self.tree({".github/workflows/a.yml": "", "docs/b.md": ""})
-        self.assertNotIn(
-            "workflow", self.sets(DESIGN_MOUNTINFO=self.mountinfo(("docs", "rw")))
-        )
-        self.assertEqual(
-            self.sets(DESIGN_MOUNTINFO=self.mountinfo((".github", "rw")))["workflow"],
-            [".github/workflows/a.yml"],
-        )
-
     def test_settings_reached_through_a_link(self):
         self.write("conf/settings", consumer.SETTINGS_HEAD + "skip_paths+=(vendor)\n")
         (self.root / "bin").mkdir()

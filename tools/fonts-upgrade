@@ -22,10 +22,6 @@ from the folder itself at that commit. Its RELEASES line is "OWNER/REPO/PATH COM
 
 Requests to GitHub's API carry the token in GH_TOKEN, else GITHUB_TOKEN, where either is
 set.
-
-Where DESIGN_MOUNTINFO names a file laid out as /proc/self/mountinfo is, as in the
-tooling_upgrade service, DIRECTORY must lie under a read-write mount below the working
-directory, since a write anywhere else never reaches the host.
 """
 
 import dataclasses
@@ -34,7 +30,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import sys
 import tomllib
 import urllib.error
@@ -52,8 +47,6 @@ RAW = "https://raw.githubusercontent.com"
 TIMEOUT_S = 60
 # A macOS archiver's resource forks, which carry a file's name but not the file.
 RESOURCE_FORKS = "__MACOSX/"
-# How the kernel writes a space, tab, newline or backslash in a mount point.
-MOUNT_ESCAPE = re.compile(r"\\(040|011|012|134)")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -303,39 +296,13 @@ def upgrade(directory, fetch):
     ]
 
 
-def mounted(directory, mountinfo):
-    """Whether DIRECTORY lies under a read-write mount below the working directory."""
-    root = pathlib.Path.cwd().resolve()
-    directory = directory.resolve()
-    for line in mountinfo.read_text().splitlines():
-        fields = line.split(" ")
-        point = pathlib.Path(MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4]))
-        if (
-            point.is_relative_to(root)
-            and point != root
-            and "ro" not in fields[5].split(",")
-            and directory.is_relative_to(point)
-        ):
-            return True
-    return False
-
-
 def main(argv, fetch=fetch):
     warnings.simplefilter("error")
     if len(argv) != 1 or argv[0].startswith("-"):
         print(f"Usage: {PROGRAM} DIRECTORY", file=sys.stderr)
         return 2
-    directory = pathlib.Path(argv[0])
-    mountinfo = os.environ.get("DESIGN_MOUNTINFO")
-    if mountinfo is not None and not mounted(directory, pathlib.Path(mountinfo)):
-        print(
-            f"{PROGRAM}: {directory} is not mounted read-write, so nothing written "
-            "would reach the host; mount it under tooling_upgrade in mounts.yml",
-            file=sys.stderr,
-        )
-        return 1
     try:
-        moves = upgrade(directory, fetch)
+        moves = upgrade(pathlib.Path(argv[0]), fetch)
     except Refusal as refusal:
         print(f"{PROGRAM}: {refusal}", file=sys.stderr)
         return 1

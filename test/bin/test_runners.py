@@ -53,12 +53,11 @@ class LintTest(Repository):
 
 
 class FormatTest(Repository):
-    def test_writes_only_under_the_read_write_mounts(self):
+    def test_writes_the_tree_less_skip_paths(self):
         self.settings("skip_paths+=(src/legacy)\n")
         for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md"):
             self.write(name, "* a\n")
-        mountinfo = self.mountinfo(("bin", "rw"), ("docs", "rw"), ("src", "rw"))
-        self.assertPasses(self.run_bin("format", DESIGN_MOUNTINFO=mountinfo))
+        self.assertPasses(self.run_bin("format"))
         self.assertEqual(
             {
                 name: (self.root / name).read_text()
@@ -68,18 +67,9 @@ class FormatTest(Repository):
                 "docs/a.md": "- a\n",
                 "src/b.md": "- a\n",
                 "src/legacy/c.md": "* a\n",
-                "d.md": "* a\n",
+                "d.md": "- a\n",
             },
         )
-
-    def test_refuses_a_run_with_nothing_mounted_read_write(self):
-        self.write("docs/a.md", "* a\n")
-        mountinfo = self.mountinfo(("docs", "ro"))
-        self.assertFails(
-            self.run_bin("format", DESIGN_MOUNTINFO=mountinfo),
-            "format: nothing below ",
-        )
-        self.assertEqual((self.root / "docs/a.md").read_text(), "* a\n")
 
     def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
         # The image's, which mdformat finds in the tree's parent there.
@@ -120,25 +110,6 @@ class DesignPassTest(Repository):
             "palette-generate: src/palette/palette.json or src/palette/palette.css is "
             "stale against src/palette/palette.yml",
         )
-
-    def test_a_format_run_generates_the_palette_only_where_its_outputs_are_mounted(
-        self,
-    ):
-        self.write("src/palette/palette.yml", '---\na: "#000000"\n')
-        for mounts in (
-            [("src/palette/palette.yml", "rw")],
-            [("src", "rw"), ("src/palette/palette.css", "ro")],
-        ):
-            result = self.run_bin("format", DESIGN_MOUNTINFO=self.mountinfo(*mounts))
-            self.assertPasses(result)
-            self.assertNotIn("palette-generate", result.stderr)
-            self.assertFalse((self.root / "src/palette/palette.css").exists())
-        result = self.run_bin(
-            "format", DESIGN_MOUNTINFO=self.mountinfo(("src/palette", "rw"))
-        )
-        self.assertPasses(result)
-        self.assertIn("running palette-generate", result.stderr)
-        self.assertTrue((self.root / "src/palette/palette.css").exists())
 
     def test_a_moved_palette(self):
         self.settings(consumer.READ_BY_RUNNERS + "palette=design/colours.yml\n")

@@ -58,19 +58,6 @@ class ConsumerTestCase(temp_tree.TempTreeTestCase):
             content = textwrap.dedent(content).lstrip()
         return super().write(name, content)
 
-    def mountinfo(self, *mounts: tuple[str, str]) -> str:
-        """The path of a mountinfo file mounting each (PATH, OPTIONS).
-
-        It holds the container's root mount, then each PATH from the root, as
-        /proc/self/mountinfo lays one out.
-        """
-        root = self.root.resolve()
-        lines = ["1 0 0:1 / / rw,relatime - overlay overlay rw\n"]
-        for path, options in mounts:
-            point = str(root / path).replace("\\", "\\134").replace(" ", "\\040")
-            lines.append(f"2 1 0:2 / {point} {options},relatime - ext4 /dev/root rw\n")
-        return str(self.write(".mountinfo", "".join(lines)))
-
     def settings(self, text: str) -> None:
         """Write the repository's own bin/settings, holding TEXT."""
         self.write("bin/settings", SETTINGS_HEAD + textwrap.dedent(text).lstrip())

@@ -24,12 +24,10 @@ services:
       - ${DC_PREVIEW_HOST:-127.0.0.1}:${DC_PREVIEW_PORT:-0}:8080
     profiles:
       - preview
-  # bin/format writes only under the read-write mounts mounts.yml gives it,
-  # which it reads from this file.
+  # make format writes to the tree through the mounts mounts.yml gives it; what
+  # it writes anywhere else stays in the container's copy.
   tooling:
     build: *build
-    environment:
-      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     network_mode: none
     profiles:
@@ -47,13 +45,10 @@ services:
     network_mode: none
     profiles:
       - test
-  # A network, since a project's version mover fetches its releases.
-  # fonts-upgrade refuses a folder outside the read-write mounts mounts.yml
-  # gives it, which it reads from this file.
+  # A network, since a project's version mover fetches its releases. make
+  # upgrade-fonts writes to the tree through the mount mounts.yml gives it.
   tooling_upgrade:
     build: *build
-    environment:
-      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     profiles:
       - test

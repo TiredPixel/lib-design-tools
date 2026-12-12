@@ -32,7 +32,7 @@ git submodule update --init --recursive lib/design-tools
       project_directory: .
   ```
 
-- `mounts.yml`, copied from `lib/design-tools/consumer.mounts.yml`: what each service mounts from the tree, in Compose's short syntax. Each entry names a path the repository has, since Compose makes a missing one an empty directory. `make format` writes only under `tooling`'s read-write mounts, so they name each directory and top-level file it formats, and no make file; one left out is not formatted.
+- `mounts.yml`, copied from `lib/design-tools/consumer.mounts.yml`: what each service mounts from the tree, in Compose's short syntax. Each entry names a path the repository has, since Compose makes a missing one an empty directory. `make format` writes to the tree through `tooling`'s mounts, and what it writes anywhere else stays in the container's copy, so they name each directory and top-level file it formats, and no make file.
 
 - `.gitignore`, adding `/dist/*.docx` where rendered documents are not committed:
 
@@ -74,9 +74,9 @@ Two sidecars carry what differs per template and per document, each key failing 
 
 `consumer.compose.yml` runs each service from `test`, mounting over the copy only what `mounts.yml` gives it:
 
-- `tooling` runs `make format`, with no network, writing through its read-write mounts.
+- `tooling` runs `make format`, with no network, writing through its mounts.
 - `tooling_test` runs lint, the gate and the builds, with no network, reading the copy, and `no_proxy` set to `*`, so a test reaches a loopback server past any proxy Docker passes in.
-- `tooling_upgrade` runs `make upgrade-fonts`, with a network, writing through its `src/fonts` mount, and refusing to run without one.
+- `tooling_upgrade` runs `make upgrade-fonts`, with a network, writing through its `src/fonts` mount.
 - `preview` serves the tree for `make preview`, `src` mounted read-only so an edit shows on a reload.
 
 Every target works with no `.env`. To change a setting for one checkout, `cp lib/design-tools/consumer.env.example .env` and set it there:
@@ -162,7 +162,7 @@ A plain `docker compose run` reads none of the Makefile's settings and stops, so
 - **`build.yml`'s token limits** (each job's `permissions`, `persist-credentials: false`, the `cache` job's `if:`): keep a pull request's or an app's code from writing with the token.
 - **`make lint` and `make test`:** CI runs `make test` as the gate, so neither can be replaced; a check changes in `bin/settings`, and a step goes before either.
 - **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change, staged or untracked, or a changed library checkout, and commits tracked files only, with each new file `git add -N` marks, as `docker/upgrade` does each lock it writes, as `Upgrade pins`.
-- **Not settings:** the image's tree at `/home/x/r` and user `x`; `tmp/` for working files; `make format` writing only under `tooling`'s read-write mounts, which `skip_paths` narrows.
+- **Not settings:** the image's tree at `/home/x/r` and user `x`; `tmp/` for working files; `make format` writing to the tree through `tooling`'s mounts, which `skip_paths` narrows.
 
 ## Running the make targets
 
@@ -200,7 +200,7 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 ## Checking a repository
 
-`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. Under `make format` the search starts at each read-write mount below the root, read from `/proc/self/mountinfo`, every set, a repository's own included, offers only its files under those mounts, and `palette-generate` runs only where the palette lies under one, so nothing is written that would not reach the host; a run with no such mount stops. `make lint` checks and never writes; `make format` applies each tool's safe fixes.
+`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts; what it writes anywhere else stays in the container's copy. `make lint` checks and never writes; `make format` applies each tool's safe fixes.
 
 | Set          | Files                                                                                                    | Checked by                                                                            |
 | ------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -244,7 +244,7 @@ A run that bypasses make, such as a plain `docker compose run`, has no `DOCX_ROO
 
 ## Upgrading fonts
 
-`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed in, refusing unless `mounts.yml` mounts `src/fonts` there read-write, then stages `src/fonts` for the upgrade's commit; `make upgrade` runs it where `UPGRADE_STEPS` names it. `src/fonts` holds the fonts and licences, `SHA256SUMS`, `RELEASES` and `families.toml`, as `tools/fonts-upgrade`'s docstring gives.
+`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed in, writing through the `src/fonts` mount `mounts.yml` gives it there, then stages `src/fonts` for the upgrade's commit; `make upgrade` runs it where `UPGRADE_STEPS` names it. `src/fonts` holds the fonts and licences, `SHA256SUMS`, `RELEASES` and `families.toml`, as `tools/fonts-upgrade`'s docstring gives.
 
 ## Building a Word template
 
@@ -406,7 +406,7 @@ with `pytest_args` by default:
 
 ## Moving to mounts.yml
 
-A repository from a release whose make targets bound its paths has no `mounts.yml`, so `make format` stops, finding nothing mounted, and a set `DOCX_RUN_ARGS` stops `make lint`, `make test` and `make docx`. In one commit:
+A repository from a release whose make targets bound its paths has no `mounts.yml`, so what `make format` and `make upgrade-fonts` write stays in the container's copy, and a set `DOCX_RUN_ARGS` stops `make lint`, `make test` and `make docx`. In one commit:
 
 1. Copy `lib/design-tools/consumer.mounts.yml` to `mounts.yml` and list it in `compose.yml`'s `include` path (*The eight files*).
 1. Keep each entry to a path the repository has, and list under `tooling` each further top-level entry `make format` formats.

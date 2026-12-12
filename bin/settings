@@ -42,78 +42,18 @@ site_root=.
 # shellcheck disable=SC2034 # Read by bin/test.
 test_dir='test'
 
-# In a format run, each read-write mount below the root, as ./PATH: the paths
-# whose writes reach the host. DESIGN_MOUNTINFO, which the format service sets
-# to /proc/self/mountinfo, names a file laid out as that is: the mount point the
-# fifth field, the kernel writing space, tab, newline and backslash as \040,
-# \011, \012 and \134, and the mount options the sixth. A run with none stops,
-# since it would write nothing the host sees.
-if [ -v DESIGN_MOUNTINFO ]; then
-    design_format_starts=()
-    # Each read-only mount below the root, which design_mounted weighs against
-    # the read-write ones.
-    design_format_read_only=()
-    design_format_root=$(pwd -P)
-    while read -r _ _ _ _ design_format_point design_format_options _; do
-        design_format_point=${design_format_point//\\040/ }
-        design_format_point=${design_format_point//\\011/$'\t'}
-        design_format_point=${design_format_point//\\012/$'\n'}
-        design_format_point=${design_format_point//\\134/\\}
-        if [[ $design_format_point != "$design_format_root"/* ]]; then
-            continue
-        fi
-        if [[ ,$design_format_options, == *,ro,* ]]; then
-            design_format_read_only+=("./${design_format_point#"$design_format_root"/}")
-        else
-            design_format_starts+=("./${design_format_point#"$design_format_root"/}")
-        fi
-    done <"$DESIGN_MOUNTINFO"
-    if [ ${#design_format_starts[@]} -eq 0 ]; then
-        echo "format: nothing below $design_format_root is mounted read-write" >&2
-        exit 1
-    fi
-fi
-
-# design_mounted PATH: whether the innermost mount holding PATH, from the root,
-# is read-write, so a read-only mount within a read-write one keeps its files
-# out; always so outside a format run.
-design_mounted() {
-    local path=./${1#./} start innermost='' writable=''
-
-    if [ ! -v DESIGN_MOUNTINFO ]; then
-        return 0
-    fi
-    for start in "${design_format_starts[@]}"; do
-        if [[ ($path == "$start" || $path == "$start"/*) &&
-            ${#start} -gt ${#innermost} ]]; then
-            innermost=$start writable=1
-        fi
-    done
-    for start in "${design_format_read_only[@]}"; do
-        if [[ ($path == "$start" || $path == "$start"/*) &&
-            ${#start} -gt ${#innermost} ]]; then
-            innermost=$start writable=''
-        fi
-    done
-    [ -n "$writable" ]
-}
-
-# found FIND-TESTS...: the regular files under the root, or in a format run
-# under each read-write mount, each as ./PATH, matching the tests, less each
-# skip_paths word pruned with all below it; NUL-separated, sorted, each once,
-# since one mount may hold another.
+# found FIND-TESTS...: the regular files under the root matching the tests, each
+# as ./PATH, less each skip_paths word pruned with all below it; NUL-separated,
+# sorted.
 found() {
-    local -a starts=(.) prune=()
+    local -a prune=()
     local word
 
-    if [ -v DESIGN_MOUNTINFO ]; then
-        starts=("${design_format_starts[@]}")
-    fi
     for word in "${skip_paths[@]}"; do
         prune+=(-path "./$word" -o -path "./$word/*" -o)
     done
-    find "${starts[@]}" \( "${prune[@]}" -false \) -prune -o -type f \( "$@" \) \
-        -print0 | LC_ALL=C sort -zu
+    find . \( "${prune[@]}" -false \) -prune -o -type f \( "$@" \) -print0 |
+        LC_ALL=C sort -z
 }
 
 # The files found with no extension whose first line runs $1, or for bash
@@ -321,10 +261,7 @@ design_format() {
         check prettier-svg prettier --write --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
     fi
-    # Where both its outputs reach the host; the palette itself is read from
-    # the image's copy.
-    if [ -e "$palette" ] && design_mounted "${palette%.yml}.json" &&
-        design_mounted "${palette%.yml}.css"; then
+    if [ -e "$palette" ]; then
         echo "$prog: running palette-generate" >&2
         check palette-generate palette_generate
     fi
@@ -379,31 +316,3 @@ for set in shell docker compose make yaml json toml md dotenv python js css \
         fi
     fi
 done
-
-# In a format run, each set, whatever defined it, offers only its files under a
-# read-write mount, and one left with none is dropped, or offers none, so no
-# write is lost.
-if [ -v DESIGN_MOUNTINFO ]; then
-    for set in shell envrc docker compose make yaml yaml_unsorted workflow json \
-        json_ordered toml md dotenv python js css html svg xml references render \
-        ansible; do
-        if defines "${set}_files"; then
-            collect files --may-be-empty "${set}_files"
-            design_mounted_files=()
-            for f in "${files[@]}"; do
-                if design_mounted "$f"; then
-                    design_mounted_files+=("$f")
-                fi
-            done
-            if [ ${#design_mounted_files[@]} -gt 0 ]; then
-                eval "mounted_$set=(\"\${design_mounted_files[@]}\")
-                    ${set}_files() { printf '%s\0' \"\${mounted_${set}[@]}\"; }"
-            elif [ "$set" = workflow ]; then
-                # Read by the runners whether defined or not, so offering none.
-                workflow_files() { :; }
-            else
-                unset -f "${set}_files"
-            fi
-        fi
-    done
-fi

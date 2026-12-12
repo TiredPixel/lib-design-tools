@@ -1,7 +1,6 @@
 ---
 services:
-  # make format writes through these mounts to the tree on the host, and only
-  # under them, which bin/format reads from DESIGN_MOUNTINFO.
+  # make format writes through these mounts to the tree on the host.
   tooling:
     build: &tooling_build
       args:
@@ -9,8 +8,6 @@ services:
         USER_UID: ${DC_UID:-1000}
       context: .
       target: test
-    environment:
-      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     network_mode: none
     profiles:

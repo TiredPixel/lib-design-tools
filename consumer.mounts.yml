@@ -2,8 +2,9 @@
 # A repository taking lib-design-tools copies this file to mounts.yml and lists
 # it after lib/design-tools/consumer.compose.yml in compose.yml's include path.
 # Each entry names a path the repository has, since Compose makes a missing one
-# an empty directory. make format writes only under tooling's read-write mounts,
-# so they name each directory and top-level file it formats, and no make file.
+# an empty directory. make format writes to the tree through tooling's mounts,
+# and what it writes anywhere else stays in the container's copy, so they name
+# each directory and top-level file it formats, and no make file.
 #
 # make lint, make test and make docx read the documents from the image's copy
 # of the tree. Those the image leaves out, or kept outside the repository, are
