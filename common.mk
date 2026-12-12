@@ -98,8 +98,10 @@ dt_commit_version = $(patsubst %-dirty,%,$(shell $(dt_lib)/project/version))
 DOCX_VERSION ?= $(dt_commit_version)
 DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
 DOCX_DRAFT ?=
-# Where make dotx writes to the same folder, its *.dotx are dotx's.
-dt_keep = $(if $(filter $(abspath $(DOCX_OUT)),$(abspath $(DOTX_OUT))),--keep-dotx)
+# Where make dotx writes to the same folder, its *.dotx are dotx's; each folder
+# resolved where it exists, so a link to the other reads as the same.
+dt_where = $(or $(realpath $(1)),$(abspath $(1)))
+dt_keep = $(if $(filter $(call dt_where,$(DOCX_OUT)),$(call dt_where,$(DOTX_OUT))),--keep-dotx)
 ifeq ($(filter docx,$(OWN_TARGETS)),)
 docx:
 	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(dt_commit_version)' ] || $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
