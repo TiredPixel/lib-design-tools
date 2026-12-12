@@ -28,7 +28,7 @@
 # may use.
 # TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:python3 debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
-# TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
+# TRACK LOCK mdformat pypi:mdformat pypi:mdformat-footnote pypi:mdformat-frontmatter pypi:mdformat-gfm pypi:mdformat-gfm-alerts
 # TRACK LOCK npm debian:npm
 # TRACK LOCK wheels debian:python3-pip
 #===============================================================================
@@ -285,8 +285,8 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/yq /usr/local/bin/yq \
         && rm /tmp/yq
 
-# Debian 13's mdformat package carries neither plugin (apt-cache show mdformat,
-# read 2026-11-20).
+# Debian 13's mdformat package carries none of the plugins (apt-cache search
+# mdformat, read 2026-12-12).
 RUN --network=none \
     --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
     --mount=type=bind,from=lock,target=/lock \

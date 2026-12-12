@@ -1,5 +1,6 @@
 """The runners in bin/, run in a repository taking this one."""
 
+import json
 import pathlib
 import socket
 import subprocess
@@ -69,6 +70,21 @@ class FormatTest(Repository):
                 "d.md": "* a\n",
             },
         )
+
+    def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
+        # The image's, which mdformat finds in the tree's parent there.
+        (self.root / ".mdformat.toml").symlink_to("lib/design-tools/.mdformat.toml")
+        document = "A claim.[^1]\n\n> [!NOTE]\n> Read this.\n\n[^1]: A note.\n"
+        self.write("docs/A.md", document)
+        self.assertPasses(self.run_bin("format"))
+        self.assertEqual((self.root / "docs/A.md").read_text(), document)
+        self.assertPasses(self.run_bin("lint"))
+        # As tools/docx-render reads it.
+        result = self.run_command("pandoc", "--from=gfm", "--to=json", "docs/A.md")
+        self.assertPasses(result)
+        claim, alert = json.loads(result.stdout)["blocks"]
+        self.assertEqual(claim["c"][-1]["t"], "Note")
+        self.assertEqual((alert["t"], alert["c"][0][1]), ("Div", ["note"]))
 
 
 class DesignPassTest(Repository):
