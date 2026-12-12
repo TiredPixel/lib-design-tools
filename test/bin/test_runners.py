@@ -1,6 +1,8 @@
 """The runners in bin/, run in a repository taking this one."""
 
+import http.client
 import json
+import os
 import pathlib
 import socket
 import subprocess
@@ -299,6 +301,7 @@ class PreviewTest(Repository):
         server = subprocess.Popen(
             ["lib/design-tools/bin/preview"],
             cwd=self.root,
+            env={**os.environ, "DC_PREVIEW_ALLOWED_HOSTS": "a.test preview.test"},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -320,6 +323,16 @@ class PreviewTest(Repository):
         with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=10) as response:
             self.assertEqual(response.url, "http://127.0.0.1:8080/src/")
             self.assertIn(b"page", response.read())
+        # Names reserved under .test and .invalid; none is looked up, since the request
+        # goes to the address.
+        for host, status in (("preview.test:8080", 200), ("rebound.invalid:8080", 421)):
+            with self.subTest(host=host):
+                connection = http.client.HTTPConnection("127.0.0.1", 8080, timeout=10)
+                self.addCleanup(connection.close)
+                connection.request("GET", "/src/", headers={"Host": host})
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, status)
         # The test container has no network but loopback, so the wildcard bind is read
         # from the kernel's socket table: 0.0.0.0:8080, listening.
         table = pathlib.Path("/proc/net/tcp").read_text().splitlines()[1:]

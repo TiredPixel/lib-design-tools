@@ -11,6 +11,9 @@ source "$dir/lib/shell-common/runner/core"
 
 [ $# -eq 0 ] || usage
 
+# Each name DC_PREVIEW_ALLOWED_HOSTS gives, space-separated, is a host the
+# preview answers to besides localhost and an IP address.
+read -ra hosts <<<"${DC_PREVIEW_ALLOWED_HOSTS-}"
 # shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
 exec "$tools/preview-serve" --address=0.0.0.0 --port=8080 --root="$site_root" \
-    --start=/src/
+    --start=/src/ "${hosts[@]/#/--allow-host=}"
