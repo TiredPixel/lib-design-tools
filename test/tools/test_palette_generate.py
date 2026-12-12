@@ -179,6 +179,13 @@ class PaletteGenerateTest(Workspace):
         css = (self.root / "p.css").read_text(encoding="utf-8")
         self.assertIn("  --x-button-on: #00FF00;\n  --x-button-off: #FF0000;\n", css)
 
+    def test_names_each_key_as_written(self):
+        self.write("p.yml", 'grey:\n  050: "#F7F7F7"\n  40: "#666666"\n')
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        css = (self.root / "p.css").read_text(encoding="utf-8")
+        self.assertIn("  --x-grey-050: #F7F7F7;\n  --x-grey-40: #666666;\n", css)
+
     def test_fails_on_a_string_starting_with_hash_that_is_no_colour(self):
         self.write("p.yml", 'ok: "#000000"\ngroup:\n  - "#12345"\n')
         result = self.generate()

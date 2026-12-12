@@ -21,7 +21,7 @@ TIMESTAMP = "tag:yaml.org,2002:timestamp"
 
 
 class Loader(yaml.SafeLoader):
-    """PyYAML's safe loader, reading booleans and merge keys as YAML 1.2 does.
+    """PyYAML's safe loader, with YAML 1.2's booleans and merges, and keys as written.
 
     YAML 1.1's yes, no, on, off and dates stay strings, since a palette uses them as
     state names and metadata.
@@ -42,6 +42,17 @@ class Loader(yaml.SafeLoader):
                 subs = value.value if isinstance(value, yaml.SequenceNode) else [value]
                 placed += [pair for sub in subs for pair in sub.value]
             node.value = placed + node.value
+
+    def construct_mapping(self, node, deep=False):
+        # A key is only ever a name in the output, so it stays the text written, which
+        # leaves 050 apart from 40, YAML 1.1's octal reading of it.
+        self.flatten_mapping(node)
+        return {
+            key.value
+            if isinstance(key, yaml.ScalarNode)
+            else self.construct_object(key, deep): self.construct_object(value, deep)
+            for key, value in node.value
+        }
 
 
 Loader.yaml_implicit_resolvers = {
