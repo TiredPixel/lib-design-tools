@@ -193,7 +193,7 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
 - The last step, lib-shell-common's *Checking for workflow proposals in CI*, is optional.
-- The branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the token limits stay (*What stays fixed*).
+- The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the token limits stay (*What stays fixed*), as do the `push` branches, the default branch alone, so only it writes the cache later builds take layers from.
 - With no cache image, drop the `cache` job, `make dev` and `.dockerrepo`.
 
 `review.yml` needs its app, environment and ruleset (lib-shell-common's *Setting a repository up*). `make upgrade` re-pins both copies' actions; any other change to either template reaches the repository only when it copies the template again.
