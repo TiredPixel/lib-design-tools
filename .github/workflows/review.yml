@@ -42,7 +42,7 @@ jobs:
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@877f9407206aba32b4d46d6deaedfc5013bcc218
+        uses: TiredPixel/lib-shell-common/github/review@ae31281644ecc0681013ca0cbaff510d4b5672ad
         with:
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
@@ -58,10 +58,15 @@ name: Review
   # this event explicitly (lib-shell-common's README, Setting a repository up).
   pull_request_target:
     types:
+      # Fails the checks on the head, which a pull request opened on it would
+      # otherwise carry.
+      - closed
       # A change of base raises edited, which fails the checks for good: a new
       # pull request is the remedy.
       - edited
       - opened
       - ready_for_review
       - reopened
+      # Also fails the checks on the head the push moved from, which a pull
+      # request opened on it would otherwise carry.
       - synchronize

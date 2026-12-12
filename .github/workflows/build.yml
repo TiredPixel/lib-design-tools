@@ -22,6 +22,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           submodules: recursive
+      # Takes back each tag's annotated object, which actions/checkout can drop
+      # and git describe needs.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        name: Fetch tags
+        run: |
+          lib/shell-common/github/tags-fetch
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -60,6 +67,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           submodules: recursive
+      # As in build.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        name: Fetch tags
+        run: |
+          lib/shell-common/github/tags-fetch
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
