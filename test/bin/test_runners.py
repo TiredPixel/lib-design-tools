@@ -53,11 +53,12 @@ class LintTest(Repository):
 
 
 class FormatTest(Repository):
-    def test_writes_only_under_the_paths_make_bound(self):
+    def test_writes_only_under_the_read_write_mounts(self):
         self.settings("skip_paths+=(src/legacy)\n")
         for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md"):
             self.write(name, "* a\n")
-        self.assertPasses(self.run_bin("format", DESIGN_FORMAT_PATHS="bin docs src"))
+        mountinfo = self.mountinfo(("bin", "rw"), ("docs", "rw"), ("src", "rw"))
+        self.assertPasses(self.run_bin("format", DESIGN_MOUNTINFO=mountinfo))
         self.assertEqual(
             {
                 name: (self.root / name).read_text()
@@ -70,6 +71,15 @@ class FormatTest(Repository):
                 "d.md": "* a\n",
             },
         )
+
+    def test_refuses_a_run_with_nothing_mounted_read_write(self):
+        self.write("docs/a.md", "* a\n")
+        mountinfo = self.mountinfo(("docs", "ro"))
+        self.assertFails(
+            self.run_bin("format", DESIGN_MOUNTINFO=mountinfo),
+            "format: nothing below ",
+        )
+        self.assertEqual((self.root / "docs/a.md").read_text(), "* a\n")
 
     def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
         # The image's, which mdformat finds in the tree's parent there.

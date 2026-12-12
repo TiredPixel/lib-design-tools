@@ -375,6 +375,35 @@ class UsageTest(ReleaseFonts):
         )
 
 
+class MountTest(ReleaseFonts):
+    """DESIGN_MOUNTINFO set, as in the tooling_upgrade service, run from the root."""
+
+    def run_mounted(self, *mounts):
+        """main, beside the root mount and each (PATH, OPTIONS) mount from the root."""
+        mountinfo = self.root / "mountinfo"
+        lines = ["1 0 0:1 / / rw,relatime - overlay overlay rw\n"]
+        for path, options in mounts:
+            point = str((self.root / path).resolve()).replace(" ", "\\040")
+            lines.append(f"2 1 0:2 / {point} {options},relatime - ext4 /dev/root rw\n")
+        mountinfo.write_text("".join(lines))
+        environ = {"DESIGN_MOUNTINFO": str(mountinfo)}
+        with contextlib.chdir(self.root), unittest.mock.patch.dict(os.environ, environ):
+            return self.run_main()
+
+    def test_refuses_a_folder_no_read_write_mount_below_the_root_holds(self):
+        before = self.contents()
+        status, stdout, stderr = self.run_mounted(("fonts", "ro"), ("other 1", "rw"))
+        self.assertEqual((status, stdout), (1, ""))
+        self.assertIn("fonts-upgrade: ", stderr)
+        self.assertIn("is not mounted read-write", stderr)
+        self.assertEqual(self.contents(), before)
+
+    def test_upgrades_a_folder_a_read_write_mount_holds(self):
+        status, _, stderr = self.run_mounted(("fonts", "rw"))
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(self.contents()["RELEASES"], self.releases(NEW).encode())
+
+
 class RefusalTest(ReleaseFonts):
     def write_file(self, name, text):
         (self.directory / name).write_text(text)

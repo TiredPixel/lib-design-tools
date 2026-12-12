@@ -1,6 +1,7 @@
 ---
 services:
-  # make format writes through these mounts to the tree on the host.
+  # make format writes through these mounts to the tree on the host, and only
+  # under them, which bin/format reads from DESIGN_MOUNTINFO.
   tooling:
     build: &tooling_build
       args:
@@ -8,6 +9,8 @@ services:
         USER_UID: ${DC_UID:-1000}
       context: .
       target: test
+    environment:
+      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     network_mode: none
     profiles:
@@ -25,6 +28,7 @@ services:
       - ./consumer.build.yml:/home/x/r/consumer.build.yml
       - ./consumer.compose.yml:/home/x/r/consumer.compose.yml
       - ./consumer.env.example:/home/x/r/consumer.env.example
+      - ./consumer.mounts.yml:/home/x/r/consumer.mounts.yml
       - ./docker-compose.yml:/home/x/r/docker-compose.yml
       - ./ruff.toml:/home/x/r/ruff.toml
       - ./test:/home/x/r/test

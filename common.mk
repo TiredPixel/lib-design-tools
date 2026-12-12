@@ -23,7 +23,6 @@ export DOTX_SOURCES ?= src/*.dotx.yml
 # Read by Compose.
 export DOCKERFILE ?= $(DESIGN_TOOLS)/Dockerfile
 DOCX_OUT ?= dist
-DOCX_RUN_ARGS ?=
 # The key holds the name, which may hold a space; make cannot hold a path that
 # does.
 dt_submodules := $(shell git config -f .gitmodules --get-regexp '\.path$$' | sed 's/^.* //')
@@ -35,23 +34,13 @@ UPGRADE_STEPS ?= $(if $(wildcard src/fonts/families.toml),upgrade-fonts) $(if $(
 # it lists.
 UPGRADE_SUBMODULES ?= $(foreach p,$(dt_submodules),$(if $(wildcard $(p)/.git),$(p)))
 
-# For a target of the repository's own: the settings the image reads, the
-# document roots' binds, and format's binds.
+# For a target of the repository's own: the settings the image reads. Each
+# service's mounts are the repository's mounts.yml's.
 design_env = -e DOCX_ROOTS -e DOTX_OUT -e DOTX_SOURCES
-# A -v for each of $(1) that exists, ending $(2), since Compose makes a missing
-# path an empty directory.
-dt_binds = $(foreach path,$(wildcard $(1)),-v ./$(path):/home/x/r/$(path)$(2))
-design_doc_binds = $(call dt_binds,$(DOCX_ROOTS),:ro) $(DOCX_RUN_ARGS)
-# Every top-level entry Git tracks or would add and the tree holds, less lib, the
-# submodules and links, since Docker binds a link's target, so a write would
-# leave the tree; bin/settings starts its search at each, so no write is lost.
-# Read with -z, since git quotes a name it prints otherwise. A name holding a
-# space, which make cannot bind, stops the listing; / ends one that succeeded,
-# since make ignores the status of $(shell).
-dt_top = $(shell git ls-files -z -co --exclude-standard | while IFS= read -r -d '' p; do p=$${p%%/*}; if [[ $$p == *' '* ]]; then echo "format: make cannot bind a name holding a space: $$p" >&2; exit 1; fi; [ -L "$$p" ] || printf '%s\n' "$$p"; done | LC_ALL=C sort -u && echo /)
-dt_format_paths = $(if $(filter /,$(lastword $(1))),$(wildcard $(filter-out / lib $(dt_submodules),$(1))),$(error format: cannot list the tree's top-level entries))
-dt_format_args = -e DESIGN_FORMAT_PATHS='$(1)' $(call dt_binds,$(1))
-design_format_args = $(call dt_format_args,$(call dt_format_paths,$(dt_top)))
+# Stops a recipe reading documents where the repository still sets
+# DOCX_RUN_ARGS, which nothing passes now; read as the recipe runs, after the
+# repository's own settings.
+dt_doc_mounts = $(if $(DOCX_RUN_ARGS),$(error DOCX_RUN_ARGS: gone; mount each folder it bound read-only under tooling_test in mounts.yml))
 
 # Each .PHONY sits in its guard, so a name in OWN_TARGETS with no rule of the
 # repository's fails rather than does nothing.
@@ -62,18 +51,17 @@ build:
 endif
 ifeq ($(filter format,$(OWN_TARGETS)),)
 format:
-	docker compose --profile test run --rm --build -T $(design_env) $(design_format_args) tooling $(DESIGN_TOOLS)/bin/format
+	docker compose --profile test run --rm --build -T $(design_env) tooling $(DESIGN_TOOLS)/bin/format
 .PHONY: format
 endif
 lint:
-	docker compose --profile test run --rm --build -T $(design_env) $(design_doc_binds) tooling_test $(DESIGN_TOOLS)/bin/lint
+	$(dt_doc_mounts)docker compose --profile test run --rm --build -T $(design_env) tooling_test $(DESIGN_TOOLS)/bin/lint
 test:
-	docker compose --profile test run --rm --build -T $(design_env) $(design_doc_binds) tooling_test $(DESIGN_TOOLS)/bin/test $(TESTS)
+	$(dt_doc_mounts)docker compose --profile test run --rm --build -T $(design_env) tooling_test $(DESIGN_TOOLS)/bin/test $(TESTS)
 .PHONY: lint test
-# The tree as built, src bound read-only over it so an edit shows on a reload.
 ifeq ($(filter preview,$(OWN_TARGETS)),)
 preview:
-	docker compose --profile preview run --rm --build --service-ports $(call dt_binds,src,:ro) preview
+	docker compose --profile preview run --rm --build --service-ports preview
 .PHONY: preview
 endif
 # The per-branch .dev image CI caches and pushes, under .dockerrepo's name.
@@ -106,7 +94,7 @@ ifeq ($(filter docx,$(OWN_TARGETS)),)
 docx:
 	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(dt_commit_version)' ] || $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
 	mkdir -p tmp && docker compose --profile test build tooling_test
-	docker compose --profile test run --rm -T $(design_env) $(design_doc_binds) tooling_test $(DESIGN_TOOLS)/bin/build-docx --version '$(if $(DOCX_DRAFT),,$(DOCX_VERSION))' --date '$(if $(DOCX_DRAFT),,$(DOCX_DATE))' > tmp/docx.partial
+	$(dt_doc_mounts)docker compose --profile test run --rm -T $(design_env) tooling_test $(DESIGN_TOOLS)/bin/build-docx --version '$(if $(DOCX_DRAFT),,$(DOCX_VERSION))' --date '$(if $(DOCX_DRAFT),,$(DOCX_DATE))' > tmp/docx.partial
 	$(DESIGN_TOOLS)/bin/build-docx --extract '$(DOCX_OUT)' $(dt_keep) < tmp/docx.partial && rm tmp/docx.partial
 .PHONY: docx
 endif
@@ -122,7 +110,7 @@ endif
 # Adds what it writes, since upgrade-commit commits only tracked files.
 ifeq ($(filter upgrade-fonts,$(OWN_TARGETS)),)
 upgrade-fonts:
-	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN $(call dt_binds,src/fonts) tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts
+	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts
 	git add -A -- src/fonts
 .PHONY: upgrade-fonts
 endif

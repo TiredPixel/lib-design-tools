@@ -1,11 +1,11 @@
 ---
 # Included by a repository's compose.yml with project_directory: ., so every
 # path here, and .env, is that repository's. common.mk exports DESIGN_TOOLS and
-# DOCKERFILE, and binds each path a run needs with run -v, since Compose makes a
-# missing one an empty directory. A repository changes a service through an
-# override file listed in its include after this one. The fallbacks below repeat
-# common.mk's defaults only so docker compose config -q, which lint runs outside
-# make, resolves this file.
+# DOCKERFILE. The repository mounts what each service needs, and changes a
+# service, through files listed in its include after this one: mounts.yml, from
+# consumer.mounts.yml, and any override. The fallbacks below repeat common.mk's
+# defaults only so docker compose config -q, which lint runs outside make,
+# resolves this file.
 services:
   preview:
     build: &build
@@ -24,16 +24,19 @@ services:
       - ${DC_PREVIEW_HOST:-127.0.0.1}:${DC_PREVIEW_PORT:-0}:8080
     profiles:
       - preview
-  # make format binds what bin/format writes.
+  # bin/format writes only under the read-write mounts mounts.yml gives it,
+  # which it reads from this file.
   tooling:
     build: *build
+    environment:
+      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     network_mode: none
     profiles:
       - test
     user: ${DC_BIND_USER:-}
-  # No mount, so what a run checks cannot change under it, save the document
-  # roots make binds read-only.
+  # No mount, so what a run checks cannot change under it, save documents the
+  # image leaves out, which mounts.yml mounts read-only.
   tooling_test:
     build: *build
     environment:
@@ -45,8 +48,12 @@ services:
     profiles:
       - test
   # A network, since a project's version mover fetches its releases.
+  # fonts-upgrade refuses a folder outside the read-write mounts mounts.yml
+  # gives it, which it reads from this file.
   tooling_upgrade:
     build: *build
+    environment:
+      DESIGN_MOUNTINFO: /proc/self/mountinfo
     init: true
     profiles:
       - test
