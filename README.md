@@ -187,7 +187,6 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 `build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, renders and uploads the documents, and checks no workflow proposal is left in `.github/workflows.new/`; its `cache` job pushes the `.dev` image on a person's push to a branch. In the copy:
 
-- The token steps name the owner and the private repositories the checkout reads, as lib-shell-common's *Checking out private submodules in CI* gives. With no private submodule, drop both token steps, both checkouts' `token` lines and the `create-github-app-token` `# TRACK USES` line, which would otherwise match nothing and stop `make upgrade`.
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
 - The last step, lib-shell-common's *Checking for workflow proposals in CI*, is optional.
 - The branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the token limits stay (*What stays fixed*).

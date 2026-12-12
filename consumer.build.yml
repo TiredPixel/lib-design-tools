@@ -1,19 +1,15 @@
 ---
 # TRACK USES actions/checkout@v7
-# TRACK USES actions/create-github-app-token@v3
 # TRACK USES actions/upload-artifact@v7
 # TRACK USES docker/login-action@v4
 # A repository taking lib-design-tools copies this file to
-# .github/workflows/build.yml. Each token step names the owner and the private
-# repositories the checkout reads; a repository with none drops the token steps,
-# the checkouts' token lines and the create-github-app-token TRACK line, which
-# would otherwise match nothing and stop make upgrade. One rendering no
-# documents drops the Render and Upload steps and the upload-artifact TRACK
-# line. The upload paths follow DOCX_OUT and DOTX_OUT, and the lib/design-tools
-# paths the submodule. The branches, runner, timeouts, LFS and upload may be
-# edited, and the last build step dropped; each job's permissions,
-# persist-credentials: false and the cache job's if: are the token's limits and
-# stay as they are.
+# .github/workflows/build.yml. One rendering no documents drops the Render and
+# Upload steps and the upload-artifact TRACK line, which would otherwise match
+# nothing and stop make upgrade. The upload paths follow DOCX_OUT and DOTX_OUT,
+# and the lib/design-tools paths the submodule. The branches, runner, timeouts,
+# LFS and upload may be edited, and the last build step dropped; each job's
+# permissions, persist-credentials: false and the cache job's if: are the
+# token's limits and stay as they are.
 concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,18 +23,6 @@ jobs:
       packages: read
     runs-on: ubuntu-latest
     steps:
-      - id: submodules-token
-        name: Mint submodules token
-        # A full commit SHA cannot be wrapped.
-        # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        with:
-          client-id: ${{ vars.SUBMODULES_APP_CLIENT_ID }}
-          owner: OWNER
-          permission-contents: read
-          private-key: ${{ secrets.SUBMODULES_APP_PRIVATE_KEY }}
-          repositories: |
-            SUBMODULE_REPO
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,7 +31,6 @@ jobs:
           lfs: true
           persist-credentials: false
           submodules: recursive
-          token: ${{ steps.submodules-token.outputs.token }}
       # Takes back each tag's annotated object, which actions/checkout can drop
       # and git describe needs.
       - env:
@@ -101,25 +84,12 @@ jobs:
       packages: write
     runs-on: ubuntu-latest
     steps:
-      - id: submodules-token
-        name: Mint submodules token
-        # A full commit SHA cannot be wrapped.
-        # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
-        with:
-          client-id: ${{ vars.SUBMODULES_APP_CLIENT_ID }}
-          owner: OWNER
-          permission-contents: read
-          private-key: ${{ secrets.SUBMODULES_APP_PRIVATE_KEY }}
-          repositories: |
-            SUBMODULE_REPO
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
           submodules: recursive
-          token: ${{ steps.submodules-token.outputs.token }}
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
