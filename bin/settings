@@ -50,14 +50,21 @@ test_dir='test'
 # since it would write nothing the host sees.
 if [ -v DESIGN_MOUNTINFO ]; then
     design_format_starts=()
+    # Each read-only mount below the root, which design_mounted weighs against
+    # the read-write ones.
+    design_format_read_only=()
     design_format_root=$(pwd -P)
     while read -r _ _ _ _ design_format_point design_format_options _; do
         design_format_point=${design_format_point//\\040/ }
         design_format_point=${design_format_point//\\011/$'\t'}
         design_format_point=${design_format_point//\\012/$'\n'}
         design_format_point=${design_format_point//\\134/\\}
-        if [[ $design_format_point == "$design_format_root"/* &&
-            ,$design_format_options, != *,ro,* ]]; then
+        if [[ $design_format_point != "$design_format_root"/* ]]; then
+            continue
+        fi
+        if [[ ,$design_format_options, == *,ro,* ]]; then
+            design_format_read_only+=("./${design_format_point#"$design_format_root"/}")
+        else
             design_format_starts+=("./${design_format_point#"$design_format_root"/}")
         fi
     done <"$DESIGN_MOUNTINFO"
@@ -67,20 +74,28 @@ if [ -v DESIGN_MOUNTINFO ]; then
     fi
 fi
 
-# design_mounted PATH: whether PATH, from the root, lies under a read-write
-# mount, always so outside a format run.
+# design_mounted PATH: whether the innermost mount holding PATH, from the root,
+# is read-write, so a read-only mount within a read-write one keeps its files
+# out; always so outside a format run.
 design_mounted() {
-    local path=./${1#./} start
+    local path=./${1#./} start innermost='' writable=''
 
     if [ ! -v DESIGN_MOUNTINFO ]; then
         return 0
     fi
     for start in "${design_format_starts[@]}"; do
-        if [[ $path == "$start" || $path == "$start"/* ]]; then
-            return 0
+        if [[ ($path == "$start" || $path == "$start"/*) &&
+            ${#start} -gt ${#innermost} ]]; then
+            innermost=$start writable=1
         fi
     done
-    return 1
+    for start in "${design_format_read_only[@]}"; do
+        if [[ ($path == "$start" || $path == "$start"/*) &&
+            ${#start} -gt ${#innermost} ]]; then
+            innermost=$start writable=''
+        fi
+    done
+    [ -n "$writable" ]
 }
 
 # found FIND-TESTS...: the regular files under the root, or in a format run
@@ -306,7 +321,10 @@ design_format() {
         check prettier-svg prettier --write --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
     fi
-    if [ -e "$palette" ] && design_mounted "$palette"; then
+    # Where both its outputs reach the host; the palette itself is read from
+    # the image's copy.
+    if [ -e "$palette" ] && design_mounted "${palette%.yml}.json" &&
+        design_mounted "${palette%.yml}.css"; then
         echo "$prog: running palette-generate" >&2
         check palette-generate palette_generate
     fi

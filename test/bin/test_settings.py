@@ -190,6 +190,16 @@ class SetsTest(Repository):
             ],
         )
 
+    def test_the_innermost_mount_decides_whether_a_file_is_taken(self):
+        self.tree({"src/a.md": "", "src/vendor/b.md": "", "src/vendor/new/c.md": ""})
+        mountinfo = self.mountinfo(
+            ("src", "rw"), ("src/vendor", "ro"), ("src/vendor/new", "rw")
+        )
+        self.assertEqual(
+            self.sets(DESIGN_MOUNTINFO=mountinfo)["md"],
+            ["./src/a.md", "./src/vendor/new/c.md"],
+        )
+
     def test_a_format_run_drops_each_set_s_files_outside_the_mounts(self):
         self.tree({".github/workflows/a.yml": "", "docs/b.md": ""})
         self.assertNotIn(

@@ -121,6 +121,25 @@ class DesignPassTest(Repository):
             "stale against src/palette/palette.yml",
         )
 
+    def test_a_format_run_generates_the_palette_only_where_its_outputs_are_mounted(
+        self,
+    ):
+        self.write("src/palette/palette.yml", '---\na: "#000000"\n')
+        for mounts in (
+            [("src/palette/palette.yml", "rw")],
+            [("src", "rw"), ("src/palette/palette.css", "ro")],
+        ):
+            result = self.run_bin("format", DESIGN_MOUNTINFO=self.mountinfo(*mounts))
+            self.assertPasses(result)
+            self.assertNotIn("palette-generate", result.stderr)
+            self.assertFalse((self.root / "src/palette/palette.css").exists())
+        result = self.run_bin(
+            "format", DESIGN_MOUNTINFO=self.mountinfo(("src/palette", "rw"))
+        )
+        self.assertPasses(result)
+        self.assertIn("running palette-generate", result.stderr)
+        self.assertTrue((self.root / "src/palette/palette.css").exists())
+
     def test_a_moved_palette(self):
         self.settings(consumer.READ_BY_RUNNERS + "palette=design/colours.yml\n")
         self.write("design/colours.yml", '---\na: "#000000"\n')
