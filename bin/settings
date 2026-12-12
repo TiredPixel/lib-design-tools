@@ -42,30 +42,18 @@ site_root=.
 # shellcheck disable=SC2034 # Read by bin/test.
 test_dir='test'
 
-# found FIND-TESTS...: the regular files under the root, or in a format run
-# under each DESIGN_FORMAT_PATHS word make bound, each as ./PATH, matching the
-# tests, less each skip_paths word pruned with all below it; NUL-separated,
+# found FIND-TESTS...: the regular files under the root matching the tests, each
+# as ./PATH, less each skip_paths word pruned with all below it; NUL-separated,
 # sorted.
 found() {
-    local -a starts=(.) words prune=()
+    local -a prune=()
     local word
 
-    if [ -v DESIGN_FORMAT_PATHS ]; then
-        starts=()
-        read -ra words <<<"$DESIGN_FORMAT_PATHS"
-        for word in "${words[@]}"; do
-            starts+=("./$word")
-        done
-        # find given no start point would search the root.
-        if [ ${#starts[@]} -eq 0 ]; then
-            return
-        fi
-    fi
     for word in "${skip_paths[@]}"; do
         prune+=(-path "./$word" -o -path "./$word/*" -o)
     done
-    find "${starts[@]}" \( "${prune[@]}" -false \) -prune -o -type f \( "$@" \) \
-        -print0 | LC_ALL=C sort -z
+    find . \( "${prune[@]}" -false \) -prune -o -type f \( "$@" \) -print0 |
+        LC_ALL=C sort -z
 }
 
 # The files found with no extension whose first line runs $1, or for bash

@@ -53,11 +53,11 @@ class LintTest(Repository):
 
 
 class FormatTest(Repository):
-    def test_writes_only_under_the_paths_make_bound(self):
+    def test_writes_the_tree_less_skip_paths(self):
         self.settings("skip_paths+=(src/legacy)\n")
         for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md"):
             self.write(name, "* a\n")
-        self.assertPasses(self.run_bin("format", DESIGN_FORMAT_PATHS="bin docs src"))
+        self.assertPasses(self.run_bin("format"))
         self.assertEqual(
             {
                 name: (self.root / name).read_text()
@@ -67,7 +67,7 @@ class FormatTest(Repository):
                 "docs/a.md": "- a\n",
                 "src/b.md": "- a\n",
                 "src/legacy/c.md": "* a\n",
-                "d.md": "* a\n",
+                "d.md": "- a\n",
             },
         )
 

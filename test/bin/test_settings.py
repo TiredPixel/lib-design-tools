@@ -153,15 +153,6 @@ class SetsTest(Repository):
         self.assertEqual(sets["json"], ["./src/palette/palette.json"])
         self.assertEqual(sets["css"], ["./src/palette/palette.css"])
 
-    def test_a_format_run_takes_only_the_paths_make_bound(self):
-        self.settings("skip_paths+=(src/legacy)\n")
-        self.tree({"docs/a.md": "", "src/b.md": "", "src/legacy/c.md": "", "d.md": ""})
-        self.assertEqual(
-            self.sets(DESIGN_FORMAT_PATHS="docs src")["md"],
-            ["./docs/a.md", "./src/b.md"],
-        )
-        self.assertEqual(self.sets(DESIGN_FORMAT_PATHS=""), {})
-
     def test_settings_reached_through_a_link(self):
         self.write("conf/settings", consumer.SETTINGS_HEAD + "skip_paths+=(vendor)\n")
         (self.root / "bin").mkdir()

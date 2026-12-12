@@ -25,6 +25,7 @@ services:
       - ./consumer.build.yml:/home/x/r/consumer.build.yml
       - ./consumer.compose.yml:/home/x/r/consumer.compose.yml
       - ./consumer.env.example:/home/x/r/consumer.env.example
+      - ./consumer.mounts.yml:/home/x/r/consumer.mounts.yml
       - ./docker-compose.yml:/home/x/r/docker-compose.yml
       - ./ruff.toml:/home/x/r/ruff.toml
       - ./test:/home/x/r/test

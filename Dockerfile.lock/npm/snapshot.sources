@@ -6,7 +6,7 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
 Check-Valid-Until: no
 
 Types: deb
-URIs: https://snapshot.debian.org/archive/debian-security/20261211T234509Z
+URIs: https://snapshot.debian.org/archive/debian-security/20261212T095731Z
 Suites: trixie-security
 Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
