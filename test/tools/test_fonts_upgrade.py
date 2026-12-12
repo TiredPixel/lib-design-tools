@@ -436,6 +436,24 @@ class RefusalTest(ReleaseFonts):
             "b.zip:b/webfont/ExampleSansMono-Bold.woff2"
         )
 
+    def test_shows_a_member_named_with_control_characters_escaped(self):
+        self.github.release(
+            MONO,
+            "v1.100",
+            {
+                "a.zip": (archive({"webfont/ExampleSansMono-Bold.woff2": b"a"}), None),
+                "b.zip": (
+                    archive(
+                        {"\x1b]52;c;eA==\x07/webfont/ExampleSansMono-Bold.woff2": b"b"}
+                    ),
+                    None,
+                ),
+            },
+        )
+        self.assert_refused(
+            "b.zip:\\x1b]52;c;eA==\\x07/webfont/ExampleSansMono-Bold.woff2"
+        )
+
     def test_licence_twice_in_the_release(self):
         self.github.release(
             SANS,

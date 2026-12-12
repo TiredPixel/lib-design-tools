@@ -38,6 +38,7 @@ import urllib.request
 import warnings
 import zipfile
 
+import cli
 from design_fonts import FAMILIES, FONT_SUFFIXES, RELEASES, SUMS, listed_names
 
 PROGRAM = "fonts-upgrade"
@@ -271,7 +272,8 @@ def upgrade(directory, fetch):
             else:
                 pins[key] = newest_commit(fetch, family.repository, family.path)
                 what = "the newest commit touching it"
-            print(f"{PROGRAM}: {key} {pins[key]}: {what}", file=sys.stderr)
+            pinned = cli.escaped(f"{PROGRAM}: {key} {pins[key]}: {what}")
+            print(pinned, file=sys.stderr)
         if family.path is None:
             files = release_files(fetch, family, family_names, pins[key], archives[key])
         else:
@@ -304,7 +306,7 @@ def main(argv, fetch=fetch):
     try:
         moves = upgrade(pathlib.Path(argv[0]), fetch)
     except Refusal as refusal:
-        print(f"{PROGRAM}: {refusal}", file=sys.stderr)
+        print(cli.escaped(f"{PROGRAM}: {refusal}"), file=sys.stderr)
         return 1
     for move in moves:
         print(move)

@@ -599,6 +599,16 @@ class TestSidecar(Case):
         )
         self.assertEqual(self.calls("pandoc"), [])
 
+    def test_shows_a_key_with_control_characters_escaped(self):
+        src = self.document("docs", title="Guide")
+        meta = pathlib.PurePath(src).with_suffix(".yml")
+        self.write(f"repo/{meta}", 'title: Guide\nlang: en\n"\\e]52;c;eA==\\a": x\n')
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f"docx-render: {meta}: \\x1b]52;c;eA==\\x07: no such key\n"),
+        )
+
     def test_refuses_a_name_other_than_category_and_title(self):
         src = self.document("docs", category="Example", title="Guide", name="Guide")
         result = self.docx()

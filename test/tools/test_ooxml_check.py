@@ -619,6 +619,18 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             ),
         )
 
+    def test_a_font_named_with_control_characters_is_shown_escaped(self):
+        fonts = self.fonts()
+        (fonts / "\x1b]52;c;eA==\x07.ttf").write_bytes(b"junk")
+        status, lines = self.check("--fonts", fonts, self.package())
+        self.assertEqual(status, 1)
+        self.assertTrue(
+            lines[0].startswith(
+                f"ooxml-check: {fonts}/\\x1b]52;c;eA==\\x07.ttf: not a TrueType font"
+            ),
+            lines[0],
+        )
+
     def test_a_font_that_is_not_truetype(self):
         fonts = self.fonts()
         (fonts / "B.ttf").write_bytes(b"junk")

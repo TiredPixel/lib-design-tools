@@ -462,7 +462,7 @@ def main(argv=None):
         faces = None if arguments.fonts is None else shipped_faces(arguments.fonts)
     except Unreadable as error:
         # The faces are left unchecked rather than checked against too few.
-        print(f"ooxml-check: {error}", file=sys.stderr)
+        print(cli.escaped(f"ooxml-check: {error}"), file=sys.stderr)
         failures += 1
         faces = None
     for path in arguments.templates:
