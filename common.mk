@@ -152,7 +152,7 @@ upgrade-post:
 # write.
 upgrade-check:
 	test -e tmp/upgrading
-	$(if $(dt_locks),! git ls-files -o --exclude-standard -- $(dt_locks) | grep -Ev '\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt)$$')
+	$(if $(dt_locks),! git ls-files -o --exclude-standard -- $(dt_locks) | grep -Ev '\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt|amd64|arm64|snapshot\.sources|fedora\.repo)$$')
 upgrade-commit:
 	$(if $(dt_locks),git add -A -- $(dt_locks))
 	git diff --quiet HEAD || git commit -a -m 'Upgrade pins'
