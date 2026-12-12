@@ -99,7 +99,11 @@ def transform(document, character_styles, root):
         if tag in ATTRIBUTED and (identifier := node["c"][ATTRIBUTED[tag]][0]):
             ids.add(identifier)
         if tag == "Link":
-            targets.append(node["c"][2][0])
+            target = node["c"][2][0]
+            if target.startswith("#"):
+                # A browser decodes a fragment; Word matches a bookmark as written.
+                target = node["c"][2][0] = "#" + urllib.parse.unquote(target[1:])
+            targets.append(target)
         if tag == "Note":
             # Its text is styled as a story of its own, bearing on nothing around.
             return {k: walk(v, frozenset())[0] for k, v in node.items()}, frozenset()

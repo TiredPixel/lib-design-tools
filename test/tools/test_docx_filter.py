@@ -204,6 +204,15 @@ class TestLinks(temp_tree.TempTreeTestCase):
         )
         self.assertEqual(self.missing(para), ["c.md#part"])
 
+    def test_decodes_a_link_to_an_id(self):
+        heading = element("Header", 1, ["café", [], []], [WORD])
+        para = element("Para", link(WORD, target="#caf%C3%A9"))
+        document, _, missing = docx_filter.transform(
+            [heading, para], character_styles=True, root=self.root
+        )
+        self.assertEqual(missing, [])
+        self.assertEqual(document[1]["c"][0]["c"][2][0], "#café")
+
     def test_passes_a_link_to_an_id_a_span_carries_or_a_url(self):
         anchor = {"t": "Span", "c": [["here", [], []], [WORD]]}
         para = element(
