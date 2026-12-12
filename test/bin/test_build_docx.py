@@ -1,8 +1,8 @@
 """bin/build-docx, run as another repository runs it, and the render end to end.
 
-It runs from the root of a fabricated repository whose lib/design-tools links to this
-one, whose bin/build-docx links to the runner through it, and whose bin/settings names
-docx_args, as a repository taking this one has them.
+It runs as lib/design-tools/bin/build-docx from the root of a fabricated repository
+whose lib/design-tools links to this one and whose bin/settings sets docx_templates and
+docx_render_args, with common.mk's defaults in the environment.
 """
 
 import io
@@ -15,19 +15,21 @@ import zipfile
 
 import consumer
 import docx_fixture
-import tools_loader
 from child import WAIT_S
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 DC = "{http://purl.org/dc/elements/1.1/}"
+DCTERMS = "{http://purl.org/dc/terms/}"
 
 VERSION = ("--version", "1.2", "--date", "2026-09-04")
 USAGE = (
     b"Usage: build-docx --version VERSION --date DATE [NAME] > TAR\n"
-    b"       build-docx --extract DIR < TAR\n"
+    b"       build-docx --extract DIR [--keep-dotx] < TAR\n"
+    b"       build-docx --check-tree DIR [--keep-dotx]\n"
 )
+SETTINGS = "docx_templates() {\n    printf '%s\\0' Template.dotx\n}\n"
 
 # The character styles --character-styles needs, which pandoc's reference document
 # lacks.
@@ -113,21 +115,15 @@ Bullets in numbers.
 
 
 class Repository(consumer.ConsumerTestCase):
-    RUNNERS = ("build-docx",)
-
     def setUp(self):
         super().setUp()
-        self.settings(
-            "docx_args() {\n"
-            "    printf '%s\\0' --template Template.dotx --root docs\n"
-            "}\n"
-        )
+        self.settings(SETTINGS + "docx_render_args=()\n")
 
     def build(self, *args, **env):
         return subprocess.run(
-            ["bin/build-docx", *args],
+            ["lib/design-tools/bin/build-docx", *args],
             cwd=self.root,
-            env={**os.environ, **env},
+            env={**os.environ, **consumer.MAKE_ENV, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -176,13 +172,60 @@ class RunnerTest(Repository):
             (1, b"", b"docx-render: no documents under: docs\n"),
         )
 
-    def test_refuses_a_repository_naming_no_docx_args(self):
-        self.settings("")
-        result = self.build(*VERSION)
+    def test_refuses_a_run_with_no_docx_roots(self):
+        env = {**os.environ, **consumer.MAKE_ENV}
+        del env["DOCX_ROOTS"]
+        result = subprocess.run(
+            ["lib/design-tools/bin/build-docx", *VERSION],
+            cwd=self.root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=WAIT_S,
+        )
         self.assertEqual((result.returncode, result.stdout), (1, b""))
-        self.assertIn(
-            b"build-docx: bin/settings: docx_args failed",
-            result.stderr.splitlines()[-1],
+        self.assertIn(b"DOCX_ROOTS: unbound variable", result.stderr)
+
+    def test_hands_on_each_root_globbed_in_order(self):
+        """Each empty, so docx-render names them all as it refuses to render none."""
+        for root in ("docs", "beta/docs", "alpha/docs", "gamma"):
+            (self.root / root).mkdir(parents=True)
+        result = self.build(*VERSION, DOCX_ROOTS="docs */docs gamma")
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                b"docx-render: no documents under: docs alpha/docs beta/docs gamma\n",
+            ),
+        )
+
+    def test_refuses_a_glob_matching_nothing(self):
+        (self.root / "docs").mkdir()
+        result = self.build(*VERSION, DOCX_ROOTS="docs */docs")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(b"no match: */docs", result.stderr)
+
+    def test_hands_on_each_template_and_the_render_args(self):
+        """A document naming a template not found, which docx-render lists."""
+        self.settings(
+            "docx_templates() {\n    printf '%s\\0' House.dotx lib/x/Letter.dotx\n}\n"
+            "docx_render_args=(--lang en)\n"
+        )
+        self.write("docs/Guide.md", "# Guide\n")
+        self.write("docs/Guide.yml", "title: Guide\ntemplate: Other\n")
+        result = self.build(*VERSION)
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                (
+                    b"docx-render: docs/Guide.yml: template: Other, not one of House, "
+                    b"Letter\n"
+                ),
+            ),
         )
 
     def test_hands_the_name_on_and_writes_nothing_where_the_render_fails(self):
@@ -206,22 +249,24 @@ def archive(members):
     return out.getvalue()
 
 
+# The documents ExtractTest starts with, as a refusal leaves them.
+KEPT = {"Guide.docx": b"old guide", "Renamed.docx": b"old renamed"}
+
+
 class ExtractTest(Repository):
     """--extract, run on the host, putting a rendered set in place of the last."""
 
     UNPACKED = b"build-docx: unpacked into dist\n"
-    REFUSED = (
-        b"build-docx: no complete set of documents on stdin; dist is left as it was\n"
-    )
+    REFUSED = b"build-docx: no complete set of files on stdin; dist is left as it was\n"
 
     def setUp(self):
         super().setUp()
-        self.write("dist/Guide.docx", b"old guide")
-        self.write("dist/Renamed.docx", b"old renamed")
+        for name, data in KEPT.items():
+            self.write(f"dist/{name}", data)
 
     def extract(self, data, *args):
         return subprocess.run(
-            ["bin/build-docx", *(args or ("--extract", "dist"))],
+            ["lib/design-tools/bin/build-docx", *(args or ("--extract", "dist"))],
             cwd=self.root,
             input=data,
             capture_output=True,
@@ -255,7 +300,95 @@ class ExtractTest(Repository):
             {"Guide.docx": b"new guide", "New.docx": b"new", ".NET.docx": b"dot"},
         )
 
+    def test_replaces_the_top_level_templates_too(self):
+        self.write("dist/Old.dotx", b"old template")
+        result = self.extract(
+            archive({"Guide.docx": b"new guide", "House.dotx": b"new template"})
+        )
+        self.assert_unpacked(result)
+        self.assertEqual(
+            self.tree(self.root / "dist"),
+            {"Guide.docx": b"new guide", "House.dotx": b"new template"},
+        )
+
+    def test_leaves_the_templates_where_asked(self):
+        """As where make dotx builds templates into the same folder."""
+        self.write("dist/House.dotx", b"built template")
+        result = self.extract(
+            archive({"Guide.docx": b"new guide"}), "--extract", "dist", "--keep-dotx"
+        )
+        self.assert_unpacked(result)
+        self.assertEqual(
+            self.tree(self.root / "dist"),
+            {"Guide.docx": b"new guide", "House.dotx": b"built template"},
+        )
+
+    def test_refuses_a_template_where_it_leaves_them(self):
+        result = self.extract(
+            archive({"Guide.docx": b"new guide", "House.dotx": b"new template"}),
+            "--extract",
+            "dist",
+            "--keep-dotx",
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                (
+                    b"build-docx: House.dotx matches none of *.docx; a kind: template "
+                    b"document renders one, which make dotx owns in this folder; set "
+                    b"DOCX_OUT apart from DOTX_OUT; dist is left as it was\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.tree(self.root / "dist"), KEPT)
+
+    def test_refuses_a_file_it_does_not_own(self):
+        result = self.extract(archive({"Guide.docx": b"new", "notes.txt": b"new"}))
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                (
+                    b"build-docx: notes.txt matches none of *.docx *.dotx; dist is "
+                    b"left as it was\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.tree(self.root / "dist"), KEPT)
+
+    def test_adds_removing_nothing_where_asked(self):
+        """As bin/build-dotx's --add, which also sources bin/extract."""
+        self.write("dist/House.dotx", b"old house")
+        self.write("dist/Letter.dotx", b"old letter")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                (
+                    "prog=build-dotx; source lib/design-tools/bin/extract; "
+                    "extract --add dist '*.dotx'"
+                ),
+            ],
+            cwd=self.root,
+            input=archive({"House.dotx": b"new house"}),
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (0, b"", b"build-dotx: unpacked into dist\n"),
+        )
+        self.assertEqual(
+            self.tree(self.root / "dist"),
+            {**KEPT, "House.dotx": b"new house", "Letter.dotx": b"old letter"},
+        )
+
     def test_leaves_every_other_file(self):
+        self.write("dist/README.md", b"readme")
         self.write("dist/notes.txt", b"notes")
         self.write("dist/old/Guide.docx", b"kept")
         result = self.extract(archive({"Guide.docx": b"new guide"}))
@@ -264,6 +397,7 @@ class ExtractTest(Repository):
             self.tree(self.root / "dist"),
             {
                 "Guide.docx": b"new guide",
+                "README.md": b"readme",
                 "notes.txt": b"notes",
                 "old": None,
                 "old/Guide.docx": b"kept",
@@ -359,7 +493,6 @@ class ExtractTest(Repository):
             # once the first member is unpacked and the archive has ended.
             "a damaged header": damaged,
             "a subdirectory": archive({"sub/Guide.docx": b"new"}),
-            "not a document": archive({"Guide.docx": b"new", "notes.txt": b"new"}),
             "no document": archive({}),
         }
         for case, data in cases.items():
@@ -369,18 +502,18 @@ class ExtractTest(Repository):
                     (result.returncode, result.stdout), (1, b""), result.stderr
                 )
                 self.assertTrue(result.stderr.endswith(self.REFUSED), result.stderr)
-                self.assertEqual(
-                    self.tree(self.root / "dist"),
-                    {"Guide.docx": b"old guide", "Renamed.docx": b"old renamed"},
-                )
+                self.assertEqual(self.tree(self.root / "dist"), KEPT)
 
     def test_refuses_a_malformed_command_line(self):
         for args in (
             ["--extract"],
             ["--extract", ""],
             ["--extract", "dist", "dist"],
+            ["--extract", "dist", "--keep-dotx", "--keep-dotx"],
             ["--extract", "dist", *VERSION],
             [*VERSION, "--extract", "dist"],
+            ["--check-tree"],
+            ["--check-tree", "dist", "--add"],
         ):
             with self.subTest(args):
                 result = self.extract(archive({"Guide.docx": b"new"}), *args)
@@ -388,10 +521,96 @@ class ExtractTest(Repository):
                     (result.returncode, result.stdout, result.stderr),
                     (2, b"", USAGE),
                 )
-                self.assertEqual(
-                    self.tree(self.root / "dist"),
-                    {"Guide.docx": b"old guide", "Renamed.docx": b"old renamed"},
-                )
+                self.assertEqual(self.tree(self.root / "dist"), KEPT)
+
+
+class CheckTreeTest(Repository):
+    """--check-tree, run on the host before a stamped render."""
+
+    HINT = (
+        "build-docx: the tree has changes; commit them, stamp another version with "
+        "make docx DOCX_VERSION=VERSION, or render a draft with make docx "
+        "DOCX_DRAFT=1\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.write("dist/Guide.docx", b"guide")
+        self.write("dist/House.dotx", b"house")
+        self.write("Root.docx", b"root")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "Start")
+
+    def git(self, *args):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=example@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=self.root,
+            check=True,
+            timeout=WAIT_S,
+        )
+
+    def check(self, *args):
+        return subprocess.run(
+            ["lib/design-tools/bin/build-docx", "--check-tree", *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=WAIT_S,
+        )
+
+    def test_passes_a_clean_tree(self):
+        result = self.check("dist")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_passes_a_change_in_what_extract_owns(self):
+        self.write("dist/Guide.docx", b"new guide")
+        self.write("dist/New.docx", b"new")
+        self.write("dist/House.dotx", b"new house")
+        result = self.check("dist")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    def test_refuses_any_other_change_listing_it(self):
+        self.write("dist/README.md", "new\n")
+        self.write("dist/sub/Guide.docx", b"deeper")
+        result = self.check("dist")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "?? dist/README.md\n?? dist/sub/\n" + self.HINT),
+        )
+
+    def test_refuses_a_changed_template_where_it_leaves_them(self):
+        self.write("dist/Guide.docx", b"new guide")
+        self.write("dist/House.dotx", b"new house")
+        result = self.check("dist", "--keep-dotx")
+        self.assertEqual(
+            (result.returncode, result.stderr), (1, " M dist/House.dotx\n" + self.HINT)
+        )
+
+    def test_takes_the_root_as_the_folder(self):
+        self.write("Root.docx", b"new root")
+        self.write("dist/Guide.docx", b"new guide")
+        result = self.check(".")
+        self.assertEqual(
+            (result.returncode, result.stderr), (1, " M dist/Guide.docx\n" + self.HINT)
+        )
+
+    def test_refuses_every_change_for_a_folder_outside_the_tree(self):
+        self.write("dist/Guide.docx", b"new guide")
+        result = self.check("../elsewhere")
+        self.assertEqual(
+            (result.returncode, result.stderr), (1, " M dist/Guide.docx\n" + self.HINT)
+        )
 
 
 class EndToEndTest(Repository):
@@ -400,11 +619,8 @@ class EndToEndTest(Repository):
     def setUp(self):
         super().setUp()
         self.settings(
-            "docx_args() {\n"
-            "    printf '%s\\0' --template Template.dotx --root docs \\\n"
-            "        --character-styles --number-headings --new-page-chapters \\\n"
-            "        --header-title --list-styles\n"
-            "}\n"
+            SETTINGS + "docx_render_args=(--character-styles --number-headings \\\n"
+            "    --new-page-chapters --header-title --list-styles)\n"
         )
         reference = subprocess.run(
             ["pandoc", "--print-default-data-file", "reference.docx"],
@@ -414,8 +630,12 @@ class EndToEndTest(Repository):
         ).stdout
         with zipfile.ZipFile(io.BytesIO(reference)) as z:
             styles = z.read("word/styles.xml").decode()
-        styles = by_id(styles).replace("</w:styles>", CHARACTER_STYLES + "</w:styles>")
-        docx_fixture.write(self.root / "Template.dotx", docx_fixture.template(styles))
+        self.styles = by_id(styles).replace(
+            "</w:styles>", CHARACTER_STYLES + "</w:styles>"
+        )
+        docx_fixture.write(
+            self.root / "Template.dotx", docx_fixture.template(self.styles)
+        )
         self.write("docs/Example-Guide.md", DOCUMENT)
         self.write(
             "docs/Example-Guide.yml",
@@ -424,24 +644,15 @@ class EndToEndTest(Repository):
         )
         self.write("docs/Example-Guide/diagram.png", docx_fixture.png())
 
-    def render(self, *args, name="Example-Guide"):
-        """The one document a run with `args` renders, checked as Word would."""
+    def render(self, *args, name="Example-Guide", ext="docx"):
+        """The one document a run with `args` renders, as <name>.<ext>."""
+        file = f"{name}.{ext}"
         result = self.build(*args)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
-            self.assertEqual(tar.getnames(), [f"./{name}.docx"])
-            docx = tar.extractfile(f"./{name}.docx").read()
-        path = self.write(f"{name}.docx", docx)
-        # Every part parses, and the parts agree with each other, as Word demands.
-        check = subprocess.run(
-            [tools_loader.TOOLS / "ooxml-check", path],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=WAIT_S,
-        )
-        self.assertEqual(check.returncode, 0, check.stderr)
-        return path
+            self.assertEqual(tar.getnames(), [f"./{file}"])
+            docx = tar.extractfile(f"./{file}").read()
+        return self.write(file, docx)
 
     def cover(self, path):
         """The style and text of each paragraph before the table of contents."""
@@ -623,6 +834,38 @@ class EndToEndTest(Repository):
                     [("0", "1")],
                 )
 
+    def test_renders_a_document_opening_with_the_letterhead_without_contents(self):
+        """Its chapters running on, though --new-page-chapters is given."""
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nopening: letterhead\n"
+            "contents: false\n",
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+            logo = z.read("word/media/letterhead-1.png")
+        self.assertEqual(logo, docx_fixture.LOGO)
+        self.assertEqual(
+            [(self.style(p), self.text(p)) for p in body.iter(f"{W}p")][:3],
+            [(None, ""), ("Title", "Guide"), ("Heading1", "Introduction")],
+        )
+
+    def test_renders_a_template(self):
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nkind: template\n",
+        )
+        path = self.render(*VERSION, ext="dotx")
+        with zipfile.ZipFile(path) as z:
+            types = ET.fromstring(z.read("[Content_Types].xml"))
+        [main] = [e for e in types if e.get("PartName") == "/word/document.xml"]
+        self.assertEqual(
+            main.get("ContentType"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml"
+            ".template.main+xml",
+        )
+
     def test_keeps_the_sidecar_s_title_literal(self):
         """Markdown's emphasis marks, which pandoc would read in a metadata file."""
         name = "Example-*Draft*-_Guide_"
@@ -642,6 +885,64 @@ class EndToEndTest(Repository):
         self.assertIn(("Title", "*Draft* _Guide_"), self.cover(path))
         self.assertIn("*Draft* _Guide_", self.text(header))
 
+    def test_tags_the_finisher_s_own_words_as_english(self):
+        """In a French document, whose every run pandoc makes French by default."""
+        self.write(
+            "docs/Example-Guide.yml", "category: Example\ntitle: Guide\nlang: fr\n"
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+            custom = z.read("docProps/custom.xml").decode()
+        own = {
+            self.style(p): [
+                (self.text(r), r.find(f"{W}rPr/{W}lang").get(f"{W}val"))
+                for r in p.iter(f"{W}r")
+            ]
+            for p in body.iter(f"{W}p")
+            if self.style(p) in {"Meta", "TOCHeading"}
+        }
+        self.assertEqual(
+            own,
+            {
+                "Meta": [("Version 1.2 · 4 Sep 2026", "en-GB")],
+                "TOCHeading": [("Contents", "en-GB")],
+            },
+        )
+        self.assertNotIn("toc-title", custom)
+
+    def test_renders_the_same_bytes_from_the_same_version_and_date(self):
+        first = self.render(*VERSION).read_bytes()
+        second = self.render(*VERSION).read_bytes()
+        self.assertEqual(first, second)
+        # Dated by --date, or as the template's entries pandoc copies, rather than by
+        # the clock, which two renders may share.
+        with zipfile.ZipFile(io.BytesIO(first)) as z:
+            dates = {entry.date_time for entry in z.infolist()}
+            core = ET.fromstring(z.read("docProps/core.xml"))
+        self.assertLessEqual(dates, {(2026, 9, 4, 0, 0, 0), (1980, 1, 1, 0, 0, 0)})
+        self.assertEqual(
+            [core.find(f"{DCTERMS}{name}").text for name in ("created", "modified")],
+            ["2026-09-04T00:00:00Z"] * 2,
+        )
+
+    def test_refuses_a_document_ooxml_check_fails(self):
+        """A template style based on one the template lacks, which pandoc keeps."""
+        stray = (
+            '<w:style w:type="paragraph" w:styleId="Stray"><w:name w:val="Stray"/>'
+            '<w:basedOn w:val="Missing"/></w:style>'
+        )
+        styles = self.styles.replace("</w:styles>", stray + "</w:styles>")
+        docx_fixture.write(self.root / "Template.dotx", docx_fixture.template(styles))
+        result = self.build(*VERSION)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertRegex(
+            result.stderr.decode(),
+            r"\Aooxml-check: \S+/Example-Guide\.docx: word/styles\.xml: Stray: "
+            r"basedOn: Missing is no paragraph style\n"
+            r"ooxml-check: checked 1 template\(s\): 1 problem\(s\)\n\Z",
+        )
+
     def test_renders_an_unstamped_draft(self):
         path = self.render("--version", "", "--date", "")
         self.assertIn(("Meta", ""), self.cover(path))
@@ -659,6 +960,61 @@ class EndToEndTest(Repository):
             r"git-lfs pointer, not the image; run git lfs pull in the repository "
             r"that owns it\n\Z",
         )
+
+    def test_refuses_raw_html(self):
+        """An HTML block run on to its text, which the DOCX writer drops whole."""
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + '\n<div lang="de">\nNicht getrennt.\n</div>\n',
+        )
+        result = self.build(*VERSION)
+        message = (
+            "docx-render: docs/Example-Guide.md: raw html, which the DOCX writer "
+            'drops: "<div lang=\\"de\\">\\nNicht getrennt.\\n</div>\\n"\n'
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr.decode()),
+            (1, b"", message),
+        )
+
+    def test_refuses_a_link_to_a_missing_heading_or_file(self):
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + "\nSee [usage](#usage), [scope](#scopes) and [more](More.md).\n",
+        )
+        result = self.build(*VERSION)
+        prefix = "docx-render: docs/Example-Guide.md: a link to "
+        message = (
+            f"{prefix}#scopes, which does not exist\n"
+            f"{prefix}More.md, which does not exist\n"
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr.decode()),
+            (1, b"", message),
+        )
+
+    def test_renders_a_passage_tagged_with_its_language_in_it(self):
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + '\nBy <span lang="cs">Dvořák</span>.\n',
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        [run] = [r for r in body.iter(f"{W}r") if self.text(r) == "Dvořák"]
+        self.assertEqual(run.find(f"{W}rPr/{W}lang").get(f"{W}val"), "cs")
+
+    def test_renders_html_comments_as_nothing(self):
+        self.write(
+            "docs/Example-Guide.md",
+            "<!-- mdformat-ignore -->\n\n" + DOCUMENT + "\nEnd <!-- a note --> here.\n",
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            text = self.text(ET.fromstring(z.read("word/document.xml")))
+        self.assertIn("End  here.", text)
+        self.assertNotIn("mdformat-ignore", text)
+        self.assertNotIn("a note", text)
 
     def style(self, paragraph):
         style = paragraph.find(f"{W}pPr/{W}pStyle")

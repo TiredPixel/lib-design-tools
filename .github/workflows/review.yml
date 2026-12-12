@@ -12,6 +12,9 @@ concurrency:
   queue: max
 jobs:
   review:
+    # Holds the review app's key, readable only on the default branch, which
+    # GitHub checks the environment against for both events.
+    environment: review
     # A comment on a plain issue has no checks to post, and the gate fails on a
     # number naming no pull request.
     if: github.event.pull_request || github.event.issue.pull_request
@@ -21,8 +24,9 @@ jobs:
     permissions: {}
     runs-on: ubuntu-latest
     steps:
-      # Minted here, in the workflow only a person may change, so the key never
-      # leaves the workflow.
+      # Minted here, where a change shows in the pull request's diff, rather
+      # than in the submodule, whose pin moves with an ordinary commit that
+      # shows only its id, so the key never leaves the workflow.
       - id: token
         name: Mint review app token
         # A full commit SHA cannot be wrapped.
@@ -34,14 +38,12 @@ jobs:
           permission-pull-requests: read
           private-key: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
       # Pinned by full SHA rather than run from the submodule, so the code
-      # holding the token moves only through a workflow approval.
+      # holding the token moves only through a change to this workflow.
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@24413e17750bd6131436db290c18ca0dbae860c2
+        uses: TiredPixel/lib-shell-common/github/review@877f9407206aba32b4d46d6deaedfc5013bcc218
         with:
-          app: ${{ steps.token.outputs.app-slug }}
-          checks: ${{ vars.REVIEW_GATE_CHECKS }}
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
 name: Review
@@ -56,14 +58,10 @@ name: Review
   # this event explicitly (lib-shell-common's README, Setting a repository up).
   pull_request_target:
     types:
-      # Closing a pull request lets another open one on the same head commit,
-      # whose checks it shared, pass.
-      - closed
-      # A change of base raises edited, and a review of the diff against the old
-      # base no longer counts.
+      # A change of base raises edited, which fails the checks for good: a new
+      # pull request is the remedy.
       - edited
       - opened
       - ready_for_review
       - reopened
-      # A push leaves any other pull request on the old head free to pass.
       - synchronize

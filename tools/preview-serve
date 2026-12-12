@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 """Serve a tree as it is on disk, for previewing it while it is edited.
 
-Every response carries ``Cache-Control: no-store``, so a reload always shows the file as
-saved. A directory without an ``index.html`` or ``index.htm`` is listed. ``/`` is
-redirected to ``--start``, the page a preview opens on. A path ``design_render.refused``
-names, such as one through ``.git``, is answered 404 and left out of a listing.
-``.webmanifest`` is served as ``application/manifest+json``, which a browser needs to
-read a web app manifest rather than download it.
-
-For development only: the server is Python's standard one, threaded, with no TLS and no
-access control.
-
-Exit status: 0 when stopped, 1 when it cannot listen, 2 on a usage error.
+Every response is ``no-store``, so a reload shows the file as saved. ``/`` redirects to
+``--start``. What ``design_render.refused`` names is answered 404 and left out of
+listings. For development only: no TLS and no access control.
 """
 
 from __future__ import annotations
@@ -28,18 +20,23 @@ import urllib.parse
 import warnings
 from typing import ClassVar
 
+import cli
 import design_render
 
+# A browser reads a web app manifest only when served as this type.
 MANIFEST_TYPE = "application/manifest+json"
-EXTRA_TYPES = {".webmanifest": MANIFEST_TYPE}
+UTF8_TYPES = (
+    "application/javascript",
+    "application/json",
+    MANIFEST_TYPE,
+    "image/svg+xml",
+)
 
 
 class PreviewHandler(http.server.SimpleHTTPRequestHandler):
-    """Serves ``directory`` with the rules above; ``start`` is where ``/`` goes."""
-
     extensions_map: ClassVar[dict[str, str]] = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
-        **EXTRA_TYPES,
+        ".webmanifest": MANIFEST_TYPE,
     }
 
     def __init__(self, *args, start: str, **kwargs):
@@ -51,7 +48,7 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def _route(self) -> bool:
-        """Answer the redirect and refusals; return True when answered."""
+        """Answer the redirect or a refusal, returning whether it did."""
         if urllib.parse.urlsplit(self.path).path == "/":
             self.send_response(302)
             self.send_header("Location", self.start)
@@ -74,17 +71,12 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
             super().do_HEAD()
 
     def list_directory(self, path: str) -> io.BytesIO | None:
-        """List ``path``, leaving out every entry ``design_render.refused`` names.
-
-        The standard listing reads the directory and sends its own length before
-        returning, so it cannot be filtered; this writes a plainer one.
-        """
+        # The standard listing sends its length before returning, so cannot be filtered.
         try:
             names = sorted(os.listdir(path), key=str.lower)
         except OSError:
             self.send_error(404, "No permission to list directory")
             return None
-        # send_head redirects a directory's path to one ending in / before listing it.
         url = urllib.parse.urlsplit(self.path).path
         items = []
         for name in names:
@@ -116,12 +108,7 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
 
     def guess_type(self, path) -> str:
         guessed = super().guess_type(path)
-        if guessed.startswith("text/") or guessed in (
-            "application/javascript",
-            "application/json",
-            MANIFEST_TYPE,
-            "image/svg+xml",
-        ):
+        if guessed.startswith("text/") or guessed in UTF8_TYPES:
             return f"{guessed}; charset=utf-8"
         return guessed
 
@@ -129,26 +116,13 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
 def make_server(
     root: pathlib.Path, address: str, port: int, start: str
 ) -> http.server.ThreadingHTTPServer:
-    """A server for ``root`` bound to ``address`` and ``port`` (0 picks one)."""
     handler = functools.partial(PreviewHandler, directory=str(root), start=start)
     return http.server.ThreadingHTTPServer((address, port), handler)
 
 
-def resolved_path(start: str) -> str:
-    """The path a browser requests for a Location of ``start``.
-
-    A browser reads ``\\`` as ``/`` and ``%2e`` as ``.``, then removes dot segments, so
-    ``/a/..`` and ``/%2e/`` both reach ``/``.
-    """
-    browser_form = start.replace("\\", "/").replace("%2e", ".").replace("%2E", ".")
-    return urllib.parse.urlsplit(
-        urllib.parse.urljoin("http://host/", browser_form)
-    ).path
-
-
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="preview-serve",
         description="Serve a tree as it is on disk, for previewing it.",
     )
@@ -162,52 +136,23 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--start",
         required=True,
-        help="the page the preview opens on, which / redirects to, such as /preview/",
+        help="the page the preview opens on, which / redirects to, such as /src/",
     )
     arguments = parser.parse_args(argv)
     if not arguments.root.is_dir():
         parser.error(f"--root {arguments.root} is not a directory")
-    if not arguments.start.startswith("/"):
-        parser.error(f"--start {arguments.start} is not a /-rooted path")
-    # send_header checks nothing, so a control character would corrupt the header, and
-    # it encodes the header as Latin-1, so a character above U+00FF fails every request
-    # for / and one from U+0080 goes out as a raw byte rather than percent-encoded.
-    if not (arguments.start.isascii() and arguments.start.isprintable()):
-        parser.error(
-            f"--start {arguments.start!r} holds a character outside printable ASCII;"
-            " percent-encode it"
-        )
-    # A browser reads a Location opening with two of / or \ as another host's, so /
-    # would redirect off the server.
-    leading = arguments.start[:2]
-    if len(leading) == 2 and all(character in "/\\" for character in leading):
-        parser.error(f"--start {arguments.start} names another host")
-    if resolved_path(arguments.start) == "/":
-        parser.error(
-            f"--start {arguments.start} resolves to /, which would redirect to itself"
-        )
     if not 0 <= arguments.port <= 65535:
         parser.error(f"--port {arguments.port} is not a port")
     return arguments
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Strict as the shell scripts are: a warning stops the run.
     warnings.simplefilter("error")
 
     arguments = parse_arguments(argv)
-    try:
-        server = make_server(
-            arguments.root.resolve(), arguments.address, arguments.port, arguments.start
-        )
-    except OSError as error:
-        # Some OSErrors, such as one raised without an errno, carry no strerror.
-        print(
-            f"preview-serve: cannot listen on {arguments.address}:{arguments.port}:"
-            f" {error.strerror or error}",
-            file=sys.stderr,
-        )
-        return 1
+    server = make_server(
+        arguments.root.resolve(), arguments.address, arguments.port, arguments.start
+    )
     host, port = server.server_address[:2]
     print(
         f"preview-serve: {arguments.root} at http://{host}:{port}/",

@@ -1,9 +1,4 @@
-"""The parts of a Word template, and of pandoc's DOCX, that tools/docx-finish reads.
-
-Each builder gives the smallest part carrying what the finisher needs, its namespaces
-declared, as text keyed by its package path, except ``template()``, which gives a whole
-template that pandoc reads as its reference document.
-"""
+"""The parts of a Word template, and of pandoc's DOCX, that tools/docx-finish reads."""
 
 from __future__ import annotations
 
@@ -17,8 +12,6 @@ import zlib
 GLOSSARY = "word/glossary/document.xml"
 GLOSSARY_RELS = "word/glossary/_rels/document.xml.rels"
 
-# The namespaces a WordprocessingML part's root declares, those pandoc's document
-# declares that the parts here use.
 NAMESPACES = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -51,8 +44,7 @@ def png() -> bytes:
 LOGO = png()
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
 
-# A git-lfs pointer, as a checkout holds in place of a file whose content was never
-# fetched, which tools/docx-render refuses as an image.
+# A git-lfs pointer, as a checkout holds where the file was never fetched.
 LFS = (
     b"version https://git-lfs.github.com/spec/v1\n"
     b"oid sha256:0000000000000000000000000000000000000000000000000000000000000000\n"
@@ -73,7 +65,7 @@ def svg_blip(embed: str) -> str:
     )
 
 
-# The PNG's blip holding the SVG Word draws in its place, as a template's logo may.
+# The logo with the SVG Word draws in the PNG's place.
 SVG_LOGO_P = LOGO_P.replace(
     '<a:blip r:embed="rId1"/>',
     '<a:blip r:embed="rId1"><a:extLst>'
@@ -98,11 +90,7 @@ def data_binding(prop: str) -> str:
 
 
 def control(style: str, prop: str, text: str, placeholder: bool = False) -> str:
-    """A paragraph styled `style` holding a control bound to the core property `prop`.
-
-    A placeholder control shows its text as Word shows a template's, in the placeholder
-    state and style.
-    """
+    """A paragraph in `style` holding a control bound to `prop`, showing `text`."""
     shown = "<w:showingPlcHdr/>" if placeholder else ""
     rpr = '<w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr>' if placeholder else ""
     return (
@@ -165,7 +153,6 @@ def template_parts(parts: list[str] | None = None, **paras: str) -> dict:
     }
 
 
-# No pgNumType, so its pages number on from the cover's.
 SECT_BODY = '<w:sectPr><w:headerReference r:id="rId5" w:type="default"/></w:sectPr>'
 
 H1 = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>C</w:t></w:r></w:p>'
@@ -176,13 +163,14 @@ def titled(body: str) -> str:
     """pandoc's title block and table of contents, then `body` and the section."""
     return (
         '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>T</w:t></w:r></w:p>'
-        f"<w:sdt><w:sdtContent>TOC</w:sdtContent></w:sdt>{body}{SECT_BODY}"
+        '<w:sdt><w:sdtContent><w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr>'
+        "<w:r><w:t>Table of Contents</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+        f"{body}{SECT_BODY}"
     )
 
 
-# One of each shape the numPr has to be placed into: after keepNext, keepLines and
-# pageBreakBefore, at the head of a pPr that opens on something later, and into a style
-# with no pPr at all. Heading1 is the one left unnumbered.
+# Each shape a numPr goes into: after keepNext, keepLines and pageBreakBefore, at the
+# head of a pPr, and into a style with no pPr.
 STYLES = {
     "Heading1": (
         '<w:style w:styleId="Heading1" w:type="paragraph"><w:name w:val="heading 1"/>'
@@ -248,8 +236,7 @@ def header_xml(title: str | None = None) -> str:
     return f"<w:hdr {NAMESPACES}><w:p>{company}<w:r><w:tab/></w:r>{title}</w:p></w:hdr>"
 
 
-# The core properties as pandoc writes them where its metadata names no author: an empty
-# dc:creator, after the title.
+# As pandoc writes them where its metadata names no author.
 CORE_XML = (
     f'<cp:coreProperties xmlns:cp="{CP}" xmlns:dc="{DC}" '
     'xmlns:dcterms="http://purl.org/dc/terms/" '
@@ -267,7 +254,6 @@ def output_parts(
     styles: str | None = None,
     numbering: str | None = None,
     header: str | None = None,
-    core: str | None = None,
 ) -> dict:
     """What pandoc writes: a title block, the TOC control, the body section."""
     if body is None:
@@ -281,11 +267,11 @@ def output_parts(
         "word/styles.xml": styles or styles_xml(),
         "word/numbering.xml": numbering or numbering_xml(),
         "word/header1.xml": header or header_xml(),
-        "docProps/core.xml": core or CORE_XML,
+        "docProps/core.xml": CORE_XML,
     }
 
 
-# A logo as Word lays one out, so the cover in the finished document is one Word draws.
+# A logo as Word lays one out, so Word draws the finished cover.
 DRAWING_LOGO_P = (
     '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/>'
     '<wp:docPr id="1" name="logo"/><a:graphic>'
@@ -315,9 +301,8 @@ def relationships(*targets: tuple[str, str]) -> str:
     return f'<Relationships xmlns="{RELATIONSHIPS}">{rels}</Relationships>'
 
 
-# The styles a template adds to those pandoc reads: those tools/docx-finish needs, and
-# TableNormal, which pandoc's default Table style is based on but its reference
-# document leaves out.
+# What a template adds to the styles pandoc reads: what tools/docx-finish needs, and
+# TableNormal, which pandoc's Table style is based on but its reference document lacks.
 TEMPLATE_STYLES = {
     "TableNormal": (
         '<w:style w:type="table" w:default="1" w:styleId="TableNormal">'
@@ -349,7 +334,7 @@ TEMPLATE_STYLES = {
         )
     },
 }
-# The lists the list styles take: bullets, and numbers that read "1." then "1.1.".
+# Bullets, and numbers reading "1." then "1.1.".
 LISTS = "".join(
     f'<w:abstractNum w:abstractNumId="{abstract_id}">'
     + "".join(
@@ -369,11 +354,8 @@ LISTS = "".join(
 def template(styles: str) -> dict:
     """A whole Word template holding all tools/docx-finish needs, as pandoc reads it.
 
-    Its styles are `styles`, a styles part holding those pandoc reads, such as its
-    default reference document's, with TEMPLATE_STYLES added, and its font table
-    declares the one face those name, Consolas, for pandoc's code. Its numbering numbers
-    Heading1 and Heading2, and gives the list styles their bullets and numbers, and its
-    header shows the Title property, its field storing no result, as a template's may.
+    `styles` is a styles part pandoc reads, such as its default reference document's, to
+    which TEMPLATE_STYLES are added.
     """
     styles = styles.replace(
         "</w:styles>", "".join(TEMPLATE_STYLES.values()) + "</w:styles>"
@@ -385,6 +367,8 @@ def template(styles: str) -> dict:
     )
     title = field('DOCPROPERTY "Title"', "")
     cover = cover_part("".join({**PARAS, "logo": DRAWING_LOGO_P}.values()))
+    # The letterhead a new document opens with, then the paragraph its text starts in.
+    letterhead = DRAWING_LOGO_P.replace('"rId1"', '"rId6"') + PARAS["title"] + "<w:p/>"
     xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     overrides = {
         "/word/document.xml": "template.main+xml",
@@ -414,9 +398,10 @@ def template(styles: str) -> dict:
             ("header", "header1.xml"),
             ("glossaryDocument", "glossary/document.xml"),
             ("fontTable", "fontTable.xml"),
+            ("image", "media/image1.png"),
         ),
         "word/document.xml": (
-            f"{xml}<w:document {NAMESPACES}><w:body><w:p/><w:sectPr>"
+            f"{xml}<w:document {NAMESPACES}><w:body>{letterhead}<w:sectPr>"
             '<w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:body>'
             "</w:document>"
         ),
@@ -443,11 +428,15 @@ def template(styles: str) -> dict:
 
 
 def zipped(parts: dict) -> bytes:
-    """A .zip holding PARTS, a package path to its content each."""
+    """A .zip holding PARTS, a package path to its content each.
+
+    Each entry is dated 1980-01-01, ZipInfo's default, rather than by the clock, as a
+    built template is dated by its own properties.
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as z:
         for name, data in parts.items():
-            z.writestr(name, data)
+            z.writestr(zipfile.ZipInfo(name), data)
     return buffer.getvalue()
 
 

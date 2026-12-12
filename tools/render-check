@@ -6,25 +6,21 @@ rejection or a console.error call, when an element in its rendered DOM matches t
 marker, when the browser cannot report failed loads started from CSS, or when Chromium
 fails or times out on it.
 
-Exit status: 0 when every page is clean, 1 when any page fails, 2 on a usage error or
-when Chromium cannot be found.
+Exit status: 0 when every page is clean, 1 when any page fails, 2 on a usage error.
 """
 
-from __future__ import annotations
-
 import argparse
-import math
 import pathlib
-import shutil
 import sys
 import warnings
 
+import cli
 import design_render
 
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="render-check",
         description="Render pages in headless Chromium and fail on any error.",
     )
@@ -68,9 +64,6 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             parser.error(str(error))
     else:
         arguments.marker_class = None
-    # float() reads nan and inf, which no comparison with 0 refuses.
-    if arguments.budget_ms <= 0 or not 0 < arguments.timeout_s < math.inf:
-        parser.error("--budget-ms and --timeout-s must be positive and finite")
     if not arguments.root.is_dir():
         parser.error(f"--root {arguments.root} is not a directory")
     for path in arguments.files:
@@ -80,8 +73,6 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             design_render.served_path(arguments.root, path)
         except ValueError:
             parser.error(f"{path} is not inside --root {arguments.root}")
-    if shutil.which(arguments.chromium) is None:
-        parser.error(f"cannot find Chromium executable {arguments.chromium!r}")
     return arguments
 
 

@@ -1,399 +1,463 @@
-#!/usr/bin/env bash
-#
-# Renders every Markdown document under each --root into --out as DOCX, against
-# the Word template --template, or with a NAME only the document of that name.
-# A document is <root>/<name>.md, with a <name>.yml sidecar beside it holding
-# its title and lang and, optionally, its category and subtitle, and its images
-# under <root>/<name>/; every <root>/*.md is a document. Each is rendered by
-# pandoc, then finished by tools/docx-finish, whose docstring gives what the
-# template must hold, both in a private build directory, and moved into --out
-# only once finished, so a run that fails leaves the document there before it
-# in place. --version and --date stamp each cover's version line, an empty
-# --version leaving the version out, as for a draft, and an empty --date the
-# date. --author, never blank where given, names each document's author, which
-# the finisher sets as its Author property and, under --header-title, shows in
-# each Author field of the running header, which a header holding one needs.
-# --author, --number-headings, --new-page-chapters, --header-title and
-# --list-styles are handed to the finisher, and --character-styles renders bold
-# and italic in the template's character styles Strong and Emphasis, through
-# tools/docx-styles, once tools/docx-style-check finds the template holds both.
-# Every document's code blocks are left plain, as the template's Source Code
-# style sets them, through tools/docx-code, whatever the flags, and each
-# rendered document's images are checked by tools/docx-lfs-media. Each document
-# it writes is reported by name. It runs the docx-finish, docx-code,
-# docx-styles, docx-style-check and docx-lfs-media beside it, wherever a link to
-# it lies.
-set -Eeuo pipefail
-shopt -s inherit_errexit failglob
+#!/usr/bin/env python3
+"""Render each Markdown document under the roots given to DOCX against a Word template.
 
-prog=${0##*/}
-synopsis="Usage: $prog --template DOTX --out DIR --root DIR [--root DIR]... --version VERSION --date DATE [--author NAME] [--character-styles] [--number-headings] [--new-page-chapters] [--header-title] [--list-styles] [NAME]"
+A document is <root>/<name>.md, with its images under <root>/<name>/ and a sidecar
+<root>/<name>.yml beside it, each key taking the text written: title, required;
+category; subtitle; lang, --lang where absent, one of the two required; author, --author
+where absent; template, the NAME of the --template NAME.dotx it renders against, needed
+only where more than one is given; opening, cover, letterhead or none, --opening where
+absent, else cover; kind, document, the default, or template; and contents,
+character-styles, number-headings, new-page-chapters, header-title and list-styles, each
+true or false, where absent true only where the option of that name is given, but
+contents true unless --no-contents is. A null is absent, and any other key fails the
+run. pandoc reads each to its JSON AST, which tools/docx_filter.py changes, and writes
+it to <name>.docx, or a template to <name>.dotx, which tools/docx-finish finishes, with
+new-page-chapters only after a cover, and tools/ooxml-check checks outside --out; it is
+moved into --out only once checked, so a run that fails leaves the documents before it
+in place. Both are found beside this script, a link to it resolved.
 
-usage() {
-    echo "$synopsis" >&2
-    exit 2
+Given a --date, pandoc dates the document's properties and the parts it writes at that
+day's midnight UTC, and the finisher keeps each part's date, so the same sources and
+template at the same version and date render to the same bytes. A draft, with an empty
+--date, is dated as it is rendered.
+"""
+
+import argparse
+import calendar
+import glob
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import warnings
+import xml.etree.ElementTree as ET
+import zipfile
+
+import cli
+import docx_filter
+import yaml
+
+PROG = "docx-render"
+HERE = pathlib.Path(__file__).resolve().parent
+# The sidecar's keys taking text.
+TEXT = ("category", "title", "subtitle", "lang", "author", "template")
+# Its keys each taking one of a few values.
+CHOICES = {
+    "opening": ("cover", "letterhead", "none"),
+    "kind": ("document", "template"),
 }
+# The render flags tools/docx-finish takes; each is also a key, as is character-styles.
+FINISH_FLAGS = ("number-headings", "new-page-chapters", "header-title", "list-styles")
+FLAGS = ("character-styles", *FINISH_FLAGS)
+# Its keys taking true or false.
+SWITCHES = ("contents", *FLAGS)
+EXTENSIONS = {"document": "docx", "template": "dotx"}
+# How every git-lfs pointer file opens. actions/checkout fetches LFS for the checked-out
+# repository, not for its submodules, and pandoc embeds a pointer as though it were an
+# image.
+LFS = b"version https://git-lfs.github.com/spec/"
+VALUED = (
+    "--template",
+    "--out",
+    "--root",
+    "--version",
+    "--date",
+    "--author",
+    "--lang",
+    "--opening",
+)
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-die() {
-    echo "$prog: $*" >&2
-    exit 1
-}
 
-roots=()
-finish_flags=()
-character_styles=
-# Unset until given, so a repeat is refused even after an empty value, and so a
-# variable of the same name in the environment counts for nothing.
-unset template out name version date author
-while [ $# -gt 0 ]; do
-    case $1 in
-    --template)
-        if [ $# -lt 2 ] || [ -n "${template+set}" ]; then usage; fi
-        template=$2
-        shift 2
-        ;;
-    --out)
-        if [ $# -lt 2 ] || [ -n "${out+set}" ]; then usage; fi
-        out=$2
-        shift 2
-        ;;
-    --root)
-        if [ $# -lt 2 ]; then usage; fi
-        roots+=("$2")
-        shift 2
-        ;;
-    --version)
-        if [ $# -lt 2 ] || [ -n "${version+set}" ]; then usage; fi
-        version=$2
-        shift 2
-        ;;
-    --date)
-        if [ $# -lt 2 ] || [ -n "${date+set}" ]; then usage; fi
-        date=$2
-        shift 2
-        ;;
-    --author)
-        if [ $# -lt 2 ] || [ -n "${author+set}" ]; then usage; fi
-        author=$2
-        shift 2
-        ;;
-    --character-styles)
-        character_styles=1
-        shift
-        ;;
-    --number-headings | --new-page-chapters | --header-title | --list-styles)
-        finish_flags+=("$1")
-        shift
-        ;;
-    --help | -h)
-        echo "$synopsis"
-        exit 0
-        ;;
-    -*) usage ;;
-    *)
-        if [ -n "${name+set}" ]; then usage; fi
-        name=$1
-        shift
-        ;;
-    esac
-done
+class Once(argparse.Action):
+    """An option given at most once, even where its first value is empty."""
 
-if [ -z "${template:-}" ] || [ -z "${out:-}" ] || [ ${#roots[@]} -eq 0 ] ||
-    [ -z "${version+set}" ] || [ -z "${date+set}" ]; then
-    usage
-fi
-# YYYY-MM-DD and a day the calendar holds, which GNU date's round trip shows:
-# it reads 2026-02-30 as no date, and the pattern refuses the other forms it
-# and the finisher's date parser read, such as 20260904. GNU date also holds
-# a year 0, which the finisher's parser refuses, so it is refused here too.
-if [ -n "$date" ]; then
-    if ! [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || [[ $date == 0000-* ]] ||
-        [ "$(date -u -d "$date" +%F 2>/dev/null)" != "$date" ]; then
-        echo "$synopsis" >&2
-        echo "$prog: --date $date: not a YYYY-MM-DD date" >&2
-        exit 2
-    fi
-fi
-# Blank, it would blank the Author property and every Author field it was given
-# to fill.
-if [ -n "${author+set}" ] && [[ $author =~ ^[[:space:]]*$ ]]; then
-    echo "$synopsis" >&2
-    echo "$prog: --author is blank" >&2
-    exit 2
-fi
-[ -f "$template" ] || die "$template: no such file"
-for docs in "${roots[@]}"; do
-    [ -d "$docs" ] || die "$docs: no such directory"
-done
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "given more than once")
+        setattr(namespace, self.dest, values)
 
-# Beside the script itself, a link to it resolved, since the finisher, the
-# filters and the checks ship beside it. Checked before any rendering, so a
-# tree that lacks any fails before writing a document it cannot finish.
-here=$(dirname -- "$(readlink -f -- "$0")")
-finisher=$here/docx-finish
-[ -x "$finisher" ] || die "$finisher: no such executable"
-plain_code=$here/docx-code
-[ -x "$plain_code" ] || die "$plain_code: no such executable"
 
-pandoc_filters=(--filter="$plain_code")
-if [ -n "$character_styles" ]; then
-    filter=$here/docx-styles
-    [ -x "$filter" ] || die "$filter: no such executable"
-    pandoc_filters+=(--filter="$filter")
-    style_check=$here/docx-style-check
-    [ -x "$style_check" ] || die "$style_check: no such executable"
-fi
-lfs_media=$here/docx-lfs-media
-[ -x "$lfs_media" ] || die "$lfs_media: no such executable"
+def nonempty(value):
+    if not value:
+        raise argparse.ArgumentTypeError("empty")
+    return value
 
-# pandoc would lose bold and italic without a word where the template lacks
-# either style, as tools/docx-style-check gives. Each check reports under this
-# script's name, so the run reads as one.
-if [ -n "$character_styles" ]; then
-    "$style_check" --prog="$prog" -- "$template"
-fi
 
-build="$(mktemp -d)"
-# The partial copy in --out, while one is being placed there.
-partial=
-trap 'rm -rf -- "$build" ${partial:+"$partial"}' EXIT
+def joined(argv):
+    """`argv` with each valued option joined to the word after it, as --version=-rc1.
 
-lfs_prefix='version https://git-lfs.github.com/spec/'
+    argparse refuses a value opening with a hyphen given as a word of its own.
+    """
+    words, rest = [], list(argv)
+    while rest:
+        word = rest.pop(0)
+        if word in VALUED and rest:
+            word = f"{word}={rest.pop(0)}"
+        words.append(word)
+    return words
 
-# Output name -> the document that claimed it, for the collision check.
-declare -A built_from=()
 
-# Its argument as a JSON string.
-json_string() {
-    VALUE="$1" yq -n --output-format json --indent 0 'strenv(VALUE)'
-}
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(
+        formatter_class=cli.UsageFormatter,
+        prog=PROG,
+        description=__doc__.split("\n\n")[0],
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "--template",
+        action="append",
+        default=[],
+        type=nonempty,
+        metavar="DOTX",
+        help="a template a document may render against, repeatable",
+    )
+    parser.add_argument(
+        "--out", required=True, action=Once, type=nonempty, metavar="DIR"
+    )
+    parser.add_argument(
+        "--root",
+        required=True,
+        action="append",
+        metavar="DIR",
+        help="a directory of documents, repeatable",
+    )
+    parser.add_argument(
+        "--version",
+        required=True,
+        action=Once,
+        help="the version each cover shows, empty for none",
+    )
+    parser.add_argument(
+        "--date",
+        required=True,
+        action=Once,
+        type=cli.date_argument,
+        help="the YYYY-MM-DD date each cover shows, empty for none",
+    )
+    # Each below a default, which a document's sidecar key of its name overrides.
+    parser.add_argument(
+        "--author", action=Once, metavar="NAME", help="each document's author"
+    )
+    parser.add_argument(
+        "--lang", action=Once, metavar="TAG", help="each document's language"
+    )
+    parser.add_argument(
+        "--opening",
+        action=Once,
+        choices=CHOICES["opening"],
+        help="what each document opens with, cover where not given",
+    )
+    parser.add_argument(
+        "--contents",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="a table of contents in each document, by default",
+    )
+    parser.add_argument(
+        "--character-styles",
+        action="store_true",
+        help="bold and italic in the template's character styles Strong and Emphasis",
+    )
+    for flag in FINISH_FLAGS:
+        parser.add_argument(
+            f"--{flag}", action="store_true", help="handed to tools/docx-finish"
+        )
+    parser.add_argument(
+        "name", nargs="?", metavar="NAME", help="the one document to render"
+    )
+    return parser.parse_args(joined(sys.argv[1:] if argv is None else argv))
 
-# actions/checkout fetches LFS for the checked-out repository, not for its
-# submodules, and pandoc embeds a pointer file as though it were a PNG without
-# complaint -- so a document would ship with text where its screenshots were.
-assert_real_file() {
-    local f="$1"
 
-    # cmp, not a substitution: bash strips the nulls a PNG starts with.
-    if cmp -s -n "${#lfs_prefix}" "$f" <(printf '%s' "$lfs_prefix"); then
-        echo "$prog: $f: a git-lfs pointer, not the file itself; run git lfs pull in the repository that owns it" >&2
-        return 1
-    fi
-}
+def run(*command, **options):
+    """Run `command`, exiting with its status where it fails, as it has said why."""
+    result = subprocess.run(command, check=False, **options)
+    if result.returncode:
+        sys.exit(result.returncode)
+    return result
 
-# What pandoc embedded, wherever it found it: the scan of <root>/<name>/ sees
-# only the images kept where the layout puts them, and pandoc resolves an image
-# against the working directory first and follows any path.
-assert_real_media() {
-    "$lfs_media" --prog="$prog" -- "$@"
-}
 
-build_one() {
-    local docs="$1"
-    local name="$2"
-    local src="$docs/$name.md"
-    local meta="$docs/$name.yml"
-    local docx="$out/$name.docx"
-    local rendered="$build/$name.docx"
+def refuse(problems):
+    """Report each of `problems`, then exit 1 where there was any."""
+    problems = list(problems)
+    for problem in problems:
+        print(f"{PROG}: {problem}", file=sys.stderr)
+    if problems:
+        sys.exit(1)
 
-    # Unlikely, and silent if it happened: the second would overwrite the first.
-    if [ -n "${built_from[$name]:-}" ]; then
-        echo "$prog: name collision: $src and ${built_from[$name]} both build $name.docx" >&2
-        return 1
-    fi
 
-    built_from[$name]="$src"
+def missing_style(template):
+    """The first of Strong and Emphasis the template holds no character style named.
 
-    if [ -d "$docs/$name" ]; then
-        local img
+    pandoc finds a span's style by name, whatever its id, and adds an empty style where
+    the template holds none of that name, so bold and italic would be lost unseen.
+    """
+    with zipfile.ZipFile(template) as z:
+        styles = ET.fromstring(z.read("word/styles.xml"))
+    held = {
+        name.get(f"{W}val")
+        for style in styles.iter(f"{W}style")
+        if style.get(f"{W}type") == "character"
+        for name in style.iterfind(f"{W}name")
+    }
+    return next((s for s in ("Strong", "Emphasis") if s not in held), None)
 
-        while IFS= read -r -d '' img <&3; do
-            assert_real_file "$img"
-        done 3< <(find "$docs/$name" -type f -print0)
-    fi
 
-    if [ ! -f "$meta" ]; then
-        echo "$prog: $meta: no such file; every $docs/*.md is a document, with its sidecar beside it" >&2
-        return 1
-    fi
-    # yq's complaint, where the file does not parse, put as this script's own.
-    local top line
-    if ! top="$(yq 'tag' "$meta" 2>&1)"; then
-        while IFS= read -r line; do
-            echo "$prog: $meta: ${line#Error: }" >&2
-        done <<<"$top"
-        return 1
-    fi
-    if [ "$top" != '!!map' ]; then
-        echo "$prog: $meta: not a YAML mapping" >&2
-        return 1
-    fi
+def pointers(docx):
+    """The images in `docx` that are git-lfs pointers, wherever pandoc found them."""
+    with zipfile.ZipFile(docx) as z:
+        return [
+            entry
+            for entry in z.namelist()
+            if entry.startswith("word/media/") and z.read(entry).startswith(LFS)
+        ]
 
-    # Each field is the text the sidecar holds, whatever YAML would read it as,
-    # so that title: 1.10 is 1.10, not the number 1.1, in the name check, the
-    # metadata and the cover alike. An alias is taken as the node its anchor
-    # names, since yq would read it as its own name, *x, with no tag. An absent
-    # or null category or subtitle is empty, and an absent or null title or lang
-    # is refused, since the document would be rendered with none.
-    local key tag
-    local -A field=()
-    for key in category title subtitle lang; do
-        tag="$(yq "explode(.) | .$key | tag" "$meta")"
-        case $tag in
-        '!!null')
-            if [ "$key" = title ] || [ "$key" = lang ]; then
-                echo "$prog: $meta: no $key" >&2
-                return 1
-            fi
-            field[$key]=
-            ;;
-        '!!map')
-            echo "$prog: $meta: $key: a mapping, not text" >&2
-            return 1
-            ;;
-        '!!seq')
-            echo "$prog: $meta: $key: a list, not text" >&2
-            return 1
-            ;;
-        *) field[$key]="$(yq "explode(.) | .$key" "$meta")" ;;
-        esac
-    done
-    local category="${field[category]}" title="${field[title]}"
-    local subtitle="${field[subtitle]}"
 
-    # The file name IS the document's category and title, hyphenated. Nothing
-    # else ties them, so an edited title would otherwise ship a document whose
-    # name contradicts the cover and running header inside it.
-    local declared="$title"
-    if [ -n "$category" ]; then
-        declared="$category $title"
-    fi
-    local expect="${declared// /-}"
-    if [ "$name" != "$expect" ]; then
-        echo "$prog: name mismatch: $src declares '$declared', so it must be named $expect.md" >&2
-        return 1
-    fi
+def sidecar(meta, arguments):
+    """The sidecar `meta`'s fields, each the text written, an absent one the option's.
 
-    # `category`/`title`/`subject` become the document's cp:category / dc:title
-    # / dc:subject, which the cover's data-bound kicker/title/subtitle content
-    # controls read (see tools/docx-finish); `lang` sets the proofing language.
-    # `Version` becomes the document's custom property of that name, for a
-    # template's field to read, and `toc-title` heads the contents `--toc`
-    # writes, which pandoc would otherwise title "Table of Contents", whatever
-    # the document's language. They go through a defaults file, whose metadata
-    # pandoc takes as literal text, where a --metadata-file's strings are read
-    # as Markdown, so a title such as *Draft* keeps its asterisks; defaults
-    # metadata also overrides a document's own front matter, so the sidecar,
-    # which the name check and the finisher's cover follow, always wins. Each
-    # value is written as yq quotes the text, as a JSON string, which YAML reads
-    # the same, so a quote or a backslash in one stays part of it, and 1.10
-    # stays a string rather than becoming the number 1.1.
-    local -A quoted=()
-    for key in category title subtitle lang; do
-        quoted[$key]="$(json_string "${field[$key]}")"
-    done
-    quoted[version]="$(json_string "$version")"
-    {
-        echo "metadata:"
-        if [ -n "$category" ]; then echo "  category: ${quoted[category]}"; fi
-        echo "  title: ${quoted[title]}"
-        if [ -n "$subtitle" ]; then echo "  subject: ${quoted[subtitle]}"; fi
-        echo "  lang: ${quoted[lang]}"
-        echo '  toc-title: "Contents"'
-        echo "  Version: ${quoted[version]}"
-    } >"$build/defaults.yaml"
+    A switch is a bool, and an absent text key with no option None.
+    """
+    with open(meta, encoding="utf-8") as f:
+        data = yaml.load(f, Loader=cli.Sidecar)
+    if not isinstance(data, dict):
+        sys.exit(f"{PROG}: {meta}: not a YAML mapping")
+    for key, value in data.items():
+        if key not in (*TEXT, *CHOICES, *SWITCHES):
+            sys.exit(f"{PROG}: {meta}: {key}: no such key")
+        if isinstance(value, dict):
+            sys.exit(f"{PROG}: {meta}: {key}: a mapping, not text")
+        if isinstance(value, list):
+            sys.exit(f"{PROG}: {meta}: {key}: a list, not text")
+    options = {
+        "category": "",
+        "subtitle": "",
+        "lang": arguments.lang,
+        "author": arguments.author,
+        "opening": "cover" if arguments.opening is None else arguments.opening,
+        "kind": "document",
+        "contents": "true" if arguments.contents else "false",
+    }
+    for flag in FLAGS:
+        options[flag] = (
+            "true" if getattr(arguments, flag.replace("-", "_")) else "false"
+        )
+    # A key written as null is absent, as an empty value in YAML is null.
+    fields = {
+        key: options.get(key) if data.get(key) is None else data[key]
+        for key in (*TEXT, *CHOICES, *SWITCHES)
+    }
+    for key in ("title", "lang"):
+        if fields[key] is None:
+            sys.exit(f"{PROG}: {meta}: no {key}")
+    for key, allowed in (
+        *CHOICES.items(),
+        *((switch, ("true", "false")) for switch in SWITCHES),
+    ):
+        if fields[key] not in allowed:
+            sys.exit(
+                f"{PROG}: {meta}: {key}: {fields[key]}, not one of {', '.join(allowed)}"
+            )
+    for switch in SWITCHES:
+        fields[switch] = fields[switch] == "true"
+    return fields
 
-    # Images live in <root>/<name>/ and are referenced as <name>/foo.png, so
-    # putting that root on the resource path resolves them. It is the document's
-    # own root, since each root's documents resolve against their own. Every
-    # warning pandoc emits here is a real defect that otherwise ships in
-    # silence.
-    pandoc \
-        --fail-if-warnings \
-        --from=gfm \
-        --reference-doc="$template" \
-        --resource-path=".:$docs" \
-        --defaults="$build/defaults.yaml" \
-        "${pandoc_filters[@]}" \
-        --toc \
-        --toc-depth=2 \
-        -o "$rendered" \
-        "$src"
 
-    assert_real_media "$rendered" "$src"
+def pick(meta, name, templates):
+    """The template among `templates`, by name, that the sidecar `meta` names `name`.
 
-    # Replace Pandoc's plain title block with the template's cover, take the
-    # inline code style off code blocks' text, leave out the styles Pandoc
-    # writes for highlighting code that nothing uses and, as the flags given
-    # ask, set the author, start each chapter on a new page, number the
-    # headings, show the title and author in the running header and put lists
-    # in the template's list styles -- see tools/docx-finish. Each value is
-    # joined to its option, since the finisher would read one that starts with
-    # a hyphen, such as a subtitle -beta, as an option.
-    "$finisher" \
-        --input="$rendered" \
-        --template="$template" \
-        --category="$category" \
-        --title="$title" \
-        --subtitle="$subtitle" \
-        --version="$version" \
-        --date="$date" \
-        ${author+"--author=$author"} \
-        "${finish_flags[@]}"
+    Where `name` is None, the only one.
+    """
+    if not templates:
+        sys.exit(f"{PROG}: {meta}: no template to render against")
+    names = ", ".join(sorted(templates))
+    if name is None:
+        if len(templates) > 1:
+            sys.exit(f"{PROG}: {meta}: no template, which must be one of {names}")
+        [template] = templates.values()
+        return template
+    if name not in templates:
+        sys.exit(f"{PROG}: {meta}: template: {name}, not one of {names}")
+    return templates[name]
 
-    # Copied in beside the document and renamed over it, since a rename within
-    # one directory is atomic where a move from the build directory, on another
-    # file system, is not.
-    mkdir -p "$out"
-    partial="$docx.partial"
-    cp -- "$rendered" "$partial"
-    mv -f -- "$partial" "$docx"
-    partial=
-    rm -- "$rendered"
 
-    echo "$prog: wrote $name.docx" >&2
-}
+def build_one(arguments, templates, build, built_from, root, name):
+    src = f"{root}/{name}.md"
+    meta = f"{root}/{name}.yml"
+    fields = sidecar(meta, arguments)
+    file = f"{name}.{EXTENSIONS[fields['kind']]}"
+    # A NAME selects one document, so no two roots build one name, whatever its kind.
+    if name in built_from:
+        other, other_file = built_from[name]
+        sys.exit(
+            f"{PROG}: name collision: {src} builds {file} and {other} builds "
+            f"{other_file}"
+        )
+    built_from[name] = (src, file)
+    category, title, subtitle, lang, author = (
+        fields[key] for key in ("category", "title", "subtitle", "lang", "author")
+    )
+    opening = fields["opening"]
 
-if [ -n "${name+set}" ]; then
-    found=()
+    # Nothing else ties the name to the title, so an edited title would otherwise ship a
+    # document whose name contradicts it.
+    declared = f"{category} {title}" if category else title
+    expect = declared.replace(" ", "-")
+    if name != expect:
+        sys.exit(
+            f"{PROG}: name mismatch: {src} declares '{declared}', so it must be named "
+            f"{expect}.md"
+        )
+    template = pick(meta, fields["template"], templates)
+    if fields["character-styles"]:
+        style = missing_style(template)
+        if style is not None:
+            sys.exit(
+                f"{PROG}: {meta}: character-styles: {template} holds no character "
+                f"style named {style}"
+            )
 
-    for docs in "${roots[@]}"; do
-        if [ -f "$docs/$name.md" ]; then
-            found+=("$docs")
-        fi
-    done
+    # Defaults metadata, unlike a metadata file's, is literal text rather than Markdown,
+    # and overrides the document's own front matter. JSON is YAML.
+    metadata = {"title": title, "lang": lang}
+    if category:
+        metadata["category"] = category
+    if subtitle:
+        metadata["subject"] = subtitle
+    metadata["Version"] = arguments.version
+    defaults = build / "defaults.yaml"
+    # pandoc's YAML reader refuses JSON's escape for a character beyond the BMP.
+    defaults.write_text(
+        json.dumps({"metadata": metadata}, ensure_ascii=False), encoding="utf-8"
+    )
+    read = run(
+        "pandoc",
+        "--fail-if-warnings",
+        "--from=gfm",
+        "--to=json",
+        src,
+        stdout=subprocess.PIPE,
+    )
+    document, refused, missing = docx_filter.transform(
+        json.loads(read.stdout), fields["character-styles"], root
+    )
+    refuse(
+        f"{src}: raw {raw_format}, which the DOCX writer drops: "
+        + json.dumps(text, ensure_ascii=False)
+        for raw_format, text in refused
+    )
+    refuse(f"{src}: a link to {target}, which does not exist" for target in missing)
+    rendered = build / file
+    env = dict(os.environ)
+    if day := cli.date(arguments.date):
+        env["SOURCE_DATE_EPOCH"] = str(calendar.timegm(day.timetuple()))
+    run(
+        "pandoc",
+        "--fail-if-warnings",
+        "--from=json",
+        "--to=docx",
+        f"--reference-doc={template}",
+        f"--resource-path=.:{root}",
+        f"--defaults={defaults}",
+        "--toc",
+        "--toc-depth=2",
+        "-o",
+        rendered,
+        input=json.dumps(document).encode(),
+        env=env,
+    )
+    refuse(
+        f"{src}: {entry} is a git-lfs pointer, not the image; run git lfs pull in the "
+        "repository that owns it"
+        for entry in pointers(rendered)
+    )
+    # Each value joined to its option, so one opening with a hyphen stays a value.
+    run(
+        HERE / "docx-finish",
+        f"--input={rendered}",
+        f"--template={template}",
+        f"--category={category}",
+        f"--title={title}",
+        f"--subtitle={subtitle}",
+        f"--version={arguments.version}",
+        f"--date={arguments.date}",
+        f"--opening={opening}",
+        *([] if fields["contents"] else ["--no-contents"]),
+        *([] if author is None else [f"--author={author}"]),
+        *(
+            f"--{flag}"
+            for flag in FINISH_FLAGS
+            if fields[flag] and (opening == "cover" or flag != "new-page-chapters")
+        ),
+    )
+    run(HERE / "ooxml-check", rendered)
 
-    case ${#found[@]} in
-    0)
-        echo "$prog: no $name.md in any docs root: ${roots[*]}" >&2
-        exit 1
-        ;;
-    1)
-        build_one "${found[0]}" "$name"
-        ;;
-    *)
-        echo "$prog: ambiguous: $name.md exists in ${found[*]}" >&2
-        exit 1
-        ;;
-    esac
-else
-    built=0
+    # Moved in beside the document and renamed over it, since a rename within one
+    # directory is atomic.
+    out = pathlib.Path(arguments.out)
+    out.mkdir(parents=True, exist_ok=True)
+    partial = out / f"{file}.partial"
+    try:
+        shutil.move(rendered, partial)
+        partial.replace(out / file)
+    finally:
+        partial.unlink(missing_ok=True)
+    print(f"{PROG}: wrote {file}", file=sys.stderr)
 
-    for docs in "${roots[@]}"; do
-        shopt -u failglob
-        shopt -s nullglob
-        mds=("$docs"/*.md)
-        shopt -u nullglob
-        shopt -s failglob
 
-        for md in "${mds[@]}"; do
-            build_one "$docs" "$(basename "$md" .md)"
-            built=$((built + 1))
-        done
-    done
+def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
 
-    # One empty root among several may pass, as where each checkout gives one,
-    # but a run that renders nothing at all is a caller's mistake.
-    [ "$built" -gt 0 ] || die "no documents under: ${roots[*]}"
-    echo "$prog: built $built document(s)" >&2
-fi
+    arguments = parse_arguments(argv)
+    roots, name = arguments.root, arguments.name
+    for root in roots:
+        if not os.path.isdir(root):
+            sys.exit(f"{PROG}: {root}: no such directory")
+    # By name, as a sidecar picks one.
+    templates = {}
+    for template in arguments.template:
+        stem = pathlib.PurePath(template).stem
+        if stem in templates:
+            sys.exit(
+                f"{PROG}: two templates named {stem}: {templates[stem]} {template}"
+            )
+        templates[stem] = template
+
+    built_from = {}
+    with tempfile.TemporaryDirectory() as build:
+        if name is not None:
+            found = [root for root in roots if os.path.isfile(f"{root}/{name}.md")]
+            if not found:
+                sys.exit(f"{PROG}: no {name}.md in any docs root: {' '.join(roots)}")
+            if len(found) > 1:
+                sys.exit(f"{PROG}: ambiguous: {name}.md exists in {' '.join(found)}")
+            build_one(
+                arguments, templates, pathlib.Path(build), built_from, found[0], name
+            )
+            return 0
+        for root in roots:
+            for src in sorted(glob.glob(f"{glob.escape(root)}/*.md")):
+                document = os.path.basename(src).removesuffix(".md")
+                build_one(
+                    arguments,
+                    templates,
+                    pathlib.Path(build),
+                    built_from,
+                    root,
+                    document,
+                )
+    # One empty root among several may pass, as where each checkout gives one, but a run
+    # that renders nothing at all is a caller's mistake.
+    if not built_from:
+        sys.exit(f"{PROG}: no documents under: {' '.join(roots)}")
+    print(f"{PROG}: built {len(built_from)} document(s)", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

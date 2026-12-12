@@ -1,7 +1,5 @@
 """A tool's command line, run through its entry point in process or as a command."""
 
-from __future__ import annotations
-
 import contextlib
 import io
 import re

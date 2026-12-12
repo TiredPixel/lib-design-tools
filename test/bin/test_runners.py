@@ -1,87 +1,35 @@
-"""The runners in bin/, run as another repository runs them.
+"""The runners in bin/, run in a repository taking this one."""
 
-They run from the root of a fabricated repository whose lib/design-tools links to this
-one, whose bin/ links to the runners through it, and whose bin/settings sources the
-design layer, as a repository taking this one has them.
-"""
-
-import os
+import json
 import pathlib
 import socket
 import subprocess
-import textwrap
 import time
-import unittest.mock
 import urllib.request
 
 import consumer
 from child import WAIT_S
 
-LINKED_RUNNERS = ("format", "lint", "test", "preview")
-
 UNFORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>\n'
 FORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" /></svg>\n'
-# Laid out as an office application might write a part, which no formatter would
-# leave alone: CRLF, a doubled space, single quotes and no final newline.
+# Laid out as an office application might write a part, which no formatter would leave
+# alone: CRLF, a doubled space, single quotes and no final newline.
 OOXML_PART = (
-    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
-    "<w:document xmlns:w=\"u\"  w:a='1'><w:body/></w:document>"
-)
-MALFORMED_XML = "<a><b></a>\n"
-# Every lint and format run takes the workflows, so each tree holds one.
-WORKFLOW = (
-    "---\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo a\n"
-    '"on": push\n'
-)
-WORKFLOW_LINES = (
-    "lint: checking 1 sorted YAML file(s)",
-    "lint: checking 1 YAML file(s) with yamllint",
-    "lint: checking 1 workflow(s)",
-    "format: formatting 1 sorted YAML file(s)",
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+    b"<w:document xmlns:w=\"u\"  w:a='1'><w:body/></w:document>"
 )
 
-PASSING_TEST = (
-    "import unittest\n\n\nclass A(unittest.TestCase):\n    def test_a(self):\n"
-    "        pass\n"
-)
-SKIPPING_TEST = (
-    "import unittest\n\n\nclass A(unittest.TestCase):\n    def test_a(self):\n"
-    "        self.skipTest('missing')\n"
-)
+PASSING_TEST = """
+import unittest
 
 
-# What runner/format-host sets alongside its binds, which bin/format refuses to run
-# without; the fabricated repositories here are the tree itself, so need no bind.
-MOUNTED = {"FORMAT_MOUNTS": "1"}
+class A(unittest.TestCase):
+    def test_a(self):
+        pass
+"""
 
 
 class Repository(consumer.ConsumerTestCase):
-    RUNNERS = LINKED_RUNNERS
-
-    def setUp(self):
-        super().setUp()
-        self.write(".github/workflows/a.yml", WORKFLOW)
-
-    def write(self, name, text):
-        if isinstance(text, str):
-            text = textwrap.dedent(text).lstrip()
-        return super().write(name, text)
-
-    def run_bin(self, runner, *args, env=None):
-        # Without the caller's PYTEST_ADDOPTS, so a nested pytest reads only the
-        # options the runner gives it.
-        inherited = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
-        return subprocess.run(
-            [f"bin/{runner}", *args],
-            cwd=self.root,
-            env={**inherited, **MOUNTED, **(env or {})},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=WAIT_S,
-        )
-
     def assertPasses(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -89,150 +37,171 @@ class Repository(consumer.ConsumerTestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(message, result.stdout + result.stderr)
 
-    def runner_lines(self, result):
-        """The runners' own lines, each pass announcing itself on stderr.
 
-        Those of the workflow passes every run makes are left out.
-        """
-        return [
-            line
-            for line in result.stderr.splitlines()
-            if line.startswith(("format: ", "lint: ", "test: "))
-            and line not in WORKFLOW_LINES
-        ]
+class LintTest(Repository):
+    def test_an_empty_repository_passes(self):
+        self.assertPasses(self.run_bin("lint"))
+
+    def test_runs_each_set_found(self):
+        self.write("README.md", "* a\n")
+        self.write("a.toml", "a = 1\n")
+        result = self.run_bin("lint")
+        self.assertFails(result, "README.md")
+        self.assertIn("lint: checking 1 Markdown file(s)", result.stderr)
+        self.assertIn("lint: checking 1 TOML file(s)", result.stderr)
+        self.assertIn("lint: failed: mdformat\n", result.stderr)
+
+
+class FormatTest(Repository):
+    def test_writes_only_under_the_paths_make_bound(self):
+        self.settings("skip_paths+=(src/legacy)\n")
+        for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md"):
+            self.write(name, "* a\n")
+        self.assertPasses(self.run_bin("format", DESIGN_FORMAT_PATHS="bin docs src"))
+        self.assertEqual(
+            {
+                name: (self.root / name).read_text()
+                for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md")
+            },
+            {
+                "docs/a.md": "- a\n",
+                "src/b.md": "- a\n",
+                "src/legacy/c.md": "* a\n",
+                "d.md": "* a\n",
+            },
+        )
+
+    def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
+        # The image's, which mdformat finds in the tree's parent there.
+        (self.root / ".mdformat.toml").symlink_to("lib/design-tools/.mdformat.toml")
+        document = "A claim.[^1]\n\n> [!NOTE]\n> Read this.\n\n[^1]: A note.\n"
+        self.write("docs/A.md", document)
+        self.assertPasses(self.run_bin("format"))
+        self.assertEqual((self.root / "docs/A.md").read_text(), document)
+        self.assertPasses(self.run_bin("lint"))
+        # As tools/docx-render reads it.
+        result = self.run_command("pandoc", "--from=gfm", "--to=json", "docs/A.md")
+        self.assertPasses(result)
+        claim, alert = json.loads(result.stdout)["blocks"]
+        self.assertEqual(claim["c"][-1]["t"], "Note")
+        self.assertEqual((alert["t"], alert["c"][0][1]), ("Div", ["note"]))
 
 
 class DesignPassTest(Repository):
-    """The passes the design layer adds."""
-
     def test_svg(self):
-        self.settings("svg_files() { printf '%s\\0' a.svg; }\n")
         self.write("a.svg", UNFORMATTED_SVG)
-        self.assertFails(self.run_bin("lint"), "lint: failed: prettier-svg")
-        result = self.run_bin("format")
-        self.assertPasses(result)
-        self.assertEqual(
-            self.runner_lines(result), ["format: formatting 1 SVG file(s)"]
-        )
+        self.assertFails(self.run_bin("lint"), "a.svg")
+        self.assertPasses(self.run_bin("format"))
         self.assertEqual((self.root / "a.svg").read_text(), FORMATTED_SVG)
-        result = self.run_bin("lint")
-        self.assertPasses(result)
-        self.assertEqual(self.runner_lines(result), ["lint: checking 1 SVG file(s)"])
-
-    def test_svg_that_does_not_parse_fails_the_lint(self):
-        self.settings("svg_files() { printf '%s\\0' a.svg; }\n")
-        self.write("a.svg", "<svg><path\n")
-        self.assertFails(self.run_bin("lint"), "a.svg: SyntaxError")
+        self.assertPasses(self.run_bin("lint"))
 
     def test_palette(self):
-        self.settings(
-            "palette_args() {\n"
-            "    printf '%s\\0' p.yml --prefix x --json p.json --css p.css\n"
-            "}\n"
+        self.write("src/palette/palette.yml", '---\na: "#000000"\n')
+        self.assertPasses(self.run_bin("format"))
+        self.assertIn(
+            "--palette-a: #000000;",
+            (self.root / "src/palette/palette.css").read_text(),
         )
-        self.write("p.yml", 'a: "#000000"\n')
-        result = self.run_bin("format")
-        self.assertPasses(result)
-        self.assertEqual(
-            self.runner_lines(result), ["format: running palette-generate"]
-        )
-        self.assertIn("--x-a: #000000;", (self.root / "p.css").read_text())
-        result = self.run_bin("lint")
-        self.assertPasses(result)
-        checking = "lint: running palette-generate --check"
-        self.assertEqual(self.runner_lines(result), [checking])
-        self.write("p.yml", 'a: "#FFFFFF"\n')
-        result = self.run_bin("lint")
+        self.assertTrue((self.root / "src/palette/palette.json").exists())
+        self.assertPasses(self.run_bin("lint"))
+        self.write("src/palette/palette.yml", '---\na: "#FFFFFF"\n')
         self.assertFails(
-            result, "palette-generate: p.json or p.css is stale against p.yml"
-        )
-        self.assertEqual(
-            self.runner_lines(result), [checking, "lint: failed: palette-generate"]
+            self.run_bin("lint"),
+            "palette-generate: src/palette/palette.json or src/palette/palette.css is "
+            "stale against src/palette/palette.yml",
         )
 
-    def test_palette_lint_passes_palette_generate_s_own_failure(self):
-        # Neither is staleness, so lint adds no word of its own to the tool's.
-        for args, message in (
-            (
-                "gone.yml --prefix x --json p.json --css p.css",
-                "palette-generate: gone.yml: no such file",
-            ),
-            ("p.yml --bogus", "Usage: palette-generate"),
-        ):
-            with self.subTest(args=args):
-                self.settings(f"palette_args() {{ printf '%s\\0' {args}; }}\n")
-                result = self.run_bin("lint")
-                self.assertFails(result, message)
-                self.assertNotIn("stale", result.stderr)
+    def test_a_moved_palette(self):
+        self.settings(consumer.READ_BY_RUNNERS + "palette=design/colours.yml\n")
+        self.write("design/colours.yml", '---\na: "#000000"\n')
+        self.assertPasses(self.run_bin("format"))
+        self.assertIn(
+            "--colours-a: #000000;", (self.root / "design/colours.css").read_text()
+        )
+        self.assertPasses(self.run_bin("lint"))
+
+    def test_no_palette(self):
+        self.settings("palette=''\n")
+        self.write("src/palette/palette.yml", '---\na: "#000000"\n')
+        self.assertPasses(self.run_bin("format"))
+        self.assertFalse((self.root / "src/palette/palette.css").exists())
+
+    def test_xml_is_checked_and_never_rewritten(self):
+        self.write("a.xml", OOXML_PART)
+        self.assertPasses(self.run_bin("lint"))
+        self.assertPasses(self.run_bin("format"))
+        self.assertEqual((self.root / "a.xml").read_bytes(), OOXML_PART)
+        self.write("a.xml", '<a xmlns:x="u"><y:b/></a>\n')
+        self.assertFails(self.run_bin("lint"), "a.xml:1:15: unbound prefix")
 
     def test_references(self):
-        self.settings(
-            "references_args() {\n    printf '%s\\0' --no-external --root . a.html\n}\n"
-        )
-        self.write("a.html", '<link rel="stylesheet" href="gone.css">\n')
+        self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         self.assertFails(self.run_bin("lint"), "gone.css")
-        self.write("gone.css", "a {}\n")
+        self.write("gone.css", "a {\n}\n")
+        self.assertPasses(self.run_bin("lint"))
+
+    def test_external_references_are_refused_by_default(self):
+        # In a stylesheet, which render-check does not load.
+        self.write("a.css", '@import url("https://example.com/a.css");\n')
+        self.assertFails(self.run_bin("lint"), "which --no-external refuses")
+        self.settings(consumer.READ_BY_RUNNERS + "references_check_args=()\n")
+        self.assertPasses(self.run_bin("lint"))
+
+    def test_a_site_root(self):
+        self.write("site/a.html", '<link rel="stylesheet" href="/a.css" />\n')
+        self.write("site/a.css", "a {\n}\n")
+        self.assertFails(self.run_bin("lint"), "/a.css")
+        self.settings(consumer.READ_BY_RUNNERS + "site_root=site\n")
         self.assertPasses(self.run_bin("lint"))
 
     def test_render(self):
-        self.settings("render_args() { printf '%s\\0' --root . a.html; }\n")
         self.write("a.html", "<!doctype html>\n<script>missing();</script>\n")
         self.assertFails(self.run_bin("lint"), "a.html")
         self.write("a.html", "<!doctype html>\n<p>a</p>\n")
-        result = self.run_bin("lint")
-        self.assertPasses(result)
-        self.assertEqual(self.runner_lines(result), ["lint: running render-check"])
+        self.assertPasses(self.run_bin("lint"))
 
-    def test_ooxml(self):
-        self.settings("ooxml_args() { printf '%s\\0' gone.dotx; }\n")
-        result = self.run_bin("lint")
-        self.assertFails(result, "lint: failed: ooxml-check")
-        self.assertEqual(
-            self.runner_lines(result),
-            ["lint: running ooxml-check", "lint: failed: ooxml-check"],
+    def test_render_check_args(self):
+        self.settings("render_check_args=(--bogus)\n")
+        self.write("a.html", "<!doctype html>\n<p>a</p>\n")
+        self.assertFails(
+            self.run_bin("lint"), "render-check: error: unrecognized arguments: --bogus"
         )
 
-    def test_lint_only_xml_is_checked_and_never_rewritten(self):
-        self.settings("xml_lint_files() { printf '%s\\0' a.xml; }\n")
-        for text, message in (
-            (OOXML_PART, None),
-            (MALFORMED_XML, "a.xml:1:8: mismatched tag"),
-            ('<a xmlns:x="u"><y:b/></a>\n', "a.xml:1:15: unbound prefix"),
-        ):
-            with self.subTest(message=message):
-                self.write("a.xml", text.encode())
-                result = self.run_bin("lint")
-                if message is None:
-                    self.assertPasses(result)
-                else:
-                    self.assertFails(result, message)
-                self.assertEqual(
-                    self.runner_lines(result)[0],
-                    "lint: checking 1 lint-only XML file(s)",
-                )
-                result = self.run_bin("format")
-                self.assertPasses(result)
-                self.assertEqual(self.runner_lines(result), [])
-                # As bytes, since reading text would fold the CRLF.
-                self.assertEqual((self.root / "a.xml").read_bytes(), text.encode())
+    def test_each_template_source_is_checked(self):
+        self.write("src/House.dotx.yml", "design-system: design\ncheck-fonts: f\n")
+        self.write("src/word__document.xml", "<a/>\n")
+        self.write("docs/A.md", "a\n")
+        self.write("alpha/x/docs/B.md", "b\n")
+        self.write("alpha/x/docs/sub/C.md", "c\n")
+        result = self.run_bin("lint", DOCX_ROOTS="docs alpha/*/docs gone")
+        self.assertFails(result, "ooxml-check: dist/House.dotx: No such file")
+        self.assertIn("ooxml-check: design/f: No such file", result.stderr)
+        self.assertIn("lint: checking the glyphs of 3 file(s) for House", result.stderr)
+        self.assertIn(
+            "glyph-check: error: --fonts design/f holds no .ttf", result.stderr
+        )
 
-    def test_lint_only_xml_reports_every_failing_file(self):
-        self.settings("xml_lint_files() { printf '%s\\0' a.xml b.xml c.xml; }\n")
-        self.write("a.xml", MALFORMED_XML)
-        self.write("b.xml", OOXML_PART.encode())
-        self.write("c.xml", "<a>\n")
-        result = self.run_bin("lint")
-        self.assertFails(result, "a.xml:1:8: mismatched tag")
-        self.assertIn("c.xml:2:0: no element found", result.stdout + result.stderr)
-        self.assertNotIn("b.xml", result.stdout + result.stderr)
+    def test_a_template_source_turning_glyphs_off(self):
+        self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
+        result = self.run_bin("lint", DOTX_OUT="out")
+        self.assertFails(result, "ooxml-check: out/House.dotx: No such file")
+        self.assertIn("ooxml-check: design/src/fonts: No such file", result.stderr)
+        self.assertNotIn("checking the glyphs", result.stderr)
+
+    def test_a_pass_of_the_repository_own(self):
+        self.settings(
+            """
+            lint_extra() {
+                design_lint
+                check ooxml-check "$tools/ooxml-check" --pandoc vendor/House.dotx
+            }
+            """
+        )
+        self.assertFails(self.run_bin("lint"), "ooxml-check: vendor/House.dotx")
 
 
 class GateTest(Repository):
-    def test_named_tests_skip_the_lint_and_reach_the_tools(self):
-        self.settings(
-            "pytest_args() { printf '%s\\0' --no-skips; }\n"
-            "references_args() { printf '%s\\0' --root . gone.html; }\n"
-        )
+    def test_named_tests_skip_the_lint_and_reach_the_tools_and_helpers(self):
         self.write(
             "test/test_a.py",
             """
@@ -248,100 +217,87 @@ class GateTest(Repository):
             """,
         )
         self.write("test/helper.py", "OK = True\n")
-        self.write("pytest.ini", "[pytest]\npythonpath = test\n")
+        self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         result = self.run_bin("test", "test/test_a.py")
         self.assertPasses(result)
-        self.assertEqual(self.runner_lines(result), ["test: running pytest"])
         self.assertIn("1 passed", result.stdout)
 
-    def test_the_whole_gate_lints_first(self):
+    def test_the_whole_gate_tests_only_once_the_lint_passes(self):
+        self.write(
+            "test/test_a.py", PASSING_TEST.replace("pass", 'open("ran", "x").close()')
+        )
+        self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
+        self.assertFails(self.run_bin("test"), "gone.css")
+        self.assertFalse((self.root / "ran").exists())
         self.write("a.html", "<p>a</p>\n")
-        self.settings(
-            "pytest_args() { printf '%s\\0' --no-skips; }\n"
-            "references_args() { printf '%s\\0' --root . a.html; }\n"
-        )
-        self.write("test/test_a.py", PASSING_TEST)
-        # Confined, since pytest given no path would also collect lib/design-tools.
-        self.write("pytest.ini", "[pytest]\ntestpaths = test\n")
-        result = self.run_bin("test")
-        self.assertPasses(result)
-        self.assertEqual(
-            self.runner_lines(result),
-            ["lint: running references-check", "test: running pytest"],
-        )
+        self.assertPasses(self.run_bin("test"))
+        self.assertTrue((self.root / "ran").exists())
 
-    def test_a_failing_lint_ends_the_gate(self):
-        self.settings(
-            "pytest_args() { :; }\n"
-            "references_args() { printf '%s\\0' --root . gone.html; }\n"
-        )
-        self.write("test/test_a.py", PASSING_TEST)
-        result = self.run_bin("test")
-        self.assertFails(result, "lint: failed: references-check")
-        self.assertNotIn("test: running pytest", result.stderr)
+    def test_a_document_failing_to_render_fails_the_gate(self):
+        self.settings("docx_templates() { printf '%s\\0' T.dotx; }\n")
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "---\nlang: en\n")
+        self.assertFails(self.run_bin("test"), "docx-render: docs/A.yml: no title")
 
     def test_a_failing_test_fails_the_gate(self):
-        self.settings("pytest_args() { :; }\n")
-        self.write("test/test_a.py", PASSING_TEST.replace("pass", "self.fail('x')"))
-        result = self.run_bin("test", "test/test_a.py")
-        self.assertFails(result, "test: failed: python")
+        self.write("test/test_a.py", PASSING_TEST.replace("pass", 'self.fail("x")'))
+        self.assertFails(self.run_bin("test", "test/test_a.py"), "1 failed")
 
-    def test_the_repository_s_own_pytest_configuration_applies(self):
-        self.settings("pytest_args() { :; }\n")
-        self.write("pytest.ini", "[pytest]\npython_files = check_*.py\n")
-        self.write("test/check_a.py", PASSING_TEST)
-        self.write("test/test_ignored.py", "raise SystemExit('collected')\n")
+    def test_a_warning_fails_unless_pytest_args_allows_it(self):
+        self.write(
+            "test/test_a.py",
+            PASSING_TEST.replace(
+                "import unittest", "import unittest\nimport warnings"
+            ).replace("pass", 'warnings.warn("w", UserWarning)'),
+        )
+        self.assertFails(self.run_bin("test", "test/test_a.py"), "1 failed")
+        self.settings("pytest_args+=(-W 'ignore::UserWarning')\n")
+        self.assertPasses(self.run_bin("test", "test/test_a.py"))
+
+    def test_a_moved_test_dir(self):
+        self.settings(consumer.READ_BY_RUNNERS + "test_dir=tests\n")
+        self.write("tests/test_a.py", PASSING_TEST)
         result = self.run_bin("test")
         self.assertPasses(result)
         self.assertIn("1 passed", result.stdout)
 
-    def test_a_skip_fails_only_with_no_skips(self):
-        self.write("test/test_a.py", SKIPPING_TEST)
-        self.settings("pytest_args() { :; }\n")
-        self.assertPasses(self.run_bin("test", "test/test_a.py"))
-        self.settings("pytest_args() { printf '%s\\0' --no-skips; }\n")
+    def test_naming_tests_without_a_test_dir_fails(self):
+        self.write("tests/test_a.py", PASSING_TEST)
         self.assertFails(
-            self.run_bin("test", "test/test_a.py"), "skipped, which --no-skips fails"
+            self.run_bin("test", "tests/test_a.py"),
+            "test: test is not a folder, so there are no tests to name",
         )
 
-    def test_naming_tests_without_pytest_args_fails(self):
-        self.settings("")
-        self.write("test/test_a.py", PASSING_TEST)
-        self.assertFails(
-            self.run_bin("test", "test/test_a.py"),
-            "test: bin/settings: pytest_args is not set, so there are no tests to name",
-        )
+    def test_documents_naming_a_template_are_rendered(self):
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "---\ntemplate: House\ntitle: A\n")
+        self.assertFails(self.run_bin("test"), "test: failed: build-docx")
+
+    def test_documents_are_rendered_where_a_template_is_found(self):
+        self.settings("docx_templates() { printf '%s\\0' lib/house/out/House.dotx; }\n")
+        self.write("docs/A.md", "# A\n")
+        result = self.run_bin("test")
+        self.assertFails(result, "test: failed: build-docx")
+        self.assertIn("test: rendering the documents as drafts", result.stderr)
+
+    def test_documents_with_no_template_are_left_alone(self):
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "---\ntitle: A\n")
+        result = self.run_bin("test")
+        self.assertPasses(result)
+        self.assertNotIn("rendering", result.stderr)
 
 
 class PreviewTest(Repository):
     def test_refuses_an_argument(self):
-        self.settings("")
         result = self.run_bin("preview", "a")
         self.assertEqual((result.returncode, result.stderr), (2, "Usage: preview\n"))
 
-    def test_refuses_without_a_start(self):
-        self.settings("")
-        self.assertFails(
-            self.run_bin("preview"), "preview: bin/settings: preview_start is not set"
-        )
-        self.settings("# shellcheck disable=SC2034\npreview_start=\n")
-        self.assertFails(self.run_bin("preview"), "preview_start is not set")
-
-    def test_refuses_a_start_written_as_a_function(self):
-        self.settings("preview_start() { printf '%s\\0' /pages/; }\n")
-        self.assertFails(
-            self.run_bin("preview"),
-            "preview: bin/settings: preview_start must be a variable, not a function",
-        )
-
-    def test_serves_every_address_and_redirects_to_the_start(self):
-        # urlopen sends a request through the proxy http_proxy names unless no_proxy
-        # matches its host, as a string, and no proxy can reach this loopback server.
-        self.enterContext(unittest.mock.patch.dict(os.environ, {"no_proxy": "*"}))
-        self.settings("# shellcheck disable=SC2034\npreview_start=/pages/\n")
-        self.write("pages/index.html", "<p>page</p>")
+    def test_serves_the_site_root_on_every_address_from_src(self):
+        self.settings("site_root=site\n")
+        self.write("site/src/index.html", "<p>page</p>")
         server = subprocess.Popen(
-            ["bin/preview"],
+            ["lib/design-tools/bin/preview"],
             cwd=self.root,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -362,7 +318,7 @@ class PreviewTest(Repository):
                     self.fail(f"bin/preview did not listen within {WAIT_S}s")
                 time.sleep(0.1)
         with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=10) as response:
-            self.assertEqual(response.url, "http://127.0.0.1:8080/pages/")
+            self.assertEqual(response.url, "http://127.0.0.1:8080/src/")
             self.assertIn(b"page", response.read())
         # The test container has no network but loopback, so the wildcard bind is read
         # from the kernel's socket table: 0.0.0.0:8080, listening.

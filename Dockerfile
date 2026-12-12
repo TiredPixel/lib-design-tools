@@ -24,54 +24,147 @@
 # TRACK ARG YQ_SHA256_AMD64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_SHA256_ARM64 sha256:https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64 https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/checksums-bsd
 # TRACK ARG YQ_VERSION github:mikefarah/yq
+# python3-psutil is left out, so xdist's -n auto counts the CPUs the container
+# may use.
+# TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:python3 debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
-# TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
+# TRACK LOCK mdformat pypi:mdformat pypi:mdformat-footnote pypi:mdformat-frontmatter pypi:mdformat-gfm pypi:mdformat-gfm-alerts
+# TRACK LOCK npm debian:npm
+# TRACK LOCK wheels debian:python3-pip
+#===============================================================================
+# The lock alone, so the stages mounting it match whether the context is this
+# repository or one taking it, the folder given by DESIGN_TOOLS.
+FROM scratch AS lock
+
+ARG DESIGN_TOOLS=.
+COPY ${DESIGN_TOOLS}/Dockerfile.lock /
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS npm-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/npm,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS dev-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/dev,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels
 
 SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
 
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        python3-pip \
-    && rm -rf /var/lib/apt/lists/*
+ARG TARGETARCH
 
-RUN --mount=type=bind,source=Dockerfile.lock,target=/lock \
+RUN --network=none \
+    --mount=type=bind,from=wheels-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        /debs/*.deb
+
+RUN --mount=type=bind,from=lock,target=/lock \
     python3 -m pip download --disable-pip-version-check --require-hashes \
     --no-deps --only-binary=:all: -d /wheels \
     -r /lock/mdformat/requirements.txt
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS npm
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+RUN --network=none \
+    --mount=type=bind,from=npm-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/npm,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        /debs/*.deb
+
+# The lock is linked in, since npm ci installs beside it and the mount is
+# read-only.
+RUN --mount=type=bind,from=lock,target=/lock \
+    mkdir /tmp/js \
+    && ln -s /lock/js/package.json /lock/js/package-lock.json /tmp/js/ \
+    && npm ci --prefix /tmp/js --cache /npm --ignore-scripts --no-audit \
+        --no-fund --no-update-notifier
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS dev
 
 SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
 
-# python3-psutil is left out, so xdist's -n auto counts the CPUs the container
-# may use.
-RUN apt-get update \
+ARG TARGETARCH
+
+RUN --network=none \
+    --mount=type=bind,from=dev-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/dev,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates \
-        chromium \
-        curl \
-        diffutils \
-        docker-compose \
-        expat \
-        git \
-        jq \
-        npm \
-        pandoc \
-        python3 \
-        python3-markdown-it \
-        python3-mdit-py-plugins \
-        python3-pytest \
-        python3-pytest-subtests \
-        python3-pytest-xdist \
-        python3-tinycss2 \
-        python3-venv \
-        python3-yaml \
-        shellcheck \
-        shfmt \
-        yamllint \
-    && rm -rf /var/lib/apt/lists/*
+        /debs/*.deb
 
 ENV LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
@@ -134,9 +227,9 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/dotenv-linter.tar.gz -C /usr/local/bin dotenv-linter \
         && rm /tmp/dotenv-linter.tar.gz
 
-ARG HADOLINT_SHA256_AMD64=c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
-ARG HADOLINT_SHA256_ARM64=f6198ef8090f404dbb771abfee086eb8c48ac177f30da7fd3510aca35b344b5d
-ARG HADOLINT_VERSION=2.15.1
+ARG HADOLINT_SHA256_AMD64=a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+ARG HADOLINT_SHA256_ARM64=1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e
+ARG HADOLINT_VERSION=2.16.1
 RUN case $(uname -m) in \
         aarch64) arch=arm64 sha256=${HADOLINT_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${HADOLINT_SHA256_AMD64} ;; \
@@ -146,9 +239,9 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/hadolint /usr/local/bin/hadolint \
         && rm /tmp/hadolint
 
-ARG RUFF_SHA256_AMD64=94b33791f48cd54ab35ad673a443a5c001d3e6d87effeaba9899070b700d45f3
-ARG RUFF_SHA256_ARM64=d4eea36ee6228f6c6bbcf0aea4ebf66fe0e595eedc6cffe628d7b8ba3623390f
-ARG RUFF_VERSION=0.17.6
+ARG RUFF_SHA256_AMD64=1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf
+ARG RUFF_SHA256_ARM64=e89128ab7eee13d3d641b40098146ad7d4171f70bbb11a358838dc019a9dede3
+ARG RUFF_VERSION=0.17.7
 RUN case $(uname -m) in \
         aarch64) arch=aarch64 sha256=${RUFF_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${RUFF_SHA256_AMD64} ;; \
@@ -158,11 +251,9 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/ruff.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/ruff' \
         && rm /tmp/ruff.tar.gz
 
-# /etc/taplo.toml, which the RUN below writes, turns schemas off: taplo's lint,
-# check and validate otherwise fetch the schema a #:schema directive or a
-# top-level $schema key names, which --no-schema does not stop (taplo's
-# Configuration File page and crates/taplo-cli/src/commands/lint.rs, read
-# 2026-12-03).
+# /etc/taplo.toml turns schemas off, which taplo otherwise fetches even under
+# --no-schema (taplo's Configuration File page and
+# crates/taplo-cli/src/commands/lint.rs, read 2026-12-03).
 ENV TAPLO_CONFIG=/etc/taplo.toml
 # taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read
 # 2026-11-20), so the hashes are of the downloads.
@@ -194,23 +285,25 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/yq /usr/local/bin/yq \
         && rm /tmp/yq
 
-# Debian 13's mdformat package carries neither plugin (apt-cache show mdformat,
-# read 2026-11-20).
+# Debian 13's mdformat package carries none of the plugins (apt-cache search
+# mdformat, read 2026-12-12).
 RUN --network=none \
     --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
-    --mount=type=bind,source=Dockerfile.lock,target=/lock \
+    --mount=type=bind,from=lock,target=/lock \
     python3 -m venv /opt/mdformat \
     && /opt/mdformat/bin/python -m pip install --disable-pip-version-check \
         --no-index --find-links=/wheels -r /lock/mdformat/requirements.txt \
     && ln -s /opt/mdformat/bin/mdformat /usr/local/bin/
 
-# The lock is linked in, since npm ci installs beside it and the mount is
-# read-only.
-RUN --mount=type=bind,source=Dockerfile.lock,target=/lock \
+# From the npm stage's cache, with no network, so npm takes only what that
+# stage checked; the lock is linked in, as there.
+RUN --network=none \
+    --mount=type=bind,from=npm,source=/npm,target=/npm \
+    --mount=type=bind,from=lock,target=/lock \
     mkdir /opt/js \
     && ln -s /lock/js/package.json /lock/js/package-lock.json /opt/js/ \
-    && npm ci --prefix /opt/js --engine-strict --ignore-scripts --no-audit \
-        --no-fund --no-update-notifier
+    && npm ci --prefix /opt/js --cache /npm --offline --engine-strict \
+        --ignore-scripts --no-audit --no-fund --no-update-notifier
 
 ENV PATH=/opt/js/node_modules/.bin:$PATH
 
@@ -227,8 +320,6 @@ USER $USER_UID:$USER_GID
 
 WORKDIR /home/x/r
 
-ENV PATH=/home/x/r/bin:$PATH
-
 # Last, so the labels invalidate no earlier layer.
 ARG GIT_DESCRIBE
 ARG IMAGE_SOURCE=https://github.com/TiredPixel/lib-design-tools
@@ -237,7 +328,18 @@ LABEL org.opencontainers.image.version=$GIT_DESCRIBE
 #===============================================================================
 FROM dev AS test
 
-COPY --chown=x:x . .
+# This repository's folder in the tree: . here, the submodule's path in a
+# repository taking it.
+ARG DESIGN_TOOLS=.
+# The tool configs, in the tree's parent, where each tool finds them for a tree
+# holding none of its own.
+COPY ${DESIGN_TOOLS}/.mdformat.toml \
+    ${DESIGN_TOOLS}/.shellcheckrc \
+    ${DESIGN_TOOLS}/.yamllint.yaml \
+    ${DESIGN_TOOLS}/checkmake.ini \
+    ${DESIGN_TOOLS}/ruff.toml \
+    /home/x/
+# The runners by bare name.
+ENV PATH=/home/x/r/${DESIGN_TOOLS}/bin:$PATH
 
-# By path, so a missing bin/test fails rather than PATH finding coreutils' test.
-CMD ["bin/test"]
+COPY --chown=x:x . .

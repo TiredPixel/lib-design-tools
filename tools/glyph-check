@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Fail unless every TrueType face in a directory maps every character the files use.
+
+A renderer sets a character its face lacks in a fallback font of its own choosing,
+without warning. A style may set text in capitals, so each character's upper case counts
+too. Control and format characters, Unicode's categories Cc and Cf, are skipped.
+
+A .xml file is a Word part, whose text is that of its w:t elements; any other file is
+read whole as UTF-8 text.
+
+Exit status: 0 when every face maps every character, 1 when any face lacks one, and 2 on
+a usage error.
+"""
+
+import argparse
+import pathlib
+import sys
+import unicodedata
+import warnings
+import xml.etree.ElementTree as ET
+
+import cli
+import design_ttf
+
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def text(path: pathlib.Path) -> str:
+    if path.suffix == ".xml":
+        return "".join(t.text or "" for t in ET.parse(path).iter(W + "t"))
+    return path.read_text(encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    parser = argparse.ArgumentParser(
+        formatter_class=cli.UsageFormatter,
+        prog="glyph-check",
+        description=__doc__.split("\n\n")[0],
+    )
+    parser.add_argument("--fonts", required=True, type=pathlib.Path, metavar="DIR")
+    parser.add_argument("files", nargs="+", type=pathlib.Path, metavar="FILE")
+    arguments = parser.parse_args(argv)
+    faces = sorted(arguments.fonts.glob("*.ttf"))
+    if not faces:
+        parser.error(f"--fonts {arguments.fonts} holds no .ttf")
+
+    used = set()
+    for path in arguments.files:
+        content = text(path)
+        used.update(content, content.upper())
+    mapped = {face.name: design_ttf.coverage(face.read_bytes()) for face in faces}
+    status = 0
+    for char in sorted(used):
+        if unicodedata.category(char) in {"Cc", "Cf"}:
+            continue
+        lacking = [name for name, codes in mapped.items() if ord(char) not in codes]
+        if lacking:
+            label = f"U+{ord(char):04X} {unicodedata.name(char, '')}".rstrip()
+            print(
+                f"glyph-check: {label}: lacking in {', '.join(lacking)}",
+                file=sys.stderr,
+            )
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

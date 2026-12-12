@@ -1,161 +1,164 @@
-#!/usr/bin/env bash
-#
-# Generate a palette's JSON and CSS from its YAML, the one source.
-#
-# The JSON is the YAML as data, aliases and merge keys expanded, in the YAML's
-# key order, opening with a $comment naming its source. The CSS holds one custom
-# property per colour leaf of that same data (a string #RGB, #RGBA, #RRGGBB or
-# #RRGGBBAA), named --P- and the leaf's full key path, lowercased, with _ as -
-# and list items numbered from 1, in the YAML's order. A leaf with no value, as
-# an unquoted colour gives, fails the run, as does any other string starting
-# with #. Two leaves that would share a name fail the run, as does a YAML
-# holding no colour at all or whose top level is not a mapping, and so does a
-# name holding anything but ASCII letters and digits, hyphens and non-ASCII
-# characters, since CSS would not read it as one name. Nothing in either output
-# depends on the clock or the environment, so a rerun on an unchanged YAML
-# changes nothing.
-#
-# --check writes nothing: it generates into a temporary directory and fails,
-# with a diff, where either output differs from what is on disk.
-set -Eeuo pipefail
-shopt -s inherit_errexit failglob
+#!/usr/bin/env python3
+"""Generate a palette's JSON and CSS from its YAML, as the README describes."""
 
-synopsis="Usage: palette-generate YAML --prefix P --json OUT --css OUT [--check]"
+import argparse
+import collections
+import difflib
+import json
+import pathlib
+import re
+import sys
+import warnings
 
-usage() {
-    echo "$synopsis" >&2
-    exit 2
+import cli
+import yaml
+
+COLOUR = re.compile(r"#(?:[0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})")
+NAME = re.compile(r"--(?:[a-z0-9-]|[^\x00-\x7F])+")
+BOOL = "tag:yaml.org,2002:bool"
+MERGE = "tag:yaml.org,2002:merge"
+TIMESTAMP = "tag:yaml.org,2002:timestamp"
+
+
+class Loader(yaml.SafeLoader):
+    """PyYAML's safe loader, with YAML 1.2's booleans and merges, and keys as written.
+
+    YAML 1.1's yes, no, on, off and dates stay strings, since a palette uses them as
+    state names and metadata.
+    """
+
+    def flatten_mapping(self, node):
+        # PyYAML puts merged keys ahead of the mapping's own. A dict keeps a key where
+        # it first comes and the value it last takes, so pairs in the YAML's order, each
+        # << spliced in where it stands, go ahead of PyYAML's.
+        pairs = list(node.value)
+        super().flatten_mapping(node)
+        if any(key.tag == MERGE for key, _ in pairs):
+            placed = []
+            for key, value in pairs:
+                if key.tag != MERGE:
+                    placed.append((key, value))
+                    continue
+                subs = value.value if isinstance(value, yaml.SequenceNode) else [value]
+                placed += [pair for sub in subs for pair in sub.value]
+            node.value = placed + node.value
+
+    def construct_mapping(self, node, deep=False):
+        # A key is only ever a name in the output, so it stays the text written, which
+        # leaves 050 apart from 40, YAML 1.1's octal reading of it.
+        self.flatten_mapping(node)
+        return {
+            key.value
+            if isinstance(key, yaml.ScalarNode)
+            else self.construct_object(key, deep): self.construct_object(value, deep)
+            for key, value in node.value
+        }
+
+
+Loader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag not in {BOOL, TIMESTAMP}]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
+Loader.add_implicit_resolver(
+    BOOL, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
-die() {
-    echo "palette-generate: $*" >&2
-    exit 1
-}
 
-yaml=""
-check=false
+def leaves(node, path=()):
+    """Yield each leaf under node with its key path, list items numbered from 1."""
+    if isinstance(node, dict | list):
+        items = node.items() if isinstance(node, dict) else enumerate(node, 1)
+        for key, value in items:
+            yield from leaves(value, (*path, str(key)))
+    else:
+        yield path, node
 
-# Unset until given, so a repeat is refused even after an empty value, and so a
-# variable of the same name in the environment counts for nothing.
-unset prefix json css
-while [ $# -gt 0 ]; do
-    case $1 in
-    --prefix)
-        if [ $# -lt 2 ] || [ -n "${prefix+set}" ]; then usage; fi
-        prefix=$2
-        shift 2
-        ;;
-    --json)
-        if [ $# -lt 2 ] || [ -n "${json+set}" ]; then usage; fi
-        json=$2
-        shift 2
-        ;;
-    --css)
-        if [ $# -lt 2 ] || [ -n "${css+set}" ]; then usage; fi
-        css=$2
-        shift 2
-        ;;
-    --check)
-        check=true
-        shift
-        ;;
-    --help | -h)
-        echo "$synopsis"
-        exit 0
-        ;;
-    -*) usage ;;
-    *)
-        [ -z "$yaml" ] || usage
-        yaml=$1
-        shift
-        ;;
-    esac
-done
 
-if [ -z "$yaml" ] || [ -z "${prefix:-}" ] || [ -z "${json:-}" ] ||
-    [ -z "${css:-}" ]; then
-    usage
-fi
-[[ $prefix =~ ^[a-z][a-z0-9-]*$ ]] || die "prefix '$prefix' is not a CSS name"
-[ -f "$yaml" ] || die "$yaml: no such file"
+def refuse(message, lines):
+    """Exit with the message and the lines, where there are any."""
+    if lines:
+        sys.exit("\n".join([f"palette-generate: {message}", *lines]))
 
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
 
-# The JSON below adds a $comment key to the top level, which yq does only to a
-# mapping, failing with no word of the file on anything else. A file holding
-# nothing, or only comments, reads as null. The kind, not the tag, is tested, so
-# a mapping given a tag of its own still passes. yq prints a line per document,
-# and of the kinds, map, seq, scalar and alias, only map starts with m.
-top=$(yq 'kind + " " + tag' "$yaml")
-case $'\n'$top in
-$'\nscalar !!null') die "$yaml holds no colour" ;;
-*$'\n'[!m]*) die "$yaml: the top level is not a mapping" ;;
-esac
+def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+    parser = argparse.ArgumentParser(
+        prog="palette-generate",
+        description=__doc__,
+        formatter_class=cli.UsageFormatter,
+    )
+    parser.add_argument("yaml", metavar="YAML")
+    parser.add_argument("--prefix", required=True, metavar="P")
+    parser.add_argument("--json", required=True, metavar="OUT")
+    parser.add_argument("--css", required=True, metavar="OUT")
+    parser.add_argument(
+        "--check", action="store_true", help="write nothing; fail with a diff if stale"
+    )
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", args.prefix):
+        sys.exit(f"palette-generate: prefix '{args.prefix}' is not a CSS name")
 
-colour='^#([0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$'
-notice="Generated from $yaml, in its key order: edit that file, never this one."
+    data = yaml.load(pathlib.Path(args.yaml).read_text(encoding="utf-8"), Loader)
+    notice = (
+        f"Generated from {args.yaml}, in its key order: edit that file, never this one."
+    )
+    # Fails on any top level but a mapping, an empty file's included.
+    document = {"$comment": notice} | data
+    found = list(leaves(data))
 
-# Both outputs and the checks read the YAML with its aliases and << merge keys
-# expanded, which yq does only where asked, so the CSS holds every colour the
-# JSON does; merge keys follow the YAML spec, a key of the mapping's own winning
-# over a merged one.
-# $comment is the JSON key, written literally, not a shell variable.
-# shellcheck disable=SC2016
-COMMENT=$notice \
-    yq --yaml-fix-merge-anchor-to-spec -o=json -I2 \
-    'explode(.) | {"$comment": strenv(COMMENT)} + .' "$yaml" >"$out/json"
+    # A null leaf is most often an unquoted colour, which YAML reads as a comment.
+    refuse(
+        f"{args.yaml}: leaves with no value; quote a colour, since YAML reads an "
+        "unquoted # as a comment:",
+        [f"  {'.'.join(path)}" for path, value in found if value is None],
+    )
+    colours = [(p, v) for p, v in found if isinstance(v, str) and v.startswith("#")]
+    refuse(
+        f"{args.yaml}: leaves starting with # that are not a #RGB, #RGBA, #RRGGBB "
+        "or #RRGGBBAA colour:",
+        [
+            f"  {'.'.join(path)}: {json.dumps(value, ensure_ascii=False)}"
+            for path, value in colours
+            if not COLOUR.fullmatch(value)
+        ],
+    )
+    if not colours:
+        sys.exit(f"palette-generate: {args.yaml} holds no colour")
+    properties = [
+        (f"--{args.prefix}-" + "-".join(path).lower().replace("_", "-"), value)
+        for path, value in colours
+    ]
+    refuse(
+        f"{args.yaml}: keys making names CSS cannot read:",
+        [f"  {n}: {v};" for n, v in properties if not NAME.fullmatch(n)],
+    )
+    counts = collections.Counter(name for name, _ in properties)
+    refuse(
+        f"{args.yaml}: leaves sharing a name:",
+        sorted(f"  {name}" for name, count in counts.items() if count > 1),
+    )
 
-# Runs the yq filter given on every node of the expanded YAML. Lists become maps
-# keyed from 1 first, so a list position and a mapping key both reach the name
-# through the same path.
-nodes() {
-    COLOUR=$colour PREFIX=$prefix yq --yaml-fix-merge-anchor-to-spec '
-        explode(.)
-        | (.. | select(tag == "!!seq")) |= (to_entries | map(.key += 1) | from_entries)
-        | ..
-        | '"$1" "$yaml"
-}
+    css = "".join(f"  {name}: {value};\n" for name, value in properties)
+    outputs = {
+        args.json: json.dumps(document, indent=2, ensure_ascii=False) + "\n",
+        args.css: f'@charset "UTF-8";\n/* {notice} */\n:root {{\n{css}}}\n',
+    }
+    if not args.check:
+        for path, text in outputs.items():
+            pathlib.Path(path).write_text(text, encoding="utf-8")
+        return
+    stale = False
+    for path, text in outputs.items():
+        old = pathlib.Path(path).read_text(encoding="utf-8").splitlines(keepends=True)
+        diff = list(difflib.unified_diff(old, text.splitlines(True), path, path))
+        sys.stdout.writelines(diff)
+        stale = stale or bool(diff)
+    if stale:
+        sys.exit(
+            f"palette-generate: {args.json} or {args.css} is stale against {args.yaml}"
+        )
 
-# A null leaf is most often an unquoted colour, which YAML reads as a comment.
-nulls=$(nodes 'select(tag == "!!null") | "  " + (path | join("."))')
-[ -z "$nulls" ] || die "$yaml: leaves with no value; quote a colour, since YAML reads an unquoted # as a comment:"$'\n'"$nulls"
 
-malformed=$(nodes 'select(tag == "!!str" and test("^#") and (test(strenv(COLOUR)) | not))
-    | "  " + (path | join(".")) + ": " + @json')
-[ -z "$malformed" ] || die "$yaml: leaves starting with # that are not a #RGB, #RGBA, #RRGGBB or #RRGGBBAA colour:"$'\n'"$malformed"
-
-nodes 'select(tag == "!!str" and test(strenv(COLOUR)))
-    | "  --" + strenv(PREFIX) + "-" + (path | join("-") | downcase | sub("_"; "-")) + ": " + . + ";"' \
-    >"$out/properties"
-
-[ -s "$out/properties" ] || die "$yaml holds no colour"
-
-# grep exits 1 when every line matches, and 2 on an error of its own.
-status=0
-invalid=$(grep -vP '^  --(?:[a-z0-9-]|[^\x00-\x7F])+: #[0-9A-Fa-f]+;$' \
-    "$out/properties") || status=$?
-[ $status -le 1 ] || die "grep failed reading the generated properties"
-[ -z "$invalid" ] || die "$yaml: keys making names CSS cannot read:"$'\n'"$invalid"
-
-collisions=$(cut -d':' -f1 "$out/properties" | sort | uniq -d)
-[ -z "$collisions" ] || die "$yaml: leaves sharing a name:"$'\n'"$collisions"
-
-{
-    echo '@charset "UTF-8";'
-    echo "/* $notice */"
-    echo ':root {'
-    cat "$out/properties"
-    echo '}'
-} >"$out/css"
-
-if $check; then
-    status=0
-    diff -u -- "$json" "$out/json" || status=1
-    diff -u -- "$css" "$out/css" || status=1
-    [ $status -eq 0 ] || die "$json or $css is stale against $yaml"
-    exit 0
-fi
-
-cat -- "$out/json" >"$json"
-cat -- "$out/css" >"$css"
+if __name__ == "__main__":
+    main()

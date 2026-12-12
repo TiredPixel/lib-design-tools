@@ -7,14 +7,8 @@ the first child of ``<head>``, ahead of anything the page loads, which records f
 resource loads, uncaught errors, unhandled rejections and ``console.error`` calls into a
 ``data-render-errors`` attribute on ``<html>``. Chromium's ``--dump-dom`` then hands
 back the DOM after scripts have run, attribute included.
-
-Only the Chromium call itself needs a browser, so everything else can be tested without
-one.
 """
 
-from __future__ import annotations
-
-import argparse
 import contextlib
 import dataclasses
 import functools
@@ -30,7 +24,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 
 ERRORS_ATTRIBUTE = "data-render-errors"
 
@@ -39,26 +33,15 @@ DEFAULT_BUDGET_MS = 5000
 DEFAULT_TIMEOUT_S = 60
 GROUP_EXIT_TIMEOUT_S = 10
 
-# Installed before anything else on the page runs. The `error` listener is in the
-# capture phase because a failed <link>, <script> or <img> load fires a non-bubbling
-# `error` event at the element, which only a capturing listener on window sees. The
-# attribute is written as `[]` up front so that its absence from the dumped DOM proves
-# the script never ran.
-#
-# Loads a stylesheet starts, such as @font-face fonts, background images and @import,
-# fire no event at the element that needs them, so failed responses are also read from
-# Resource Timing. Initiators whose failures an `error` event already reports, or whose
-# responses the page's own script sees, are skipped there, and so is a beacon, which
-# renders nothing and whose failure the page never sees. A failed @import does fire
-# `error` at a <style>, but with no URL, so that event is left to Resource Timing. A
-# no-cors response from another origin reports status 0, so its failure stays unseen. A
-# browser without `responseStatus` is recorded as unable to check, rather than passing
-# pages it could not check.
-#
-# Headless Chromium fetches the page's icon, the one an icon link names or else
-# /favicon.ico, and that fetch shows in the page's Resource Timing, but whether before
-# or after the DOM is dumped varies from run to run, so it is skipped rather than
-# failing a page only some of the time.
+# The `error` listener captures, since a failed <link>, <script> or <img> load fires a
+# non-bubbling `error` at the element. The attribute starts as `[]`, so its absence
+# proves the script never ran. Loads a stylesheet starts, such as fonts, background
+# images and @import, fire no event at an element, so their failures are read from
+# Resource Timing, which skips initiators an `error` event or the page's own script
+# already reports, and beacons. A failed @import's `error` at a <style> carries no URL,
+# so it is left to Resource Timing. A browser without `responseStatus` is recorded as
+# unable to check. The icon headless Chromium fetches reaches Resource Timing before or
+# after the DOM is dumped, varying by run, so it is skipped.
 CAPTURE_SCRIPT = """<script>(function () {
   var root = document.documentElement;
   var errors = [];
@@ -69,7 +52,9 @@ CAPTURE_SCRIPT = """<script>(function () {
   function text(value) {
     if (value instanceof Error) { return value.stack || String(value); }
     if (typeof value === 'string') { return value; }
-    try { return JSON.stringify(value); } catch (e) { return String(value); }
+    // JSON.stringify gives undefined for undefined, a function or a Symbol.
+    try { return JSON.stringify(value) ?? String(value); }
+    catch (e) { return String(value); }
   }
   root.setAttribute('ERRORS_ATTRIBUTE', '[]');
   window.addEventListener('error', function (event) {
@@ -120,7 +105,6 @@ CAPTURE_SCRIPT = """<script>(function () {
 })();</script>""".replace("ERRORS_ATTRIBUTE", ERRORS_ATTRIBUTE)
 
 _CLASS_SELECTOR = re.compile(r"\.(-?[A-Za-z_][A-Za-z0-9_-]*)")
-_PDF_PAGE = re.compile(rb"/Type\s*/Page(?![s\w])")
 
 HTML_SUFFIXES = frozenset({".html", ".htm"})
 # The pages a static server answers a directory with.
@@ -135,7 +119,6 @@ class RenderError(Exception):
 class Render:
     """The DOM Chromium dumped for a page, and the errors captured in it."""
 
-    url: str
     dom: str
     errors: list[dict]
 
@@ -151,11 +134,7 @@ def _offset(starts: list[int], position: tuple[int, int]) -> int:
 
 
 class _InsertionPoint(html.parser.HTMLParser):
-    """Find where the first child of ``<head>`` goes, by real markup only.
-
-    A parser rather than a pattern, so that ``<header>``, or ``<head>`` inside a comment
-    or a script, is never mistaken for the element.
-    """
+    """Find where the first child of ``<head>`` goes, as a parser sees the markup."""
 
     def __init__(self, text: str) -> None:
         super().__init__(convert_charrefs=True)
@@ -220,35 +199,24 @@ def parse_render_errors(dom: str) -> list[dict]:
             f"no {ERRORS_ATTRIBUTE} attribute on <html>: the capture script "
             "did not run, so the page was not checked"
         )
-    try:
-        errors = json.loads(value)
-    except json.JSONDecodeError as error:
-        raise RenderError(f"{ERRORS_ATTRIBUTE} is not valid JSON: {error}") from error
-    if not isinstance(errors, list):
-        raise RenderError(f"{ERRORS_ATTRIBUTE} is not a JSON array: {value}")
-    return errors
+    return json.loads(value)
 
 
-def describe_error(entry: object) -> str:
+_DESCRIPTIONS = {
+    "resource": "failed to load <{tag}> {url}",
+    "response": "failed to load {url} (HTTP {status}, started by {initiator})",
+    "unsupported": "not checked: {message}",
+    "unhandledrejection": "unhandledrejection: {message}",
+    "console.error": "console.error: {message}",
+}
+
+
+def describe_error(entry: dict) -> str:
     """Return a one-line description of a captured error entry."""
-    kind = entry.get("kind") if isinstance(entry, dict) else None
-    if kind == "resource":
-        return f"failed to load <{entry.get('tag')}> {entry.get('url')}"
-    if kind == "response":
-        return (
-            f"failed to load {entry.get('url')} "
-            f"(HTTP {entry.get('status')}, started by {entry.get('initiator')})"
-        )
-    if kind == "unsupported":
-        return f"not checked: {entry.get('message')}"
-    if kind == "error":
-        where = entry.get("source") or ""
-        if where:
-            where = f" (at {where}:{entry.get('line')})"
-        return f"uncaught error: {entry.get('message')}{where}"
-    if kind in ("unhandledrejection", "console.error"):
-        return f"{kind}: {entry.get('message')}"
-    return f"unrecognised entry: {json.dumps(entry)}"
+    if entry["kind"] == "error":
+        where = f" (at {entry['source']}:{entry['line']})" if entry["source"] else ""
+        return f"uncaught error: {entry['message']}{where}"
+    return _DESCRIPTIONS[entry["kind"]].format_map(entry)
 
 
 def parse_class_selector(selector: str) -> str:
@@ -289,10 +257,9 @@ def find_marked(dom: str, class_name: str) -> list[tuple[str, int]]:
 def refused(directory: str, url: str, path: str) -> bool:
     """Whether a server of ``directory`` refuses ``url``, which it maps to ``path``.
 
-    The tree served is usually a whole repository, so a segment starting ``.``, as
-    ``.git`` and ``.env`` have, is refused in the URL and in the real path, symlinks
-    followed, that the file is reached by, as is a real path outside ``directory``. A
-    directory is judged by the index it would be answered with, where it has one.
+    The tree served is usually a whole repository, so a segment starting ``.``, as in
+    ``.git``, is refused in the URL or the real path, as is a real path outside
+    ``directory``. A directory is judged by its index, where it has one.
     """
     segments = urllib.parse.unquote(urllib.parse.urlsplit(url).path).split("/")
     if any(segment.startswith(".") for segment in segments):
@@ -365,10 +332,8 @@ def serve(root: pathlib.Path) -> Iterator[str]:
 def served_path(root: pathlib.Path, page: pathlib.Path) -> str:
     """Return the path ``page`` is served at below ``root``, in POSIX form.
 
-    A symlinked page keeps its own path, so that it is requested where the link is and
-    its relative references resolve beside the link, not its target. Where ``root`` is
-    named through a symlink, or the page's directory through one, their real paths are
-    compared instead. Raises ValueError when ``page`` is not inside ``root``.
+    A symlinked page keeps its own path, so its relative references resolve beside the
+    link. Raises ValueError when ``page`` is not inside ``root``.
     """
     page_path = pathlib.Path(os.path.abspath(page))
     real_root = root.resolve()
@@ -390,25 +355,33 @@ def page_url(base_url: str, root: pathlib.Path, page: pathlib.Path) -> str:
 
 def _chromium(
     url: str,
-    action: list[str],
+    flags: list[str],
+    output: tuple[str, str] | None = None,
     *,
-    profile: str,
-    chromium: str,
-    budget_ms: int,
-    timeout_s: float,
-) -> str:
-    """Run headless Chromium on ``url`` with ``action``; return its stdout."""
-    command = [
-        chromium,
-        "--headless",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        f"--user-data-dir={profile}",
-        f"--virtual-time-budget={budget_ms}",
-        *action,
-        url,
-    ]
-    try:
+    chromium: str = DEFAULT_CHROMIUM,
+    budget_ms: int = DEFAULT_BUDGET_MS,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> str | bytes:
+    """Run headless Chromium on ``url`` with ``flags``; return its stdout.
+
+    Given ``output``, a flag that writes a file and the file's name, return the file's
+    bytes instead.
+    """
+    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
+        if output is not None:
+            flag, name = output
+            out = pathlib.Path(profile) / name
+            flags = [*flags, f"{flag}={out}"]
+        command = [
+            chromium,
+            "--headless",
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            f"--user-data-dir={profile}",
+            f"--virtual-time-budget={budget_ms}",
+            *flags,
+            url,
+        ]
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -416,170 +389,68 @@ def _chromium(
             text=True,
             start_new_session=True,
         )
-    except FileNotFoundError as error:
-        raise RenderError(f"cannot run {chromium!r}: {error}") from error
-    try:
-        stdout, stderr = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired as error:
-        raise RenderError(
-            f"{chromium} did not finish {url} within {timeout_s}s"
-        ) from error
-    finally:
-        _end_group(process, chromium)
-    if process.returncode != 0:
-        detail = stderr.strip() or "no output on stderr"
-        raise RenderError(f"{chromium} exited {process.returncode} on {url}: {detail}")
-    return stdout
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired as error:
+            raise RenderError(
+                f"{chromium} did not finish {url} within {timeout_s}s"
+            ) from error
+        finally:
+            _end_group(process, chromium)
+        if process.returncode != 0:
+            raise RenderError(
+                f"{chromium} exited {process.returncode} on {url}: {stderr.strip()}"
+            )
+        return stdout if output is None else out.read_bytes()
 
 
 def _end_group(process: subprocess.Popen, chromium: str) -> None:
     """Kill the process group ``process`` leads, and wait until it is gone.
 
-    Chromium's renderer, GPU and crashpad processes outlive the browser process, and go
-    on writing to the profile, whose removal would then fail. Once the leader is reaped,
-    the group's other members are reaped by whatever adopts them. Waiting for the leader
-    and then for the group to be gone share one bound of ``GROUP_EXIT_TIMEOUT_S``.
+    Chromium's renderer, GPU and crashpad processes outlive the browser process and go
+    on writing to the profile, whose removal would then fail. The group is given
+    ``GROUP_EXIT_TIMEOUT_S`` to go once the leader has.
     """
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
     process.stdout.close()
     process.stderr.close()
-    survived = (
-        f"processes {chromium} started survived SIGKILL for {GROUP_EXIT_TIMEOUT_S}s"
-    )
+    process.wait()
     deadline = time.monotonic() + GROUP_EXIT_TIMEOUT_S
-    try:
-        process.wait(timeout=deadline - time.monotonic())
-    except subprocess.TimeoutExpired as error:
-        raise RenderError(survived) from error
     while True:
         try:
             os.killpg(process.pid, 0)
         except ProcessLookupError:
             return
         if time.monotonic() > deadline:
-            raise RenderError(survived)
+            raise RenderError(
+                f"processes {chromium} started survived SIGKILL "
+                f"for {GROUP_EXIT_TIMEOUT_S}s"
+            )
         time.sleep(0.05)
 
 
-def dump_dom(
-    url: str,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> str:
+def dump_dom(url: str, **options: object) -> str:
     """Load ``url`` in headless Chromium and return the DOM it settles on."""
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        return _chromium(
-            url,
-            ["--dump-dom"],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
+    return _chromium(url, ["--dump-dom"], **options)
 
 
-def print_pdf(
-    url: str,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> bytes:
-    """Print ``url`` as headless Chromium's print does, and return the PDF.
-
-    The header and footer Chromium prints by default are left out.
-    """
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        out = pathlib.Path(profile) / "print.pdf"
-        _chromium(
-            url,
-            ["--no-pdf-header-footer", f"--print-to-pdf={out}"],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
-        if not out.is_file():
-            raise RenderError(f"{chromium} printed no PDF for {url}")
-        return out.read_bytes()
-
-
-def screenshot(
-    url: str,
-    width: int,
-    height: int,
-    *,
-    chromium: str = DEFAULT_CHROMIUM,
-    budget_ms: int = DEFAULT_BUDGET_MS,
-    timeout_s: float = DEFAULT_TIMEOUT_S,
-) -> bytes:
-    """Load ``url`` in headless Chromium and return a screenshot of it as a PNG.
-
-    The window is ``width`` by ``height`` pixels, and the ground transparent.
-    """
-    with tempfile.TemporaryDirectory(prefix="design-render-") as profile:
-        out = pathlib.Path(profile) / "screenshot.png"
-        _chromium(
-            url,
-            [
-                f"--screenshot={out}",
-                f"--window-size={width},{height}",
-                "--hide-scrollbars",
-                "--default-background-color=00000000",
-            ],
-            profile=profile,
-            chromium=chromium,
-            budget_ms=budget_ms,
-            timeout_s=timeout_s,
-        )
-        if not out.is_file():
-            raise RenderError(f"{chromium} took no screenshot of {url}")
-        return out.read_bytes()
-
-
-def sheet_count(pdf: bytes) -> int:
-    """The number of pages in a PDF Chromium printed.
-
-    Read from its page objects, which Chromium writes uncompressed.
-    """
-    return len(_PDF_PAGE.findall(pdf))
+def screenshot(url: str, width: int, height: int, **options: object) -> bytes:
+    """Return a PNG of ``url`` in a ``width`` by ``height`` window, ground clear."""
+    flags = [
+        f"--window-size={width},{height}",
+        "--hide-scrollbars",
+        "--default-background-color=00000000",
+    ]
+    return _chromium(
+        url,
+        flags,
+        ("--screenshot", "screenshot.png"),
+        **options,
+    )
 
 
 def render_url(url: str, **chromium_options: object) -> Render:
     """Render ``url`` and return its DOM with the captured errors."""
     dom = dump_dom(url, **chromium_options)
-    return Render(url=url, dom=dom, errors=parse_render_errors(dom))
-
-
-def render(
-    root: pathlib.Path, page: pathlib.Path, **chromium_options: object
-) -> Render:
-    """Serve ``root``, render ``page`` from it, and return the result.
-
-    For tests that assert on a single page's DOM; checking many pages is cheaper with
-    one ``serve`` around repeated ``render_url`` calls.
-    """
-    with serve(root) as base_url:
-        return render_url(page_url(base_url, root, page), **chromium_options)
-
-
-class UsageFormatter(argparse.HelpFormatter):
-    """Argparse's help formatter, with the synopsis opening ``Usage: ``.
-
-    Given as ``formatter_class``, it reaches both the synopsis a usage error prints and
-    the one ``--help`` opens with.
-    """
-
-    def add_usage(
-        self,
-        usage: str | None,
-        actions: Iterable[argparse.Action],
-        groups: Iterable[object],
-        prefix: str | None = None,
-    ) -> None:
-        super().add_usage(
-            usage, actions, groups, "Usage: " if prefix is None else prefix
-        )
+    return Render(dom=dom, errors=parse_render_errors(dom))

@@ -1,57 +1,26 @@
 #!/usr/bin/env python3
 """Fail unless every local reference in the named HTML and CSS files resolves.
 
-HTML is read by element and attribute, never by pattern, so that a ``data-src`` or other
-``data-*`` attribute is never taken for a reference: ``REFERENCE_ATTRIBUTES`` lists the
-attributes read on each element, ``srcset`` and ``imagesrcset`` included, ``src`` on
-``input`` only where it is an image, and ``content`` on ``meta`` only where it is a
-refresh. CSS, whether a stylesheet, a ``<style>`` element or a ``style`` attribute, is
-read for ``url(...)``, ``@import`` and each string in ``image-set()``, but not for an
-``@namespace`` rule's URL, which names a namespace and is never fetched. A relative
-reference resolves against the referencing file and a ``/``-rooted one against
-``--root``; neither may leave ``--root``, since nothing outside it is served. A
-directory resolves only where it holds an index page, so the page loads rather than a
-listing.
-
-With ``--require-integrity``, every external stylesheet and script must also carry
-``integrity`` and ``crossorigin``, so a changed or compromised CDN file fails to load
-rather than running; a script loaded by ``href`` or ``xlink:href``, as SVG's is, fails
-whenever it is external, since SVG's ``script`` takes no ``integrity``. With
-``--no-external``, nothing external may load at all: only an ``a``, an ``area``, a
-refresh and a ``link`` whose every ``rel`` loads nothing, such as ``canonical``, may
-point outside, since following a link loads nothing into the page.
-
-Each ``--unresolved PATH`` exempts a ``/``-rooted path served by something other than
-these files, such as a sibling site, so a reference to it need not resolve. It matches
-where a reference lands, decoded and normalised, so ``/es``, ``/es/?q``, ``/%65s`` and,
-from ``/docs/page.html``, ``../es/`` all match ``--unresolved /es``, which may itself be
-percent-encoded. Only a reference that loads nothing into the page, as under
-``--no-external``, may be exempt, since a page missing what it loads is broken.
-
-Exit status: 0 when every file passes, 1 when a reference does not resolve, an external
-stylesheet or script lacks ``integrity`` or ``crossorigin`` under
-``--require-integrity``, something external loads under ``--no-external``, an exempt
-reference loads into the page, or a file holds a ``<base>`` element or is not valid
-UTF-8, and 2 on a usage error.
+HTML is read by element and attribute, never by pattern, so no ``data-*`` attribute is
+taken for a reference. CSS is read by its own syntax, so text in a string or a comment
+names nothing.
 """
 
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import html.parser
 import pathlib
 import posixpath
 import re
-import string
 import sys
 import urllib.parse
 import warnings
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 
+import cli
 import design_render
-
-CSS_SUFFIXES = frozenset({".css"})
+import tinycss2
 
 # Keyed by tag name as html.parser gives it, lower-cased, so SVG's feImage is
 # "feimage". An element is read the same in HTML and in SVG, where an a and a script
@@ -81,12 +50,8 @@ SRCSET_ATTRIBUTES = frozenset({"imagesrcset", "srcset"})
 # The attributes a stylesheet or script loads from, which is what integrity covers.
 INTEGRITY_ATTRIBUTES = {"link": ("href",), "script": ("src", "href", "xlink:href")}
 
-# The attributes an SVG script loads from, which no integrity can cover, since an SVG
-# script element takes none.
-SVG_SCRIPT_ATTRIBUTES = frozenset({"href", "xlink:href"})
-
-# The script-like destinations of the Fetch standard, and none, which a modulepreload
-# reads as script.
+# The Fetch standard's script-like destinations, and none, which a modulepreload reads
+# as script.
 MODULEPRELOAD_SCRIPT_DESTINATIONS = frozenset(
     {
         "",
@@ -99,8 +64,7 @@ MODULEPRELOAD_SCRIPT_DESTINATIONS = frozenset(
     }
 )
 
-# Schemes whose target is never fetched from a server: a document the browser makes, an
-# object the page holds, inline data, script, or a handler outside the browser.
+# Schemes whose target is never fetched from a server.
 IGNORED_SCHEMES = frozenset({"about", "blob", "data", "javascript", "mailto", "tel"})
 
 # Listed rather than their complement, so that a relation missing from here counts as a
@@ -122,44 +86,15 @@ NON_LOADING_RELATIONS = frozenset(
     }
 )
 
-# ASCII whitespace, the whitespace of HTML and of CSS Syntax once its input is
-# preprocessed, so both read it alike.
+# HTML's ASCII whitespace.
 _ASCII_SPACE = " \t\n\r\f"
 _ASCII_SPACE_CLASS = r"[ \t\n\r\f]"
 
-# Matched against _scan_css's masked CSS, after a url( or @import it records, where a
-# string holds only spaces between its quotes, so its value is read from the strings
-# _scan_css records. A string that end of input cuts off keeps only its opening quote,
-# and end of input closes a url() as CSS Syntax closes any function.
-_CSS_STRING = r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))"""
-_CSS_URL_STRING = re.compile(
-    rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}{_ASCII_SPACE_CLASS}*(?:\)|\Z)"
-)
-_CSS_IMPORT_STRING = re.compile(rf"{_ASCII_SPACE_CLASS}*{_CSS_STRING}")
 _CSS_IMAGE_SETS = frozenset({"image-set", "-webkit-image-set"})
-# Ends an at-rule's prelude in _scan_css's masked CSS, where no string, comment or
-# unquoted url() holds one.
-_CSS_PRELUDE_END = re.compile(r"[;{]")
-
-_CSS_ESCAPE = re.compile(
-    rf"\\(?:([0-9A-Fa-f]{{1,6}}){_ASCII_SPACE_CLASS}?|(\n)|(.))", re.DOTALL
-)
-# CSS Syntax's non-ASCII ident code points, the code points allowed in an HTML custom
-# element name.
-_CSS_NON_ASCII_IDENT = (
-    r"\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d"
-    r"\u203f\u2040\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd"
-    r"\U00010000-\U0010ffff"
-)
-_CSS_IDENT_START = re.compile(rf"[A-Z_a-z{_CSS_NON_ASCII_IDENT}]")
-_CSS_IDENT = re.compile(rf"[-0-9A-Z_a-z{_CSS_NON_ASCII_IDENT}]")
-_CSS_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
-# CSS matches names ASCII case-insensitively, so no other code point folds.
-_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 _TAG_NAME = re.compile(r"<[^\s/>]+")
-# One attribute of a start tag, its value skipped whole, so that a name written inside
-# another attribute's quoted value is never taken for an attribute.
+# One attribute of a start tag, its value skipped whole, so that a name inside another
+# attribute's value is never taken for an attribute.
 _TAG_ATTRIBUTE = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
 
 # A refresh's time, then a separator and its target, as the HTML standard parses them.
@@ -174,11 +109,7 @@ _REFRESH_KEYWORD = re.compile(
 
 
 def srcset_urls(srcset: str) -> Iterator[str]:
-    """Yield each candidate URL of a ``srcset``, as the HTML standard splits it.
-
-    A URL runs to the next whitespace and may itself hold commas, as a ``data:`` URL
-    does; trailing commas end a candidate that has no descriptors.
-    """
+    """Yield each candidate URL of a ``srcset``, as the HTML standard splits it."""
     position, end = 0, len(srcset)
     while True:
         while position < end and srcset[position] in _ASCII_SPACE + ",":
@@ -208,8 +139,7 @@ def srcset_urls(srcset: str) -> Iterator[str]:
 def refresh_url(content: str) -> str:
     """Return the target of a refresh's ``content``, as the HTML standard reads it.
 
-    Empty where it names none, or is invalid and so ignored. A target may follow
-    ``url=`` and sit in quotes; one starting with ``u`` but not ``url=`` is taken whole.
+    Empty where it names none or is invalid.
     """
     match = _REFRESH.fullmatch(content)
     if match is None:
@@ -225,272 +155,58 @@ def refresh_url(content: str) -> str:
     return target
 
 
-def _css_unescape(value: str) -> str:
-    """Return CSS text with its escapes read, as CSS Syntax reads them."""
-
-    def character(match: re.Match) -> str:
-        if match[1] is not None:
-            code = int(match[1], 16)
-            if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
-                return "\ufffd"
-            return chr(code)
-        return "" if match[2] is not None else match[3]
-
-    return _CSS_ESCAPE.sub(character, value)
+def _significant(nodes: list) -> list:
+    # A string cut off by the end of input is still a string.
+    return [
+        node
+        for node in nodes
+        if node.type != "whitespace"
+        and (node.type != "error" or node.kind != "eof-in-string")
+    ]
 
 
-def _css_valid_escape(css: str, index: int) -> bool:
-    """Return whether a valid escape starts at ``index``, as CSS Syntax checks.
-
-    A ``\\`` ending the input starts one, read as U+FFFD; one before a newline or a form
-    feed, which CSS reads as a newline, does not.
-    """
-    return css[index : index + 1] == "\\" and css[index + 1 : index + 2] not in (
-        "\n",
-        "\f",
-    )
-
-
-def _css_starts_ident(css: str, index: int) -> bool:
-    """Return whether an ident sequence starts at ``index``, as CSS Syntax checks."""
-    first = css[index : index + 1]
-    if first == "-":
-        second = css[index + 1 : index + 2]
-        return (
-            second == "-"
-            or _CSS_IDENT_START.fullmatch(second) is not None
-            or _css_valid_escape(css, index + 1)
-        )
-    return _CSS_IDENT_START.fullmatch(first) is not None or _css_valid_escape(
-        css, index
-    )
-
-
-def _css_ident_end(css: str, index: int) -> int:
-    """Return the offset where the ident sequence from ``index`` ends."""
-    while index < len(css):
-        if _CSS_IDENT.fullmatch(css[index]) is not None:
-            index += 1
-        elif _css_valid_escape(css, index):
-            escape = _CSS_ESCAPE.match(css, index)
-            # Only a "\" ending the input fails to match.
-            index = len(css) if escape is None else escape.end()
-        else:
-            break
-    return index
-
-
-def _css_name(ident: str) -> str:
-    """Return an ident's value, unescaped and ASCII lower-cased, as names compare."""
-    return _css_unescape(ident).translate(_ASCII_LOWER)
-
-
-@dataclasses.dataclass
-class _ScannedCss:
-    """CSS as ``_scan_css`` reads it, its offsets the same in ``css`` and ``masked``."""
-
-    masked: str
-    strings: dict[int, str]
-    urls: dict[int, str]
-    functions: dict[int, str]
-    at_keywords: dict[int, str]
-
-
-def _scan_css(css: str) -> _ScannedCss:
-    """Return ``css`` masked, with what it names and the values it holds.
-
-    Its comments are blanked and its strings' contents made spaces. Its unquoted
-    ``url()``, ident sequences, hashes, at-keywords and units are filled with ``_``
-    instead, so a token between two others still parts them. Each string's value is
-    keyed by the offset of its opening quote, each unquoted ``url()``'s value by its own
-    offset, each function's name by the offset of its ``(`` and each at-keyword's name
-    by the offset just after it.
-
-    Ident sequences are read as CSS Syntax reads them, with their escapes, so a ``\\"``
-    or ``\\/`` in a selector starts no string or comment, ``\\75rl(`` is ``url(``, and
-    a name is never read inside a number, a hash, a longer ident or one ``\\`` ends. A
-    name is unescaped and ASCII lower-cased. Ident code points are CSS Syntax's own,
-    not Python's ``\\w``.
-
-    Newlines are kept, so lines still count, and so is each quote of a string that a
-    newline does not end, though a string that end of input cuts off has only its
-    opening quote. Text inside a string is never read as a comment or a reference, nor
-    a ``/*`` in an unquoted ``url()``, which CSS reads whole, escapes included. A string
-    a newline ends unclosed is invalid CSS, and is blanked, quote and all, with no
-    value; an unquoted ``url()`` holding a quote, a ``(``, an escaped newline, or
-    whitespace before more of its value is invalid too, and has no value.
-
-    End of input closes a string or an unquoted ``url()`` with the value read so far. A
-    ``\\`` ending the input is dropped from a string, and in an unquoted ``url()`` reads
-    as U+FFFD, as CSS Syntax reads an escape at end of input.
-    """
-    masked = list(css)
-    strings: dict[int, str] = {}
-    urls: dict[int, str] = {}
-    functions: dict[int, str] = {}
-    at_keywords: dict[int, str] = {}
-    position, end = 0, len(css)
-
-    def blank(start: int, stop: int, fill: str = " ") -> None:
-        for index in range(start, stop):
-            if masked[index] != "\n":
-                masked[index] = fill
-
-    def mark(start: int, stop: int) -> None:
-        """Blank a token with a mark that is no whitespace, so it still parts others."""
-        blank(start, stop, "_")
-
-    def skip(index: int, stops: str) -> int:
-        """Return the offset of the first unescaped stop from ``index``, or ``end``."""
-        while index < end and css[index] not in stops:
-            index += 2 if css[index] == "\\" else 1
-        return min(index, end)
-
-    def unquoted_url(name: int, start: int) -> int:
-        """Read the unquoted ``url()`` named at ``name``, its value from ``start``.
-
-        Return the offset after it.
-        """
-        index = start
-        invalid = False
-        while index < end and css[index] not in ")" + _ASCII_SPACE:
-            if css[index] == "\\":
-                invalid = invalid or css[index + 1 : index + 2] == "\n"
-                index += 2
-            else:
-                invalid = invalid or css[index] in "\"'("
-                index += 1
-        # Only a "\" ending the input carries index past end.
-        escaped_end = index > end
-        stop = min(index, end)
-        index = stop
-        while index < end and css[index] in _ASCII_SPACE:
-            index += 1
-        if (index == end or css[index] == ")") and not invalid:
-            if escaped_end:
-                urls[start] = _css_unescape(css[start : stop - 1]) + "\ufffd"
-            else:
-                urls[start] = _css_unescape(css[start:stop])
-        else:
-            index = skip(index, ")")
-        after = min(index + 1, end)
-        mark(name, after)
-        return after
-
-    while position < end:
-        number = _CSS_NUMBER.match(css, position)
-        if css.startswith("/*", position):
-            close = css.find("*/", position + 2)
-            stop = end if close < 0 else close + 2
-            blank(position, stop)
-            position = stop
-        elif css[position] in "\"'":
-            quote = css[position]
-            index = skip(position + 1, quote + "\n")
-            if index < end and css[index] == "\n":
-                blank(position, index)
-                position = index
-            else:
-                value = css[position + 1 : index]
-                if index == end and (len(value) - len(value.rstrip("\\"))) % 2:
-                    value = value[:-1]
-                strings[position] = _css_unescape(value)
-                blank(position + 1, index)
-                position = index + 1
-        elif number is not None:
-            # A dimension's unit names nothing.
-            position = stop = number.end()
-            if _css_starts_ident(css, position):
-                stop = _css_ident_end(css, position)
-            mark(position, stop)
-            position = stop
-        elif css[position] == "#" and (
-            _CSS_IDENT.fullmatch(css[position + 1 : position + 2]) is not None
-            or _css_valid_escape(css, position + 1)
-        ):
-            stop = _css_ident_end(css, position + 1)
-            mark(position, stop)
-            position = stop
-        elif css[position] == "@" and _css_starts_ident(css, position + 1):
-            stop = _css_ident_end(css, position + 1)
-            at_keywords[stop] = _css_name(css[position + 1 : stop])
-            mark(position, stop)
-            position = stop
-        elif _css_starts_ident(css, position):
-            start = position
-            position = _css_ident_end(css, start)
-            name = _css_name(css[start:position])
-            mark(start, position)
-            if css[position : position + 1] == "(":
-                index = position + 1
-                while index < end and css[index] in _ASCII_SPACE:
-                    index += 1
-                if name == "url" and index < end and css[index] not in "\"'":
-                    position = unquoted_url(start, index)
-                else:
-                    functions[position] = name
-                    position += 1
-        else:
-            position += 1
-    return _ScannedCss("".join(masked), strings, urls, functions, at_keywords)
-
-
-def _image_set_strings(scanned: _ScannedCss, paren: int) -> Iterator[tuple[int, str]]:
-    """Yield the offset and value of each string written directly in an ``image-set()``.
-
-    The ``image-set()``'s ``(`` is at ``paren``. A string nested deeper, as in
-    ``type("image/avif")``, names no image, and an image given by ``url()`` is found as
-    any other ``url()`` is.
-    """
-    masked, strings = scanned.masked, scanned.strings
-    position, depth = paren + 1, 1
-    while position < len(masked) and depth:
-        if position in strings:
-            if depth == 1:
-                yield position, strings[position]
-        elif masked[position] == "(":
-            depth += 1
-        elif masked[position] == ")":
-            depth -= 1
-        position += 1
-
-
-def css_references(css: str) -> Iterator[tuple[int, str]]:
-    """Yield the zero-based line and target of each reference in ``css``."""
-    scanned = _scan_css(css)
-    masked, strings = scanned.masked, scanned.strings
-    found = list(scanned.urls.items())
-    for paren, name in scanned.functions.items():
-        if name == "url":
-            match = _CSS_URL_STRING.match(masked, paren + 1)
-            if match is not None:
-                found.append((match.start(1), strings[match.start(1)]))
-        elif name in _CSS_IMAGE_SETS:
-            found.extend(_image_set_strings(scanned, paren))
-    namespaces = []
-    for after, name in scanned.at_keywords.items():
-        match = _CSS_IMPORT_STRING.match(masked, after)
-        if name == "import" and match is not None:
-            found.append((match.start(1), strings[match.start(1)]))
-        elif name == "namespace":
-            # Its prelude runs to a ; or a block, and its URL is an identifier, so
-            # nothing in it is fetched.
-            end = _CSS_PRELUDE_END.search(masked, after)
-            namespaces.append(range(after, len(masked) if end is None else end.start()))
-    for start, target in sorted(found):
-        if not any(start in prelude for prelude in namespaces):
-            yield masked.count("\n", 0, start), target
+def css_references(css: str) -> list[tuple[int, str]]:
+    """Return the line and target of each reference in ``css``, in order."""
+    found = []
+    # A stack of the blocks still to read rather than recursion, as blocks nest to any
+    # depth.
+    pending = [tinycss2.parse_component_value_list(css, skip_comments=True)]
+    while pending:
+        nodes = _significant(pending.pop())
+        # A @namespace's URL names a namespace and is never fetched.
+        in_namespace = False
+        for index, node in enumerate(nodes):
+            if in_namespace:
+                in_namespace = node != ";" and node.type != "{} block"
+                if in_namespace:
+                    continue
+            if node.type == "url":
+                found.append(node)
+            elif node.type == "at-keyword":
+                in_namespace = node.lower_value == "namespace"
+                if node.lower_value == "import":
+                    following = nodes[index + 1 : index + 2]
+                    found.extend(value for value in following if value.type == "string")
+            elif node.type == "function":
+                arguments = _significant(node.arguments)
+                # A string nested deeper, as in image-set's type("image/avif"), names
+                # nothing.
+                if node.lower_name in _CSS_IMAGE_SETS or (
+                    node.lower_name == "url" and len(arguments) == 1
+                ):
+                    found.extend(value for value in arguments if value.type == "string")
+                pending.append(node.arguments)
+            elif node.type in ("() block", "[] block", "{} block"):
+                pending.append(node.content)
+    found.sort(key=lambda node: (node.source_line, node.source_column))
+    return [(node.source_line, node.value) for node in found]
 
 
 def classify(reference: str) -> tuple[str, str]:
     """Return ``('ignore'|'external'|'local', path)`` for a reference.
 
-    The path is the decoded local path, stripped of query and fragment; it is empty for
-    anything that is not local.
-
-    A ``\\`` is read as ``/``, as the WHATWG URL parser reads it in an http(s) URL,
-    which is what every reference from a served page is; that it is also read so in a
-    query or fragment changes nothing, since neither is kept.
+    The path is decoded, without query or fragment, and empty unless local. A ``\\``
+    reads as ``/``, as in the http(s) URL of every served page.
     """
     reference = reference.strip()
     if not reference or reference.startswith("#"):
@@ -512,11 +228,8 @@ def root_key(
 ) -> str | None:
     """Return where a local ``path`` lands under ``root``, or None when it leaves it.
 
-    Where it lands is given relative to ``root`` and normalised.
-
-    ``..`` is taken against the referrer's own URL, as a browser takes it, before any
-    symlink is followed, as the server follows them only for the path it is sent.
-    ``referrer`` is read only for a relative ``path``.
+    ``..`` is taken against the referrer's URL before any symlink is followed, as a
+    browser takes it.
     """
     if path.startswith("/"):
         joined = path.lstrip("/")
@@ -529,69 +242,43 @@ def root_key(
     return normal
 
 
-def _ends_in_slash(path: str) -> bool:
-    """Return whether a URL with ``path`` ends in a slash once its dots are resolved.
-
-    A last segment of ``.`` or ``..`` leaves one, as the WHATWG URL parser resolves it.
-    """
-    return path.endswith("/") or posixpath.basename(path) in (".", "..")
-
-
-def _resolve_key(
-    path: str, key: str, root: pathlib.Path, slash: bool = False
-) -> str | None:
-    """Return why ``path``, landing at ``key``, does not resolve, else None.
-
-    With ``slash``, the URL ends in a slash, which a static server answers with 404
-    for a file.
-    """
-    if "\0" in key:
-        # No file name holds a NUL.
-        return f"{path} does not exist"
-    target = (root / key).resolve()
-    if not target.is_relative_to(root.resolve()):
-        return f"{path} resolves outside --root"
-    if target.is_dir():
-        if not any((target / name).is_file() for name in design_render.INDEX_PAGES):
-            indexes = " or ".join(design_render.INDEX_PAGES)
-            return f"{path} is a directory with no {indexes}"
-        return None
-    if not target.is_file():
-        return f"{path} does not exist"
-    if slash:
-        return f"{path} ends in a slash, but is a file"
-    return None
-
-
 def _problem(
-    reference: str,
-    referrer: pathlib.Path,
-    root: pathlib.Path,
-    no_external: bool,
-    loads: bool,
-    exempt: Collection[str] = frozenset(),
+    reference: str, referrer: pathlib.Path, arguments: argparse.Namespace, loads: bool
 ) -> str | None:
-    """Return why ``reference`` fails, else None.
-
-    A local one fails where it does not resolve, or where its root key is in ``exempt``
-    but it ``loads``; an external one fails where it ``loads`` and ``no_external`` is
-    set.
-    """
+    """Return why ``reference`` fails, else None."""
     kind, path = classify(reference)
-    if kind == "external" and no_external and loads:
+    if kind == "external" and arguments.no_external and loads:
         return f"external {reference}, which --no-external refuses"
     if kind != "local":
         return None
     # A NUL is shown encoded, as it was written, so that no message holds the byte.
     shown = path.replace("\0", "%00")
+    root = arguments.root
     key = root_key(path, referrer, root)
     if key is None:
         return f"{shown} resolves outside --root"
-    if key in exempt:
+    if key in arguments.exempt:
         if loads:
             return f"{shown} is exempt by --unresolved but loads into the page"
         return None
-    return _resolve_key(shown, key, root, _ends_in_slash(path))
+    if "\0" in key:
+        # No file name holds a NUL.
+        return f"{shown} does not exist"
+    target = (root / key).resolve()
+    if not target.is_relative_to(root.resolve()):
+        return f"{shown} resolves outside --root"
+    if target.is_dir():
+        if not any((target / name).is_file() for name in design_render.INDEX_PAGES):
+            indexes = " or ".join(design_render.INDEX_PAGES)
+            return f"{shown} is a directory with no {indexes}"
+        return None
+    if not target.is_file():
+        return f"{shown} does not exist"
+    # A static server answers 404 for a file whose URL ends in a slash, as one does once
+    # a last segment of . or .. is resolved.
+    if path.endswith("/") or posixpath.basename(path) in (".", ".."):
+        return f"{shown} ends in a slash, but is a file"
+    return None
 
 
 def _relations(attributes: dict[str, str | None]) -> list[str]:
@@ -612,30 +299,18 @@ def _loads(tag: str, attributes: dict[str, str | None]) -> bool:
 class _HtmlReferences(html.parser.HTMLParser):
     """Collect ``(line, message)`` problems from one HTML document."""
 
-    def __init__(
-        self,
-        path: pathlib.Path,
-        root: pathlib.Path,
-        no_external: bool,
-        require_integrity: bool,
-        exempt: Collection[str] = frozenset(),
-    ) -> None:
+    def __init__(self, path: pathlib.Path, arguments: argparse.Namespace) -> None:
         super().__init__(convert_charrefs=True)
         self._path = path
-        self._root = root
-        self._no_external = no_external
-        self._require_integrity = require_integrity
-        self._exempt = exempt
+        self._arguments = arguments
         self._style: list[str] | None = None
         self._style_line = 0
         self.problems: list[tuple[int, str]] = []
 
     def _attribute_line(self, name: str) -> int:
-        """Return the line holding attribute ``name`` of the current tag.
+        """Return the line holding the current tag's attribute ``name``.
 
-        Only called for an attribute the parser read a value for, so the tag's text
-        always holds it. A repeated attribute takes its first occurrence, whose value
-        the HTML tokeniser keeps.
+        A repeated attribute takes its first, whose value the HTML tokeniser keeps.
         """
         tag = self.get_starttag_text()
         start = 0
@@ -646,20 +321,13 @@ class _HtmlReferences(html.parser.HTMLParser):
         return self.getpos()[0] + tag.count("\n", 0, start)
 
     def _check(self, line: int, reference: str, loads: bool) -> None:
-        problem = _problem(
-            reference,
-            self._path,
-            self._root,
-            self._no_external,
-            loads,
-            self._exempt,
-        )
+        problem = _problem(reference, self._path, self._arguments, loads)
         if problem is not None:
             self.problems.append((line, problem))
 
     def _check_css(self, first_line: int, css: str) -> None:
-        for offset, reference in css_references(css):
-            self._check(first_line + offset, reference, True)
+        for line, reference in css_references(css):
+            self._check(first_line + line - 1, reference, True)
 
     def _check_integrity(
         self, tag: str, name: str, attributes: dict[str, str | None]
@@ -667,8 +335,7 @@ class _HtmlReferences(html.parser.HTMLParser):
         if tag == "link":
             relations = _relations(attributes)
             # Only a script or a stylesheet runs or restyles the page, so a preloaded
-            # image or font is not held to integrity. A modulepreload fetches nothing
-            # unless its destination is script-like.
+            # image or font is not held to integrity.
             destination = (attributes.get("as") or "").lower()
             if "stylesheet" in relations or (
                 "preload" in relations and destination == "style"
@@ -686,16 +353,11 @@ class _HtmlReferences(html.parser.HTMLParser):
         reference = attributes[name]
         if classify(reference)[0] != "external":
             return
-        if tag == "script" and name in SVG_SCRIPT_ATTRIBUTES:
-            self.problems.append(
-                (
-                    self._attribute_line(name),
-                    (
-                        f"external script {reference} loads by {name}, which no "
-                        "integrity covers"
-                    ),
-                )
-            )
+        line = self._attribute_line(name)
+        if tag == "script" and name in ("href", "xlink:href"):
+            # SVG's script element takes no integrity.
+            message = f"loads by {name}, which no integrity covers"
+            self.problems.append((line, f"external script {reference} {message}"))
             return
         missing = []
         if not attributes.get("integrity"):
@@ -703,12 +365,8 @@ class _HtmlReferences(html.parser.HTMLParser):
         if "crossorigin" not in attributes:
             missing.append("crossorigin")
         if missing:
-            self.problems.append(
-                (
-                    self._attribute_line(name),
-                    f"external {what} {reference} lacks {' and '.join(missing)}",
-                )
-            )
+            message = f"lacks {' and '.join(missing)}"
+            self.problems.append((line, f"external {what} {reference} {message}"))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # The HTML tokeniser drops a repeated attribute, keeping the first.
@@ -743,9 +401,9 @@ class _HtmlReferences(html.parser.HTMLParser):
                 self._check(line, reference, loads)
             # Refused outright under --no-external, so not reported twice.
             if (
-                self._require_integrity
+                self._arguments.require_integrity
                 and name in INTEGRITY_ATTRIBUTES.get(tag, ())
-                and not (self._no_external and loads)
+                and not (self._arguments.no_external and loads)
             ):
                 self._check_integrity(tag, name, attributes)
         if attributes.get("style"):
@@ -766,35 +424,28 @@ class _HtmlReferences(html.parser.HTMLParser):
 
 
 def check_html(
-    path: pathlib.Path,
-    root: pathlib.Path,
-    no_external: bool = False,
-    require_integrity: bool = False,
-    exempt: Collection[str] = frozenset(),
+    path: pathlib.Path, arguments: argparse.Namespace
 ) -> list[tuple[int, str]]:
-    parser = _HtmlReferences(path, root, no_external, require_integrity, exempt)
+    parser = _HtmlReferences(path, arguments)
     parser.feed(path.read_text(encoding="utf-8"))
     parser.close()
     return parser.problems
 
 
 def check_css(
-    path: pathlib.Path,
-    root: pathlib.Path,
-    no_external: bool = False,
-    exempt: Collection[str] = frozenset(),
+    path: pathlib.Path, arguments: argparse.Namespace
 ) -> list[tuple[int, str]]:
     problems = []
-    for offset, reference in css_references(path.read_text(encoding="utf-8")):
-        problem = _problem(reference, path, root, no_external, True, exempt)
+    for line, reference in css_references(path.read_text(encoding="utf-8")):
+        problem = _problem(reference, path, arguments, True)
         if problem is not None:
-            problems.append((offset + 1, problem))
+            problems.append((line, problem))
     return problems
 
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        formatter_class=design_render.UsageFormatter,
+        formatter_class=cli.UsageFormatter,
         prog="references-check",
         description="Fail on local references in HTML and CSS that do not resolve.",
     )
@@ -830,17 +481,14 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     for path in arguments.files:
         if not path.is_file():
             parser.error(f"{path} is not a file")
-        if path.suffix.lower() not in design_render.HTML_SUFFIXES | CSS_SUFFIXES:
+        if path.suffix.lower() not in design_render.HTML_SUFFIXES | {".css"}:
             parser.error(f"{path} is neither HTML nor CSS")
-        try:
-            design_render.served_path(arguments.root, path)
-        except ValueError:
-            parser.error(f"{path} is not inside --root {arguments.root}")
-    # Each root key exempted, with the --unresolved path that named it.
-    exempt: dict[str, str] = {}
+        # Raises ValueError where the file is not inside --root.
+        design_render.served_path(arguments.root, path)
+    exempt = set()
     for given in arguments.unresolved:
         # Read as a reference is: query, fragment and host before decoding, so that an
-        # encoded ? or # names a file, then the decoded path.
+        # encoded ? or # names a file.
         if not given.startswith("/"):
             parser.error(f"--unresolved {given} is not /-rooted")
         if given.startswith("//"):
@@ -850,9 +498,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         key = root_key(urllib.parse.unquote(given), None, arguments.root)
         if key is None:
             parser.error(f"--unresolved {given} resolves outside --root")
-        if key in exempt:
-            parser.error(f"--unresolved {given} names the same path as {exempt[key]}")
-        exempt[key] = given
+        exempt.add(key)
     arguments.exempt = frozenset(exempt)
     return arguments
 
@@ -860,29 +506,18 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     # Strict as the shell scripts are: a warning stops the run.
     warnings.simplefilter("error")
+    # tinycss2 reads each whole number as an int, which Python refuses past a set number
+    # of digits, though no reference is a number.
+    sys.set_int_max_str_digits(0)
 
     arguments = parse_arguments(argv)
     failures = 0
     for path in arguments.files:
-        try:
-            if path.suffix.lower() in design_render.HTML_SUFFIXES:
-                problems = check_html(
-                    path,
-                    arguments.root,
-                    arguments.no_external,
-                    arguments.require_integrity,
-                    arguments.exempt,
-                )
-            else:
-                problems = check_css(
-                    path, arguments.root, arguments.no_external, arguments.exempt
-                )
-        except UnicodeDecodeError as error:
-            print(
-                f"references-check: {path}: not valid UTF-8: {error}", file=sys.stderr
-            )
-            failures += 1
-            continue
+        if path.suffix.lower() in design_render.HTML_SUFFIXES:
+            check = check_html
+        else:
+            check = check_css
+        problems = check(path, arguments)
         for line, message in problems:
             print(f"references-check: {path}:{line}: {message}", file=sys.stderr)
         failures += len(problems)

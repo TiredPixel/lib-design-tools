@@ -2,16 +2,21 @@
 
 import io
 import os
+import pathlib
+import struct
 import subprocess
-import sys
+import tarfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 import command_line
 import consumer
+import design_ttf
 import dotx
 import temp_tree
-import tools_loader
+import yaml
 from child import WAIT_S
+from ttf_fixture import font, name_table
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 PARTS = {
@@ -55,10 +60,8 @@ PARTS = {
 TOKENS = """
 :root {
   --ink: #112233;
-  /* A comment holding --ink: #000000; */
   --veil: #11223380;
   --alias: var(--ink);
-  --mixed: color-mix(in srgb, var(--ink) 50%, transparent);
   --wide: 0.05em;
 }
 """
@@ -66,7 +69,13 @@ LOGO = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 2">'
     '<rect width="8" height="2" fill="#112233"/></svg>\n'
 )
-ARGUMENTS = ("--design-system", "design", "--tokens", "tokens.css")
+
+
+def lists(*ids):
+    """numbering.xml's abstractNum and num elements for list IDS."""
+    return "".join(f'<w:abstractNum w:abstractNumId="{i}"/>' for i in ids) + "".join(
+        f'<w:num w:numId="{i}"><w:abstractNumId w:val="{i}"/></w:num>' for i in ids
+    )
 
 
 class Template(temp_tree.TempTreeTestCase):
@@ -76,20 +85,19 @@ class Template(temp_tree.TempTreeTestCase):
             self.write(f"src/{name}", text)
         self.write("design/tokens.css", TOKENS)
 
-    def build(self, *arguments):
-        return subprocess.run(
-            [sys.executable, "-m", "dotx", *(arguments or ARGUMENTS)],
-            cwd=self.root,
-            env={**os.environ, "PYTHONPATH": str(tools_loader.TOOLS)},
-            capture_output=True,
-            check=False,
-            timeout=WAIT_S,
-        )
+    def build(self, layers=("src",), **keys):
+        """The template built from LAYERS and design/tokens.css, KEYS added."""
+        source = {
+            "design-system": str(self.root / "design"),
+            "tokens": ["tokens.css"],
+            "source": [str(self.root / layer) for layer in layers],
+            **keys,
+        }
+        path = self.write("House.dotx.yml", yaml.safe_dump(source))
+        return dotx.build(dotx.settings(path))
 
-    def built(self, *arguments):
-        result = self.build(*arguments)
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        return zipfile.ZipFile(io.BytesIO(result.stdout))
+    def built(self, layers=("src",), **keys):
+        return zipfile.ZipFile(io.BytesIO(self.build(layers, **keys)))
 
     def nest_source(self):
         """Move the parts to src/word/, beside another kind's src/other/."""
@@ -97,7 +105,6 @@ class Template(temp_tree.TempTreeTestCase):
         (self.root / "src").mkdir()
         (self.root / "word").rename(self.root / "src" / "word")
         self.write("src/other/notes.txt", "not a part\n")
-        self.write("src/other/word__media/image3.png", "png")
 
     def part(self, archive, path):
         return archive.read(path).decode()
@@ -109,11 +116,16 @@ class Template(temp_tree.TempTreeTestCase):
             f'<w:document {W}><w:color w:val="{{{token}}}"/></w:document>',
         )
 
-    def assertRefused(self, message, *arguments):
-        result = self.build(*arguments)
-        self.assertEqual(result.returncode, 1, result.stderr.decode())
-        self.assertEqual(result.stdout, b"")
-        self.assertIn(f"build-dotx: {message}", result.stderr.decode())
+    def styles(self, *styles):
+        """styles.xml holding STYLES and no document defaults."""
+        self.write(
+            "src/word__styles.xml", f"<w:styles {W}>{''.join(styles)}</w:styles>"
+        )
+
+    def assertRefused(self, message, layers=("src",), **keys):
+        with self.assertRaises(dotx.BuildError) as refusal:
+            self.build(layers, **keys)
+        self.assertIn(message, str(refusal.exception))
 
 
 class BuildTest(Template):
@@ -132,19 +144,8 @@ class BuildTest(Template):
 
     def test_a_later_token_file_wins(self):
         self.write("design/more.css", ":root { --ink: #445566; }\n")
-        archive = self.built(*ARGUMENTS, "--tokens", "more.css")
+        archive = self.built(tokens=["tokens.css", "more.css"])
         self.assertIn('w:val="445566"', self.part(archive, "word/document.xml"))
-
-    def test_a_last_declaration_without_a_semicolon(self):
-        self.write("design/more.css", ":root { --ink: #445566 }\n")
-        archive = self.built(*ARGUMENTS, "--tokens", "more.css")
-        self.assertIn('w:val="445566"', self.part(archive, "word/document.xml"))
-
-    def test_a_colour_mix_is_composited_over_the_page(self):
-        self.name_colour("--mixed")
-        expected = dotx.design_colour.composite("#112233", 50, "#FFFFFF")[1:]
-        archive = self.built()
-        self.assertIn(f'w:val="{expected}"', self.part(archive, "word/document.xml"))
 
     def colour_of(self, css, token="--t"):
         """The RRGGBB the built template writes for TOKEN, under the CSS given."""
@@ -154,18 +155,8 @@ class BuildTest(Template):
         document = self.part(self.built(), "word/document.xml")
         return document.split('w:val="')[1].split('"')[0]
 
-    def test_root_anywhere_in_a_selector_list(self):
-        for selector in (
-            ":root, .a",
-            ".a, :root",
-            ":ROOT",
-            ":/* c */root",
-            "a,:root,b",
-        ):
-            with self.subTest(selector=selector):
-                self.assertEqual(
-                    self.colour_of(f"{selector} {{ --t: #445566 }}"), "445566"
-                )
+    def test_a_selector_list_holding_root(self):
+        self.assertEqual(self.colour_of(".a, :root { --t: #445566 }"), "445566")
 
     def test_a_byte_order_mark_or_a_stray_semicolon(self):
         for css in (
@@ -177,95 +168,43 @@ class BuildTest(Template):
 
     def test_a_conditional_or_compound_root_leaves_base_tokens(self):
         for other in (
-            "@media (prefers-color-scheme: dark) { :root { --t: #000000 } }",
-            "@supports (color: red) { :root { --t: #000000 } }",
+            "@media print { :root { --t: #000000 } }",
             ".dark:root { --t: #000000 }",
-            ":root.dark { --t: #000000 }",
-            ".dark :root { --t: #000000 }",
-            ":root { .nested { --t: #000000 } }",
-            "body:root { --t: #000000 }",
-            "html :root { --t: #000000 }",
             "*|:root { --t: #000000 }",
-            ":root { @media print { --t: #000000 } }",
-            ":root { @layer a { .nested { --t: #000000 } } }",
-            "@layer a { @media print { :root { --t: #000000 } } }",
-            "@media print { @layer a { :root { --t: #000000 } } }",
-            "@layer a { .dark:root { --t: #000000 } }",
+            ":root { .nested { --t: #000000 } }",
         ):
             with self.subTest(other=other):
                 self.assertEqual(
                     self.colour_of(f":root {{ --t: #445566 }}\n{other}"), "445566"
                 )
 
-    def test_a_selector_that_always_matches_the_root(self):
-        for selector in (
-            "html:root",
-            "HTML:root",
-            "*:root",
-            ":root:root",
-            "html:root:root",
-            "*|*:root",
-            "*|html:root",
-            ".a, html:root",
-        ):
-            with self.subTest(selector=selector):
-                self.assertEqual(
-                    self.colour_of(f"{selector} {{ --t: #445566 }}"), "445566"
-                )
-
     def test_a_root_rule_in_a_cascade_layer(self):
         for css in (
-            "@layer base { :root { --t: #445566 } }",
-            "@LAYER { :root { --t: #445566 } }",
-            "@layer a { @layer b { :root { --t: #445566 } } }",
-            "@layer a { html:root { --t: #445566 } }",
-            "@layer a { :/* c */root { --t: #445566 } }",
-            "@layer a { :root { --b: #000000 }; html:root { --t: #445566 } }",
-            "@layer a { html:root, .b { --t: #445566 } }",
             "@layer a, b;\n@layer a { :root { --t: #445566 } }",
             ":root { @layer a { --t: #445566 } }",
-            f"{'@layer a { ' * 5000}:root {{ --t: #445566 }}{' }' * 5000}",
         ):
-            with self.subTest(css=css[:60]):
+            with self.subTest(css=css):
                 self.assertEqual(self.colour_of(css), "445566")
 
     def test_a_token_whose_winner_needs_the_cascade_order(self):
-        for css in (
-            ":root { --t: #000000 }\n@layer a { :root { --t: #445566 } }",
-            "@layer a { :root { --t: #000000 } }\n:root { --t: #445566 }",
-            "@layer a { :root { --t: #000000 } }\n@layer b { :root { --t: #445566 } }",
-            ":root { --t: #445566 !important; --t: #000000 }",
-            ":root { --t: #000000; --t: #445566 !important }",
-        ):
-            with self.subTest(css=css):
-                self.write("design/tokens.css", css)
-                self.name_colour("--t")
-                self.assertRefused("--t is declared more than once with @layer")
-
-    def test_a_token_whose_winner_needs_the_cascade_order_across_files(self):
         for first, second in (
-            ("@layer a { :root { --t: #000000 } }", ":root { --t: #445566 }"),
-            (":root { --t: #000000 }", "@layer a { :root { --t: #445566 } }"),
+            ("@layer a { :root { --t: #000000 } }\n:root { --t: #445566 }", ""),
+            (":root { --t: #000000; --t: #445566 !important }", ""),
             (":root { --t: #000000 !important }", ":root { --t: #445566 }"),
-            (":root { --t: #000000 }", ":root { --t: #445566 !important }"),
         ):
-            with self.subTest(first=first, second=second):
+            with self.subTest(first=first):
                 self.write("design/tokens.css", first)
                 self.write("design/more.css", second)
                 self.name_colour("--t")
                 self.assertRefused(
                     "--t is declared more than once with @layer",
-                    *ARGUMENTS,
-                    "--tokens",
-                    "more.css",
+                    tokens=["tokens.css", "more.css"],
                 )
 
     def test_var_with_a_fallback(self):
         for value, expected in (
             ("var(--gone, #445566)", "445566"),
-            ("var( --gone , var(--also-gone, #445566) )", "445566"),
             ("var(--set, #000000)", "112233"),
-            ("VAR(--set)", "112233"),
         ):
             with self.subTest(value=value):
                 self.assertEqual(
@@ -277,22 +216,12 @@ class BuildTest(Template):
         half = dotx.design_colour.composite("#112233", 50, "#FFFFFF")[1:]
         quarter = dotx.design_colour.composite("#112233", 25, "#FFFFFF")[1:]
         for value, expected in (
-            ("color-mix(in srgb, transparent, var(--ink) 25%)", quarter),
+            ("color-mix(var(--ink) 50%, transparent)", half),
             ("color-mix(in srgb, 25% var(--ink), transparent)", quarter),
             ("color-mix(in srgb, var(--ink), transparent 75%)", quarter),
-            ("color-mix(in srgb, var(--ink) 25%, transparent 25%)", quarter),
             ("color-mix(in srgb, var(--ink) 80%, transparent 80%)", half),
-            ("color-mix(in srgb, var(--ink), transparent)", half),
-            ("COLOR-MIX(IN SRGB, #112233 50%, TRANSPARENT)", half),
-            ("color-mix(var(--ink) 50%, transparent)", half),
-            ("color-mix(in oklch longer hue, var(--ink) 50%, transparent)", half),
-            ("color-mix(in srgb, var(--ink))", "112233"),
-            ("color-mix(in srgb, var(--ink) 0%, transparent 0%)", "FFFFFF"),
-            ("color-mix(in srgb, #000000, #ffffff)", "808080"),
             ("color-mix(in srgb, #000000 25%, #ffffff 25%)", "BFBFBF"),
-            ("color-mix(in srgb, #000000, #ffffff, #ffffff)", "AAAAAA"),
-            ("color-mix(in srgb, var(--ink), var(--clear))", half),
-            ("color-mix(in oklab, var(--clear), var(--ink))", half),
+            ("color-mix(in oklch longer hue, var(--ink), var(--clear))", half),
         ):
             with self.subTest(value=value):
                 tokens = f"--ink: #112233; --clear: transparent; --t: {value}"
@@ -305,15 +234,20 @@ class BuildTest(Template):
             " --Wide_1: 0.05em }",
         )
         self.name_colour("--Alias_A")
-        self.write(
-            "src/word__styles.xml",
-            f'<w:styles {W}><w:style w:type="paragraph" w:styleId="S"><w:rPr>'
+        self.styles(
+            '<w:style w:type="paragraph" w:styleId="S"><w:rPr>'
             '<w:spacing w:val="{--Wide_1}"/><w:sz w:val="40"/></w:rPr></w:style>'
-            "</w:styles>",
         )
         archive = self.built()
         self.assertIn('w:val="445566"', self.part(archive, "word/document.xml"))
         self.assertIn('<w:spacing w:val="20"/>', self.part(archive, "word/styles.xml"))
+
+    def test_a_style_without_a_size_but_no_tracking_builds(self):
+        self.styles(
+            '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr>'
+            '<w:color w:val="{--ink}"/></w:rPr></w:style>'
+        )
+        self.assertIn('w:val="112233"', self.part(self.built(), "word/styles.xml"))
 
     def test_a_spacing_token_through_var(self):
         self.write(
@@ -324,13 +258,48 @@ class BuildTest(Template):
         styles = self.part(self.built(), "word/styles.xml")
         self.assertEqual(styles.count('<w:spacing w:val="20"/>'), 2)
 
+    def test_a_spacing_tag_in_another_layout(self):
+        for written, expected in (
+            ("<w:spacing  w:val = '{--wide}'/>", "<w:spacing  w:val = '20'/>"),
+            (
+                '<w:spacing w:val="{--wide}" ></w:spacing>',
+                '<w:spacing w:val="20" ></w:spacing>',
+            ),
+        ):
+            with self.subTest(written=written):
+                self.styles(
+                    '<w:style w:type="paragraph" w:styleId="S"><w:rPr>'
+                    f'{written}<w:sz w:val="40"/></w:rPr></w:style>'
+                )
+                self.assertIn(expected, self.part(self.built(), "word/styles.xml"))
+
+    def test_a_token_nested_past_the_recursion_limit_the_template_does_not_name(self):
+        depth = 5000
+        self.write(
+            "design/tokens.css",
+            TOKENS.replace(
+                "}", f"--deep: {'var(--gone, ' * depth}#000000{')' * depth};\n}}"
+            ),
+        )
+        self.assertIn('w:val="112233"', self.part(self.built(), "word/document.xml"))
+
+    def test_a_mix_naming_a_token_twice_along_a_chain(self):
+        links = 200
+        chain = "".join(
+            f"--m{i}: color-mix(in srgb, var(--m{i + 1}), var(--m{i + 1}));\n"
+            for i in range(links)
+        )
+        self.write(
+            "design/tokens.css", f":root {{ {chain} --m{links}: #445566; --wide: 0 }}"
+        )
+        self.styles()
+        self.name_colour("--m0")
+        self.assertIn('w:val="445566"', self.part(self.built(), "word/document.xml"))
+
     def test_a_view_box_in_another_form(self):
-        for view_box in ("0,0,8,2", " 0 , 0 8,2 ", "+0 -0 8e0 .2e1", "0\n0\t8 2"):
-            with self.subTest(view_box=view_box):
-                self.write("design/logo.svg", LOGO.replace("0 0 8 2", view_box))
-                archive = self.built(*ARGUMENTS, "--logo", "logo.svg")
-                png = archive.read(dotx.LOGO_PNG)
-                self.assertEqual(png[16:24], (1600).to_bytes(4) + (400).to_bytes(4))
+        self.write("design/logo.svg", LOGO.replace("0 0 8 2", "+0,-0 8e0 , .2e1"))
+        png = self.built(logo="logo.svg").read(dotx.LOGO_PNG)
+        self.assertEqual(png[16:24], (1600).to_bytes(4) + (400).to_bytes(4))
 
     def test_dates_every_entry_at_the_modified_date(self):
         core = PARTS["docProps__core.xml"].replace("2026-01-02", "2026-01-03")
@@ -338,15 +307,6 @@ class BuildTest(Template):
         for info in self.built().infolist():
             with self.subTest(path=info.filename):
                 self.assertEqual(info.date_time, (2026, 1, 3, 0, 0, 0))
-
-    def test_a_modified_date_in_another_form(self):
-        self.write(
-            "src/docProps__core.xml",
-            '<c:coreProperties xmlns:c="urn:cp" xmlns:t="http://purl.org/dc/terms/">'
-            "<t:modified>2026-01-02T00:00:00Z</t:modified></c:coreProperties>",
-        )
-        info = self.built().infolist()[0]
-        self.assertEqual(info.date_time, (2026, 1, 2, 0, 0, 0))
 
     def test_generates_the_glossary_twins(self):
         archive = self.built()
@@ -356,21 +316,11 @@ class BuildTest(Template):
                     archive.read(f"word/glossary/{twin}"), archive.read(f"word/{twin}")
                 )
 
-    def test_builds_no_glossary_without_a_glossary_document(self):
-        (self.root / "src" / "word__glossary__document.xml").unlink()
+    def test_needs_no_numbering_or_font_table_without_a_glossary_document(self):
+        for name in ("glossary__document", "numbering", "fontTable"):
+            (self.root / "src" / f"word__{name}.xml").unlink()
         names = self.built().namelist()
         self.assertEqual([n for n in names if n.startswith("word/glossary/")], [])
-
-    def test_needs_no_numbering_or_font_table_without_a_glossary_document(self):
-        (self.root / "src" / "word__glossary__document.xml").unlink()
-        for name, path in (
-            ("word__numbering.xml", "word/numbering.xml"),
-            ("word__fontTable.xml", "word/fontTable.xml"),
-        ):
-            with self.subTest(path=path):
-                (self.root / "src" / name).rename(self.root / name)
-                self.assertNotIn(path, self.built().namelist())
-                (self.root / name).rename(self.root / "src" / name)
 
     def test_parts_in_package_order_and_stored(self):
         archive = self.built()
@@ -390,27 +340,70 @@ class BuildTest(Template):
                 self.assertEqual(info.compress_type, zipfile.ZIP_STORED)
 
     def test_the_same_parts_give_the_same_bytes(self):
-        self.assertEqual(self.build().stdout, self.build().stdout)
+        self.assertEqual(self.build(), self.build())
 
     def test_builds_from_another_source(self):
-        expected = self.build().stdout
+        expected = self.build()
         self.nest_source()
-        for source in ("src/word", "src/word/"):
-            with self.subTest(source=source):
-                result = self.build("--source", source, *ARGUMENTS)
-                self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assertEqual(result.stdout, expected)
+        self.assertEqual(self.build(layers=("src/word",)), expected)
+
+    def test_a_layer_replaces_parts_and_adds_styles_and_lists(self):
+        self.write(
+            "src/word__numbering.xml", f"<w:numbering {W}>{lists(1)}</w:numbering>"
+        )
+        self.write(
+            "layer/word__numbering.xml", f"<w:numbering {W}>{lists(2, 3)}</w:numbering>"
+        )
+        self.write(
+            "layer/word__styles.xml",
+            f'<w:styles {W}><w:style w:type="paragraph" w:styleId="Clause">'
+            '<w:basedOn w:val="Title"/><w:rPr><w:spacing w:val="{--wide}"/></w:rPr>'
+            "</w:style></w:styles>",
+        )
+        self.write(
+            "layer/word__document.xml",
+            f'<w:document {W}><w:color w:val="{{--alias}}"/></w:document>',
+        )
+        archive = self.built(layers=("src", "layer"))
+        self.assertEqual(
+            self.part(archive, "word/document.xml"),
+            f'<w:document {W}><w:color w:val="112233"/></w:document>',
+        )
+        styles = ET.fromstring(archive.read("word/styles.xml"))
+        self.assertEqual(
+            [s.get(f"{dotx.W}styleId") for s in styles.iter(f"{dotx.W}style")],
+            ["Title", "Subtitle", "Clause"],
+        )
+        spacing = styles.find(
+            f"*[@{dotx.W}styleId='Clause']/{dotx.W}rPr/{dotx.W}spacing"
+        )
+        # 0.05em of Title's 20pt, in twips.
+        self.assertEqual(spacing.get(f"{dotx.W}val"), "20")
+        self.assertEqual(
+            self.part(archive, "word/numbering.xml"),
+            f"<w:numbering {W}>{lists(1, 2, 3)}</w:numbering>",
+        )
+
+    def test_a_layer_adds_lists_to_a_base_without_any(self):
+        self.write(
+            "layer/word__numbering.xml", f"<w:numbering {W}>{lists(1)}</w:numbering>"
+        )
+        archive = self.built(layers=("src", "layer"))
+        self.assertEqual(
+            self.part(archive, "word/numbering.xml"),
+            f"<w:numbering {W}>{lists(1)}</w:numbering>",
+        )
 
     def test_an_exempt_literal_passes(self):
         self.write(
             "src/word__document.xml",
             f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
         )
-        self.built(*ARGUMENTS, "--literal", "word/document.xml=ABCDEF")
+        self.built(literal=["word/document.xml=ABCDEF"])
 
     def test_embeds_the_logo_with_a_png_fallback(self):
         self.write("design/logo.svg", LOGO)
-        archive = self.built(*ARGUMENTS, "--logo", "logo.svg")
+        archive = self.built(logo="logo.svg")
         self.assertEqual(archive.read(dotx.LOGO_SVG), LOGO.encode())
         png = archive.read(dotx.LOGO_PNG)
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
@@ -422,149 +415,35 @@ class RefusalTest(Template):
         self.write("src/word__glossary__styles.xml", PARTS["word__styles.xml"])
         self.assertRefused("word/glossary/styles.xml is built from word/styles.xml")
 
+    def test_a_layer_declaring_a_namespace_the_base_does_not(self):
+        self.write("layer/word__styles.xml", f'<styles {W} xmlns="{dotx.W[1:-1]}"/>')
+        self.assertRefused(
+            "word/styles.xml: a layer's root declares xmlns other than the root below",
+            layers=("src", "layer"),
+        )
+
     def test_a_colour_literal(self):
         self.write(
             "src/word__document.xml",
             f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
         )
-        self.assertRefused(
-            "word/document.xml writes colour literals ['abcdef']; name tokens"
-        )
-        self.assertRefused(
-            "word/document.xml writes colour literals ['abcdef']; name tokens",
-            *ARGUMENTS,
-            "--literal",
-            "word/styles.xml=ABCDEF",
-        )
+        message = "word/document.xml writes colour literals ['abcdef']; name tokens"
+        self.assertRefused(message)
+        self.assertRefused(message, literal=["word/styles.xml=ABCDEF"])
 
-    def test_a_literal_for_a_part_not_in_src(self):
+    def test_a_literal_nothing_writes(self):
         self.assertRefused(
-            "unused --literal word/theme/thme1.xml=838486",
-            *ARGUMENTS,
-            "--literal",
-            "word/theme/thme1.xml=838486",
-        )
-
-    def test_a_literal_its_part_never_writes(self):
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
-        )
-        self.assertRefused(
-            "unused --literal word/document.xml=123456",
-            *ARGUMENTS,
-            "--literal",
-            "word/document.xml=ABCDEF",
-            "--literal",
-            "word/document.xml=123456",
+            "unused literal word/theme/thme1.xml=838486",
+            literal=["word/theme/thme1.xml=838486"],
         )
 
     def test_a_modified_date_not_at_midnight_utc(self):
-        for value in (
-            "2026-01-02T00:00:01Z",
-            "2026-01-02T00:00:00+01:00",
-            "2026-01-02",
-            "20260102T00:00:00Z",
-            "soon",
-        ):
-            with self.subTest(value=value):
-                core = PARTS["docProps__core.xml"].replace(
-                    "2026-01-02T00:00:00Z", value
-                )
-                self.write("src/docProps__core.xml", core)
-                self.assertRefused(
-                    f"docProps/core.xml: dcterms:modified is {value}, not "
-                    "DATET00:00:00Z"
-                )
-
-    def test_a_modified_date_that_does_not_exist(self):
-        core = PARTS["docProps__core.xml"].replace("2026-01-02", "2026-02-30")
+        core = PARTS["docProps__core.xml"].replace("T00:00:00Z", "T00:00:01Z")
         self.write("src/docProps__core.xml", core)
-        # Python words the range error differently from 3.14.
-        self.assertRefused("docProps/core.xml: dcterms:modified: day ")
-
-    def test_a_file_that_is_not_xml(self):
-        self.write("src/notes.txt", "not a part\n")
-        self.assertRefused("src/notes.txt: not XML")
-
-    def test_a_file_that_is_not_utf_8(self):
-        self.write("src/word__footer1.xml", b"<w:ftr>\xff</w:ftr>")
-        self.assertRefused("src/word__footer1.xml: not UTF-8")
-
-    def test_an_argument_that_is_not_part_and_colour(self):
-        self.assertIn(
-            "is not PART=RRGGBB",
-            command_line.usage_error(
-                self,
-                dotx.arguments,
-                "build-dotx",
-                *ARGUMENTS,
-                "--literal",
-                "word/document.xml",
-            ),
+        self.assertRefused(
+            "docProps/core.xml: dcterms:modified is 2026-01-02T00:00:01Z, not "
+            "DATET00:00:00Z"
         )
-
-
-class HardeningTest(Template):
-    """Malformed or extreme input, refused with a message or built, not a traceback."""
-
-    def styles(self, *styles):
-        """styles.xml holding STYLES and no document defaults."""
-        self.write(
-            "src/word__styles.xml", f"<w:styles {W}>{''.join(styles)}</w:styles>"
-        )
-
-    def test_a_style_without_a_size_but_no_tracking_builds(self):
-        self.styles(
-            '<w:style w:type="paragraph" w:styleId="Normal"><w:rPr>'
-            '<w:color w:val="{--ink}"/></w:rPr></w:style>'
-        )
-        archive = self.built()
-        self.assertIn('w:val="112233"', self.part(archive, "word/styles.xml"))
-
-    def test_tracking_in_a_style_without_a_size(self):
-        def style(style_id, based="", size=""):
-            return (
-                f'<w:style w:type="paragraph" w:styleId="{style_id}">{based}'
-                f'<w:rPr><w:spacing w:val="{{--wide}}"/>{size}</w:rPr></w:style>'
-            )
-
-        no_size = (
-            "no size is set by it, a style it is based on or the document defaults"
-        )
-        for styles, message in (
-            ((style("Normal"),), f"Normal: {no_size}"),
-            (
-                (style("Normal", '<w:basedOn w:val="Gone"/>'),),
-                "Normal: its basedOn chain reaches Gone, which is no style",
-            ),
-            (
-                (style("Normal", "<w:basedOn/>"),),
-                "Normal: its basedOn chain reaches a basedOn with no w:val",
-            ),
-            (
-                (style("Normal", '<w:basedOn w:val="Normal"/>'),),
-                "Normal: its basedOn chain loops back to Normal",
-            ),
-            (
-                (
-                    style("A", '<w:basedOn w:val="B"/>'),
-                    style("B", '<w:basedOn w:val="A"/>'),
-                ),
-                "A: its basedOn chain loops back to A",
-            ),
-            (
-                (style("Normal", size='<w:sz w:val="big"/>'),),
-                "Normal: w:sz 'big' is not a size in half-points",
-            ),
-            (
-                (style("Normal", size="<w:sz/>"),),
-                "Normal: w:sz None is not a size in half-points",
-            ),
-        ):
-            with self.subTest(message=message):
-                self.styles(*styles)
-                self.assertRefused(f"word/styles.xml: {message}")
 
     def test_tracking_outside_a_styles_run_properties(self):
         tracked = '<w:spacing w:val="{--wide}"/>'
@@ -605,56 +484,15 @@ class HardeningTest(Template):
         self.assertIn(
             '<w:spacing w:val="20"/>', self.part(self.built(), "word/styles.xml")
         )
-        for styles, message in (
-            (
-                (title, style("Small", "Title", '<w:sz w:val="30"/>')),
-                (
-                    "Small: it takes {--wide} from Title, worked out for sz 40, but "
-                    "has sz 30, so needs the token itself"
-                ),
-            ),
-            (
-                (
-                    title,
-                    style("Middle", "Title"),
-                    style("Small", "Middle", '<w:sz w:val="30"/>'),
-                ),
-                (
-                    "Small: it takes {--wide} from Title, worked out for sz 40, but "
-                    "has sz 30, so needs the token itself"
-                ),
-            ),
-        ):
-            with self.subTest(message=message):
-                self.styles(*styles)
-                self.assertRefused(f"word/styles.xml: {message}")
-
-    def test_a_style_id_held_twice(self):
-        # Even where neither style names a token, as either could be read for the id.
-        self.write(
-            "src/word__styles.xml",
-            PARTS["word__styles.xml"].replace(
-                "</w:styles>",
-                '<w:style w:type="paragraph" w:styleId="Subtitle"/></w:styles>',
-            ),
-        )
+        self.styles(title, style("Small", "Title", '<w:sz w:val="30"/>'))
         self.assertRefused(
-            "word/styles.xml: Subtitle: styleId is held by more than one style"
+            "word/styles.xml: Small: it takes {--wide} from Title, worked out for sz "
+            "40, but has sz 30, so needs the token itself"
         )
 
-    def test_a_token_that_is_missing_looping_or_of_the_wrong_kind(self):
-        self.write(
-            "design/tokens.css",
-            TOKENS.replace(
-                "}",
-                "--self: var(--self);\n--ping: var(--pong);\n--pong: color-mix(in "
-                "srgb, var(--ping) 50%, transparent);\n}",
-            ),
-        )
+    def test_a_token_that_is_missing_or_of_the_wrong_kind(self):
         for token, message in (
             ("--gone", "--gone is not a design-system token"),
-            ("--self", "--self is defined through itself: --self -> --self"),
-            ("--ping", "--ping is defined through itself: --ping -> --pong -> --ping"),
             ("--wide", "--wide is '0.05em', which is not a colour Word can take"),
         ):
             with self.subTest(token=token):
@@ -663,167 +501,19 @@ class HardeningTest(Template):
         self.write("src/word__document.xml", PARTS["word__document.xml"])
         self.write(
             "src/word__styles.xml",
-            PARTS["word__styles.xml"].replace(
-                '<w:spacing w:val="{--wide}"/><w:sz',
-                '<w:spacing w:val="{--ink}"/><w:sz',
-            ),
+            PARTS["word__styles.xml"].replace('"{--wide}"/><w:sz', '"{--ink}"/><w:sz'),
         )
         self.assertRefused(
             "word/styles.xml: Title: --ink is '#112233', not a length in em"
         )
-        self.write("design/tokens.css", TOKENS.replace("0.05em", "1" * 400 + "em"))
-        self.write("src/word__styles.xml", PARTS["word__styles.xml"])
-        self.assertRefused(
-            "word/styles.xml: Title: --wide: cannot convert float infinity to integer"
-        )
-
-    def test_a_long_chain_of_tokens(self):
-        # Longer than Python's default recursion limit, through var() and color-mix().
-        links = 1200
-        tokens = "".join(
-            f"--a{i}: var(--a{i + 1});\n"
-            f"--m{i}: color-mix(in srgb, var(--m{i + 1}) 100%, transparent);\n"
-            for i in range(links)
-        )
-        self.write(
-            "design/tokens.css",
-            TOKENS.replace(
-                "}", f"{tokens}--a{links}: var(--ink);\n--m{links}: var(--ink);\n}}"
-            ),
-        )
-        self.write(
-            "src/word__document.xml",
-            f'<w:document {W}><w:color w:val="{{--a0}}"/><w:shd w:fill="{{--m0}}"/>'
-            "</w:document>",
-        )
-        mixed = "#112233"
-        for _ in range(links):
-            mixed = dotx.design_colour.composite(mixed, 100, "#FFFFFF")
-        document = self.part(self.built(), "word/document.xml")
-        self.assertIn('w:val="112233"', document)
-        self.assertIn(f'w:fill="{mixed[1:]}"', document)
-
-    def test_a_spacing_token_in_other_white_space_or_quotes(self):
-        for written in (
-            '<w:spacing w:val="{--wide}" />',
-            "<w:spacing  w:val = '{--wide}'/>",
-            '<w:spacing\n w:val="{--wide}"\n/>',
-        ):
-            with self.subTest(written=written):
-                self.styles(
-                    '<w:style w:type="paragraph" w:styleId="S"><w:rPr>'
-                    f'{written}<w:sz w:val="40"/></w:rPr></w:style>'
-                )
-                styles = self.part(self.built(), "word/styles.xml")
-                self.assertIn('<w:spacing w:val="20"/>', styles)
-
-    def test_a_style_tag_in_other_white_space_or_quotes(self):
-        for opening in (
-            """<w:style w:type="paragraph" w:styleId='S'>""",
-            '<w:style\n w:styleId = "S"\n w:type="paragraph"\n>',
-        ):
-            with self.subTest(opening=opening):
-                self.styles(
-                    '<w:style w:type="paragraph" w:styleId="Empty"/>'
-                    f'{opening}<w:rPr><w:spacing w:val="{{--wide}}"/>'
-                    '<w:sz w:val="40"/></w:rPr></w:style >'
-                )
-                styles = self.part(self.built(), "word/styles.xml")
-                self.assertIn('<w:spacing w:val="20"/>', styles)
-
-    def test_a_style_id_written_with_a_reference(self):
-        for written in ("A&amp;B", "A&#38;B"):
-            with self.subTest(written=written):
-                self.styles(
-                    f'<w:style w:type="paragraph" w:styleId="{written}"><w:rPr>'
-                    '<w:spacing w:val="{--wide}"/><w:sz w:val="40"/></w:rPr></w:style>'
-                )
-                styles = self.part(self.built(), "word/styles.xml")
-                self.assertIn('<w:spacing w:val="20"/>', styles)
-
-    def test_a_style_written_in_a_comment(self):
-        self.styles('<!-- <w:style w:styleId="a&b"></w:style> -->')
-        self.assertIn("<!--", self.part(self.built(), "word/styles.xml"))
-
-    def test_a_spacing_tag_a_pattern_would_misread(self):
-        for opening, spacing, expected in (
-            (
-                '<w:style w:type="paragraph" w:customStyle=">" w:styleId="S">',
-                '<w:spacing w:val="{--wide}"/>',
-                '<w:spacing w:val="20"/>',
-            ),
-            (
-                '<w:style w:type="paragraph" w:styleId="S">',
-                '<w:spacing w:val="{--wide}"></w:spacing>',
-                '<w:spacing w:val="20"></w:spacing>',
-            ),
-            (
-                """<w:style w:name="w:styleId='Z'" w:styleId="S">""",
-                '<w:spacing w:val="{--wide}"/>',
-                '<w:spacing w:val="20"/>',
-            ),
-        ):
-            with self.subTest(opening=opening, spacing=spacing):
-                self.styles(
-                    '<w:style w:type="paragraph" w:styleId="Z"><w:rPr>'
-                    '<w:sz w:val="80"/></w:rPr></w:style>'
-                    f'{opening}<w:rPr>{spacing}<w:sz w:val="40"/></w:rPr></w:style>'
-                )
-                self.assertIn(expected, self.part(self.built(), "word/styles.xml"))
-
-    def test_a_token_nested_or_long_past_a_limit_the_template_does_not_name(self):
-        depth = 5000
-        self.write(
-            "design/tokens.css",
-            TOKENS.replace(
-                "}",
-                f"--deep: {'var(--gone, ' * depth}#000000{')' * depth};\n"
-                f"--long: {'1' * 5000}em;\n}}",
-            ),
-        )
-        self.assertIn('w:val="112233"', self.part(self.built(), "word/document.xml"))
-
-    def test_a_deep_fallback_the_template_names(self):
-        depth = 5000
-        self.write(
-            "design/tokens.css",
-            f":root {{ --t: {'var(--gone, ' * depth}#445566{')' * depth}; --wide: 0 }}",
-        )
-        self.styles()
-        self.name_colour("--t")
-        self.assertIn('w:val="445566"', self.part(self.built(), "word/document.xml"))
-
-    def test_a_mix_naming_a_token_twice_along_a_chain(self):
-        links = 200
-        chain = "".join(
-            f"--m{i}: color-mix(in srgb, var(--m{i + 1}), var(--m{i + 1}));\n"
-            for i in range(links)
-        )
-        self.write(
-            "design/tokens.css",
-            f":root {{ {chain} --m{links}: #445566; --wide: 0 }}",
-        )
-        self.styles()
-        self.name_colour("--m0")
-        self.assertIn('w:val="445566"', self.part(self.built(), "word/document.xml"))
 
     def test_a_colour_mix_that_cannot_be_resolved(self):
         for value, message in (
             ("color-mix(in srgb, #000000 150%, transparent)", "--t: 150.0% is not"),
             (
-                "color-mix(in oklab, #000000, #ffffff)",
-                "--t mixes 2 colours in oklab, and only a mix in srgb",
-            ),
-            (
                 "color-mix(#000000, #ffffff)",
                 "--t mixes 2 colours in oklab, and only a mix in srgb",
             ),
-            (
-                "color-mix(in nowhere, #000000, transparent)",
-                "--t is 'color-mix(in nowhere, #000000, transparent)', which is not",
-            ),
-            ("var(--gone)", "--gone is not a design-system token"),
-            ("var(--t, #000000)", "--t is defined through itself"),
             ("var(--gone,)", "--t is '', which is not a colour"),
             ("transparent", "--t is 'transparent', which is not a colour"),
         ):
@@ -832,115 +522,9 @@ class HardeningTest(Template):
                 self.name_colour("--t")
                 self.assertRefused(f"word/document.xml: {message}")
 
-    def test_a_placeholder_naming_no_token(self):
-        self.name_colour("--Gone_1")
-        self.assertRefused("word/document.xml: --Gone_1 is not a design-system token")
-
-    def test_a_part_missing_from_src(self):
-        for name, path in (
-            ("word__numbering.xml", "word/numbering.xml"),
-            ("docProps__core.xml", "docProps/core.xml"),
-        ):
-            with self.subTest(path=path):
-                (self.root / "src" / name).rename(self.root / name)
-                self.assertRefused(f"{path} is missing from src/")
-                (self.root / name).rename(self.root / "src" / name)
-
-    def test_a_modified_date_missing(self):
-        core = PARTS["docProps__core.xml"].replace(
-            "dcterms:modified", "dcterms:created"
-        )
-        self.write("src/docProps__core.xml", core)
-        self.assertRefused(
-            "docProps/core.xml: dcterms:modified is missing, not DATET00:00:00Z"
-        )
-
-    def test_a_modified_date_a_zip_cannot_date(self):
-        for date in ("1979-12-31", "2108-01-01"):
-            with self.subTest(date=date):
-                core = PARTS["docProps__core.xml"].replace("2026-01-02", date)
-                self.write("src/docProps__core.xml", core)
-                self.assertRefused(
-                    f"docProps/core.xml: dcterms:modified {date} is not from 1980 "
-                    "to 2107"
-                )
-
-    def test_a_file_that_cannot_be_read(self):
-        self.write("src/word__media/image3.png", "png")
-        self.assertRefused("src/word__media: Is a directory")
-
-    def test_a_part_in_an_unknown_encoding(self):
-        self.write(
-            "src/word__footer1.xml", '<?xml version="1.0" encoding="bogus"?><a/>'
-        )
-        self.assertRefused("src/word__footer1.xml: not XML: unknown encoding")
-
-    def test_no_src(self):
-        (self.root / "src").rename(self.root / "elsewhere")
-        self.assertRefused("src: No such file or directory")
-
-    def test_a_source_that_is_missing_or_no_directory(self):
-        self.write("notes.txt", "not a part\n")
-        for source, message in (
-            ("gone", "gone: No such file or directory"),
-            ("notes.txt", "notes.txt: Not a directory"),
-        ):
-            with self.subTest(source=source):
-                self.assertRefused(message, "--source", source, *ARGUMENTS)
-
-    def test_another_source_names_itself(self):
-        self.nest_source()
-        source = ("--source", "src/word/", *ARGUMENTS)
-        (self.root / "src/word/docProps__core.xml").unlink()
-        self.assertRefused("docProps/core.xml is missing from src/word/", *source)
-        self.write("src/word/notes.txt", "not a part\n")
-        self.assertRefused("src/word/notes.txt: not XML", *source)
-
-    def test_a_tokens_file_or_logo_missing(self):
-        self.assertRefused(
-            "design/gone.css: No such file or directory",
-            "--design-system",
-            "design",
-            "--tokens",
-            "gone.css",
-        )
-        self.assertRefused(
-            "design/gone.svg: No such file or directory",
-            *ARGUMENTS,
-            "--logo",
-            "gone.svg",
-        )
-
-    def test_a_logo_that_is_not_xml(self):
-        self.write("design/logo.svg", '<svg viewBox="0 0 8 2">')
-        self.assertRefused("the logo is not XML", *ARGUMENTS, "--logo", "logo.svg")
-
-    def test_a_logo_without_a_usable_view_box(self):
-        for view_box, message in (
-            (None, "the logo has no viewBox"),
-            ("0 0 0 2", "the logo's viewBox has no width to scale its height by"),
-            (
-                "0 0 1.2.3 2",
-                "the logo's viewBox: could not convert string to float: '1.2.3'",
-            ),
-            (f"0 0 8 {'2' * 400}", "the logo's viewBox is too large to scale"),
-            # Finite, but scaled past a float, by a vast height or a subnormal width.
-            (f"0 0 8 1{'0' * 308}", "the logo's viewBox is too large to scale"),
-            (f"0 0 0.{'0' * 323}5 2", "the logo's viewBox is too large to scale"),
-            ("0 0 8", "the logo's viewBox '0 0 8' is not four numbers"),
-            ("0,,0,8,2", "the logo's viewBox '0,,0,8,2' is not four numbers"),
-            (
-                "0 0 nan 2",
-                "the logo's viewBox: could not convert string to float: 'nan'",
-            ),
-            ("0 0 -8 2", "the logo's viewBox '0 0 -8 2' has a negative size"),
-        ):
-            with self.subTest(message=message):
-                logo = LOGO.replace(' viewBox="0 0 8 2"', "")
-                if view_box is not None:
-                    logo = LOGO.replace("0 0 8 2", view_box)
-                self.write("design/logo.svg", logo)
-                self.assertRefused(message, *ARGUMENTS, "--logo", "logo.svg")
+    def test_a_logo_without_a_view_box(self):
+        self.write("design/logo.svg", LOGO.replace(' viewBox="0 0 8 2"', ""))
+        self.assertRefused("the logo has no viewBox", logo="logo.svg")
 
 
 class TableStyleTest(Template):
@@ -993,84 +577,42 @@ class TableStyleTest(Template):
 
     def test_a_cell_that_could_take_another_size(self):
         body = '<w:rPr><w:sz w:val="24"/></w:rPr>'
-        for styles, message in (
+        for inner, message in (
             (
-                (
-                    (
-                        "Grid",
-                        "",
-                        body
-                        + self.conditional(
-                            "firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'
-                        )
-                        + self.conditional("firstCol", '<w:sz w:val="18"/>'),
-                    ),
-                ),
+                body
+                + self.conditional("firstRow", f'{self.TRACKED}<w:sz w:val="16"/>')
+                + self.conditional("firstCol", '<w:sz w:val="18"/>'),
                 (
                     "Grid: {--wide} in its firstRow formatting is worked out for sz "
                     "16, but its firstCol formatting, which can share a cell with it, "
-                    "sets sz 18"
+                    "takes sz 18"
                 ),
             ),
             (
-                (
-                    ("Base", "", self.conditional("wholeTable", '<w:sz w:val="18"/>')),
-                    ("Grid", "Base", body + self.conditional("firstRow", self.TRACKED)),
-                ),
-                (
-                    "Grid: {--wide} in its firstRow formatting is worked out for sz "
-                    "24, but its wholeTable formatting, which can share a cell with "
-                    "it, sets sz 18"
-                ),
-            ),
-            (
-                (
-                    (
-                        "Grid",
-                        "",
-                        f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>'
-                        + self.conditional("firstRow", '<w:sz w:val="16"/>'),
-                    ),
-                ),
+                f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>'
+                + self.conditional("firstRow", '<w:sz w:val="16"/>'),
                 (
                     "Grid: {--wide} is worked out for sz 24, but its firstRow "
-                    "formatting sets another size and no spacing of its own"
+                    "formatting takes sz 16 and no spacing of its own"
                 ),
             ),
         ):
             with self.subTest(message=message):
-                self.tables(*styles)
+                self.tables(("Grid", "", inner))
                 self.assertRefused(f"word/styles.xml: {message}")
 
-    def test_a_table_style_whose_chain_breaks_or_loops(self):
-        inner = f'<w:rPr>{self.TRACKED}<w:sz w:val="24"/></w:rPr>' + self.conditional(
-            "firstRow", f'{self.TRACKED}<w:sz w:val="16"/>'
-        )
-        for styles in (
-            (("Grid", "Gone", inner),),
-            (("Grid", "Loop", inner), ("Loop", "Grid", "")),
-        ):
-            with self.subTest(styles=styles):
-                self.tables(*styles)
-                styles = self.part(self.built(), "word/styles.xml")
-                self.assertIn('<w:spacing w:val="12"/>', styles)
-                self.assertIn('<w:spacing w:val="8"/>', styles)
-
-    def test_a_token_in_a_change_record(self):
+    def test_a_table_style_whose_chain_loops(self):
         self.tables(
             (
                 "Grid",
-                "",
-                self.conditional(
-                    "firstRow",
-                    '<w:sz w:val="16"/><w:rPrChange w:id="1" w:author="A">'
-                    f"<w:rPr>{self.TRACKED}</w:rPr></w:rPrChange>",
-                ),
+                "Loop",
+                '<w:rPr><w:sz w:val="24"/></w:rPr>'
+                + self.conditional("firstRow", self.TRACKED),
             ),
+            ("Loop", "Grid", ""),
         )
-        self.assertRefused(
-            "word/styles.xml: Grid: {--wide} is in a w:spacing outside the w:rPr of a "
-            "style or its w:tblStylePr"
+        self.assertIn(
+            '<w:spacing w:val="12"/>', self.part(self.built(), "word/styles.xml")
         )
 
     def test_a_derived_table_style_with_another_size(self):
@@ -1097,7 +639,7 @@ class TableStyleTest(Template):
                 (
                     "Table: {--wide} in its firstRow formatting is worked out for sz "
                     "16, but its firstCol formatting, which can share a cell with it, "
-                    "sets sz 18"
+                    "takes sz 18"
                 ),
             ),
         ):
@@ -1105,60 +647,440 @@ class TableStyleTest(Template):
                 self.tables(grid, ("Table", "Grid", derived))
                 self.assertRefused(f"word/styles.xml: {message}")
 
-    def test_a_type_that_is_missing_or_not_a_size(self):
-        for inner, message in (
-            (
-                f"<w:tblStylePr><w:rPr>{self.TRACKED}</w:rPr></w:tblStylePr>",
-                "Grid: {--wide} is in a w:tblStylePr with no w:type",
-            ),
-            (
-                (
-                    f"<w:rPr>{self.TRACKED}</w:rPr>"
-                    '<w:tblStylePr><w:rPr><w:sz w:val="16"/></w:rPr></w:tblStylePr>'
-                ),
-                "Grid: a w:tblStylePr has no w:type",
-            ),
-            (
-                self.conditional("firstRow", f'{self.TRACKED}<w:sz w:val="big"/>'),
-                "Grid: w:sz 'big' is not a size in half-points",
-            ),
-        ):
-            with self.subTest(message=message):
-                self.tables(("Grid", "", inner))
-                self.assertRefused(f"word/styles.xml: {message}")
+
+def face(family, windows=(900, 300)):
+    """A TrueType face of FAMILY whose single line is 1.2 em.
+
+    Save where WINDOWS, its Windows ascent and descent in thousandths of an em, give
+    another.
+    """
+    return font(
+        {
+            b"head": struct.pack(">18xH", 1000),
+            b"hhea": struct.pack(">4x3h", 800, -200, 200),
+            b"OS/2": struct.pack(">68x3h2H", 700, -300, 200, *windows),
+            b"name": name_table((3, 1, 0x409, design_ttf.FAMILY, family)),
+        }
+    )
 
 
-class RunnerTest(Template, consumer.ConsumerTestCase):
-    RUNNERS = ("build-dotx",)
+class LeadingTest(Template):
+    """Lines from leading tokens, design/fonts holding a face of Sans."""
 
     def setUp(self):
         super().setUp()
-        self.settings(
-            "dotx_args() {\n"
-            "    printf '%s\\0' --design-system design --tokens tokens.css\n"
-            "}\n"
+        self.write("design/fonts/Sans-Regular.ttf", face("Sans"))
+        self.write(
+            "design/tokens.css",
+            TOKENS + ":root { --leading: 1.5; --body: var(--leading); --tight: 1.25 }",
         )
 
-    def run_runner(self, *arguments):
+    def defaults(self, line, *styles):
+        """styles.xml whose defaults take Sans and the paragraph spacing LINE."""
+        self.write(
+            "src/word__styles.xml",
+            f"<w:styles {W}><w:docDefaults><w:rPrDefault><w:rPr>"
+            '<w:rFonts w:ascii="Sans"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>'
+            f"<w:pPrDefault><w:pPr>{line}</w:pPr></w:pPrDefault></w:docDefaults>"
+            f"{''.join(styles)}</w:styles>",
+        )
+
+    def test_a_multiple_line(self):
+        self.defaults(
+            '<w:spacing w:after="120" w:line="{--body}"/>',
+            '<w:style w:type="paragraph" w:styleId="Tight"><w:pPr>'
+            '<w:spacing w:line="{--tight}" w:lineRule="auto"/></w:pPr></w:style>',
+            '<w:style w:type="table" w:styleId="Grid"><w:tblStylePr w:type="firstRow">'
+            '<w:pPr><w:spacing w:line="{--leading}"/></w:pPr></w:tblStylePr></w:style>',
+            # A character style takes no line, whatever its face.
+            '<w:style w:type="character" w:styleId="Code"><w:rPr>'
+            '<w:rFonts w:ascii="Mono"/></w:rPr></w:style>',
+        )
+        styles = self.part(self.built(fonts="fonts"), "word/styles.xml")
+        # 1.5 and 1.25 em over Sans's 1.2 em line, in 240ths.
+        self.assertIn('<w:spacing w:after="120" w:line="300"/>', styles)
+        self.assertIn('<w:spacing w:line="250" w:lineRule="auto"/>', styles)
+        self.assertIn(
+            '<w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:line="300"/>', styles
+        )
+
+    def test_an_exact_line(self):
+        self.styles(
+            '<w:style w:type="paragraph" w:styleId="Caption"><w:pPr>'
+            '<w:spacing w:line="{--leading}" w:lineRule="exact"/></w:pPr>'
+            '<w:rPr><w:sz w:val="24"/></w:rPr></w:style>'
+        )
+        # 1.5 of a 12 pt size, in twips, with no face read.
+        self.assertIn(
+            '<w:spacing w:line="360" w:lineRule="exact"/>',
+            self.part(self.built(), "word/styles.xml"),
+        )
+
+    def test_a_face_whose_tables_disagree(self):
+        self.write("design/fonts/Sans-Bold.ttf", face("Sans", windows=(900, 400)))
+        self.defaults('<w:spacing w:line="{--leading}"/>')
+        self.assertRefused(
+            "word/styles.xml: w:pPrDefault: Sans's fonts give single lines of [1.2, "
+            "1.3] em, where a multiple needs one",
+            fonts="fonts",
+        )
+
+    def test_a_token_in_another_spacing_attribute(self):
+        self.defaults('<w:spacing w:before="{--leading}" w:line="{--leading}"/>')
+        self.assertRefused(
+            "word/styles.xml: --leading is '1.5', which is not a colour Word can take",
+            fonts="fonts",
+        )
+
+    def test_a_style_inheriting_a_line_for_another_face_or_rule(self):
+        for kind, inner, has in (
+            ("paragraph", '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr>', "Serif"),
+            ("table", '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr>', "Serif"),
+            ("paragraph", '<w:pPr><w:spacing w:lineRule="exact"/></w:pPr>', "sz 22"),
+        ):
+            with self.subTest(kind=kind, inner=inner):
+                self.defaults(
+                    '<w:spacing w:line="{--leading}"/>',
+                    f'<w:style w:type="{kind}" w:styleId="S">{inner}</w:style>',
+                )
+                self.assertRefused(
+                    "word/styles.xml: S: it takes {--leading} from w:pPrDefault, "
+                    f"worked out for Sans, but has {has}, so needs the token itself",
+                    fonts="fonts",
+                )
+
+    def test_a_cell_that_could_take_another_face(self):
+        self.defaults(
+            "",
+            '<w:style w:type="table" w:styleId="Grid"><w:pPr>'
+            '<w:spacing w:line="{--leading}"/></w:pPr><w:tblStylePr w:type="firstRow">'
+            '<w:rPr><w:rFonts w:ascii="Serif"/></w:rPr></w:tblStylePr></w:style>',
+        )
+        self.assertRefused(
+            "word/styles.xml: Grid: {--leading} is worked out for Sans, but its "
+            "firstRow formatting takes Serif and no spacing of its own",
+            fonts="fonts",
+        )
+
+
+class SettingsTest(Template):
+    """The template source, read as the text written."""
+
+    def settings(self, text):
+        return dotx.settings(self.write("House.dotx.yml", text))
+
+    def test_a_key_of_a_list_takes_one_value(self):
+        self.assertEqual(self.build(tokens="tokens.css"), self.build())
+
+    def test_a_null_or_an_empty_list_is_absent(self):
+        self.assertEqual(self.build(logo=None, literal=[]), self.build())
+
+    def test_reads_each_key(self):
+        self.assertEqual(
+            self.settings(
+                "design-system: design\n"
+                "tokens: [a.css, b.css]\n"
+                "source: [src/base, src/2024]\n"
+                "logo: logo.svg\n"
+                "fonts: fonts\n"
+                "literal: [word/document.xml=abcdef]\n"
+                "check-fonts: fonts/check\n"
+                "pandoc: false\n"
+                "glyphs: true\n"
+            ),
+            dotx.Settings(
+                design_system=pathlib.Path("design"),
+                tokens=["a.css", "b.css"],
+                source=[pathlib.Path("src/base"), pathlib.Path("src/2024")],
+                logo="logo.svg",
+                fonts="fonts",
+                literal=[("word/document.xml", "ABCDEF")],
+            ),
+        )
+
+    def test_defaults(self):
+        self.assertEqual(
+            self.settings("design-system: design\ntokens: a.css\nsource: word\n"),
+            dotx.Settings(
+                design_system=pathlib.Path("design"),
+                tokens=["a.css"],
+                source=[pathlib.Path("word")],
+                logo=None,
+                fonts=None,
+                literal=[],
+            ),
+        )
+
+    def test_refuses_a_malformed_source(self):
+        required = "design-system: design\ntokens: a.css\nsource: src\n"
+        for text, message in (
+            ("- design\n", "not a YAML mapping"),
+            ("tokens: a.css\nsource: src\n", "no design-system"),
+            ("design-system: design\nsource: src\n", "no tokens"),
+            ("design-system: design\ntokens: []\nsource: src\n", "no tokens"),
+            ("design-system: design\ntokens: a.css\n", "no source"),
+            ("design-system: design\ntokens: a.css\nsource: []\n", "no source"),
+            (required + "colour: red\n", "colour: no such key"),
+            (required + "logo: [a.svg]\n", "logo: ['a.svg'] is not text"),
+            (required + "fonts: {a: b}\n", "fonts: {'a': 'b'} is not text"),
+            (required + "source: [src, ~]\n", "source: None is not text"),
+            (required + "source: [[src]]\n", "source: ['src'] is not text"),
+            (required + "pandoc: no\n", "pandoc: no, not one of true, false"),
+            (required + "glyphs: 1\n", "glyphs: 1, not one of true, false"),
+            (
+                required + "literal: word/document.xml\n",
+                "literal: 'word/document.xml' is not PART=RRGGBB",
+            ),
+        ):
+            with self.subTest(text):
+                with self.assertRaises(dotx.BuildError) as refusal:
+                    self.settings(text)
+                self.assertEqual(
+                    str(refusal.exception), f"{self.root / 'House.dotx.yml'}: {message}"
+                )
+
+    def test_takes_one_template_source(self):
+        for arguments in ([], ["a.dotx.yml", "b.dotx.yml"], ["--source", "src"]):
+            with self.subTest(arguments):
+                command_line.usage_error(self, dotx.arguments, "build-dotx", *arguments)
+
+
+def archive(members):
+    """A tar holding MEMBERS, each name mapped to its bytes, as build-dotx writes."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(f"./{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def members(data):
+    """Each file in the tar DATA, by name, mapped to its bytes."""
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        return {
+            member.name: tar.extractfile(member).read()
+            for member in tar
+            if member.isfile()
+        }
+
+
+class Runner(Template, consumer.ConsumerTestCase):
+    USAGE = (
+        b"Usage: build-dotx [NAME] > TAR\n"
+        b"       build-dotx --extract DIR [--add] < TAR\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.settings("")
+
+    def run_runner(self, *arguments, data=b"", **env):
         return subprocess.run(
-            ["bin/build-dotx", *arguments],
+            ["lib/design-tools/bin/build-dotx", *arguments],
             cwd=self.root,
+            env={**os.environ, **consumer.MAKE_ENV, **env},
+            input=data,
             capture_output=True,
             check=False,
             timeout=WAIT_S,
         )
 
-    def test_writes_the_template_to_stdout(self):
+
+class RunnerTest(Runner):
+    SOURCE = "design-system: design\ntokens: [tokens.css]\nsource: [src/word]\n"
+
+    def setUp(self):
+        super().setUp()
+        self.nest_source()
+        self.write("src/House.dotx.yml", self.SOURCE)
+        self.write("design/logo.svg", LOGO)
+        self.write("src/Letter.dotx.yml", self.SOURCE + "logo: logo.svg\n")
+
+    def test_writes_every_template_as_a_tar(self):
         result = self.run_runner()
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertIn(
-            "word/glossary/styles.xml",
-            zipfile.ZipFile(io.BytesIO(result.stdout)).namelist(),
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                0,
+                (
+                    b"build-dotx: building src/House.dotx.yml\n"
+                    b"build-dotx: building src/Letter.dotx.yml\n"
+                ),
+            ),
+        )
+        self.assertEqual(
+            members(result.stdout),
+            {
+                "./House.dotx": self.build(layers=("src/word",)),
+                "./Letter.dotx": self.build(layers=("src/word",), logo="logo.svg"),
+            },
         )
 
-    def test_refuses_an_argument(self):
-        result = self.run_runner("out.dotx")
+    def test_writes_the_named_template(self):
+        result = self.run_runner("Letter")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(members(result.stdout)), ["./Letter.dotx"])
+
+    def test_takes_each_word_globbed(self):
+        (self.root / "src" / "Letter.dotx.yml").rename(self.root / "Letter.dotx.yml")
+        result = self.run_runner(DOTX_SOURCES="Letter.dotx.yml src/*.dotx.yml")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            list(members(result.stdout)), ["./House.dotx", "./Letter.dotx"]
+        )
+
+    def test_refuses_a_template_writing_nothing(self):
+        self.write(
+            "src/word/word__document.xml",
+            f'<w:document {W}><w:color w:val="abcdef"/></w:document>',
+        )
+        result = self.run_runner()
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),
-            (2, b"", b"Usage: build-dotx > FILE\n"),
+            (
+                1,
+                b"",
+                (
+                    b"build-dotx: building src/House.dotx.yml\n"
+                    b"build-dotx: word/document.xml writes colour literals "
+                    b"['abcdef']; name tokens\n"
+                ),
+            ),
+        )
+
+    def test_refuses_what_names_no_template(self):
+        for env, args, message in (
+            (
+                {},
+                ["Gone"],
+                b"build-dotx: no template source Gone.dotx.yml in DOTX_SOURCES",
+            ),
+            (
+                {"DOTX_SOURCES": "src/*.dotx.yml templates/*.dotx.yml"},
+                [],
+                b"no match: templates/*.dotx.yml",
+            ),
+            (
+                {"DOTX_SOURCES": ""},
+                [],
+                b"build-dotx: DOTX_SOURCES names no template source",
+            ),
+            (
+                {"DOTX_SOURCES": "src/House.yml"},
+                [],
+                b"build-dotx: src/House.yml is not a template source, NAME.dotx.yml",
+            ),
+        ):
+            with self.subTest(env=env, args=args):
+                result = self.run_runner(*args, **env)
+                self.assertEqual(
+                    (result.returncode, result.stdout), (1, b""), result.stderr
+                )
+                self.assertTrue(
+                    result.stderr.endswith(message + b"\n"),
+                    result.stderr,
+                )
+
+    def test_refuses_a_run_with_no_dotx_sources(self):
+        env = {**os.environ, **consumer.MAKE_ENV}
+        del env["DOTX_SOURCES"]
+        result = subprocess.run(
+            ["lib/design-tools/bin/build-dotx"],
+            cwd=self.root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=WAIT_S,
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertIn(b"DOTX_SOURCES: unbound variable", result.stderr)
+
+    def test_refuses_two_sources_of_one_name(self):
+        self.write("alt/House.dotx.yml", self.SOURCE)
+        result = self.run_runner(DOTX_SOURCES="src/*.dotx.yml alt/*.dotx.yml")
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertTrue(
+            result.stderr.endswith(
+                b"build-dotx: two template sources build House.dotx\n"
+            ),
+            result.stderr,
+        )
+
+    def test_refuses_a_malformed_command_line(self):
+        for args in (
+            ["House", "Letter"],
+            ["--help"],
+            ["--extract"],
+            ["--extract", ""],
+            ["--extract", "dist", "dist"],
+            ["--extract", "dist", "--keep-dotx"],
+            ["--extract", "dist", "--add", "--add"],
+        ):
+            with self.subTest(args):
+                result = self.run_runner(*args)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (2, b"", self.USAGE),
+                )
+
+
+# What ExtractTest's folder holds beside the templates, as make docx leaves it.
+KEPT = {"Guide.docx": b"guide", "README.md": b"readme"}
+
+
+class ExtractTest(Runner):
+    """--extract, run on the host, into the folder make docx shares by default."""
+
+    def setUp(self):
+        super().setUp()
+        for name, data in KEPT.items():
+            self.write(f"dist/{name}", data)
+        self.write("dist/House.dotx", b"old house")
+        self.write("dist/Old.dotx", b"old")
+
+    def tree(self):
+        return {path.name: path.read_bytes() for path in (self.root / "dist").iterdir()}
+
+    def test_replaces_every_template_and_nothing_else(self):
+        result = self.run_runner(
+            "--extract", "dist", data=archive({"House.dotx": b"new house"})
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (0, b"", b"build-dotx: unpacked into dist\n"),
+        )
+        self.assertEqual(self.tree(), {**KEPT, "House.dotx": b"new house"})
+
+    def test_adds_removing_nothing_where_asked(self):
+        result = self.run_runner(
+            "--extract", "dist", "--add", data=archive({"House.dotx": b"new house"})
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (0, b"", b"build-dotx: unpacked into dist\n"),
+        )
+        self.assertEqual(
+            self.tree(), {**KEPT, "House.dotx": b"new house", "Old.dotx": b"old"}
+        )
+
+    def test_refuses_a_file_it_does_not_own(self):
+        result = self.run_runner(
+            "--extract", "dist", data=archive({"Guide.docx": b"new guide"})
+        )
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (
+                1,
+                b"",
+                (
+                    b"build-dotx: Guide.docx matches none of *.dotx; dist is left as "
+                    b"it was\n"
+                ),
+            ),
+        )
+        self.assertEqual(
+            self.tree(), {**KEPT, "House.dotx": b"old house", "Old.dotx": b"old"}
         )

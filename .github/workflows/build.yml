@@ -28,11 +28,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
           registry: ghcr.io
           username: ${{ github.actor }}
-      # Takes its layers from latest.dev, which cache pushes, for the Compose
-      # build to reuse on the same daemon.
+      # Takes its layers from the .dev images cache pushes, the branch's own
+      # and, in a pull request, its base branch's, for the Compose build to
+      # reuse on the same daemon.
       - name: Build dev
         run: |
-          lib/shell-common/docker/build-dev-latest-nopush
+          lib/shell-common/docker/build dev
           make build
       - name: Test
         run: |
@@ -43,8 +44,7 @@ jobs:
     timeout-minutes: 15
   # Only on a person's push to a branch: an app's push would otherwise run its
   # tree here with packages write, and a tag's dev image is never read. An app's
-  # commit on latest still runs here at a person's next push unless a ruleset
-  # keeps latest to people.
+  # commit on latest still runs here at a person's next push.
   cache:
     if: |-
       github.event_name == 'push' && github.ref_type == 'branch' &&
@@ -68,7 +68,7 @@ jobs:
           username: ${{ github.actor }}
       - name: Push dev
         run: |
-          lib/shell-common/docker/build-dev-latest
+          lib/shell-common/docker/build dev --push
     timeout-minutes: 15
 name: CI
 "on":

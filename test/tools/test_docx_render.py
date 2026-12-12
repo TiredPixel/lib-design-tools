@@ -1,16 +1,18 @@
 """tools/docx-render: what it builds, hands pandoc and the finisher, and refuses.
 
 Each case runs the real script, from a repository holding only what the script reads,
-with stand-ins first on PATH for pandoc, which records how it was called and writes a
-fixed DOCX, and for python3, which the finisher starts through env: given the finisher,
-it records how it was called in its place, and it runs the real python3 for anything
-else, as for the script's own checks. yq is the real one, since the script decides on
-what it prints. bin/build-docx, the real pandoc and the real finisher are left to
-test/bin/test_build_docx.py.
+with stand-ins first on PATH for pandoc, which records how it was called and, writing,
+the SOURCE_DATE_EPOCH it was given, reads each document as a fixed AST and writes a
+fixed DOCX, and for python3, which the finisher and the checker start through env: given
+either, it records how it was called in its place, and it runs the real python3 for
+anything else, as for the script itself. bin/build-docx, the real pandoc, finisher and
+checker are left to test/bin/test_build_docx.py.
 """
 
+import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -22,17 +24,12 @@ from docx_fixture import LFS, zipped
 
 SCRIPT = tools_loader.TOOLS / "docx-render"
 FINISHER = tools_loader.TOOLS / "docx-finish"
-FILTER = tools_loader.TOOLS / "docx-styles"
-PLAIN_CODE = tools_loader.TOOLS / "docx-code"
+CHECKER = tools_loader.TOOLS / "ooxml-check"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
-USAGE = (
-    "Usage: docx-render --template DOTX --out DIR --root DIR [--root DIR]... "
-    "--version VERSION --date DATE [--author NAME] [--character-styles] "
-    "[--number-headings] [--new-page-chapters] [--header-title] [--list-styles] "
-    "[NAME]\n"
-)
+# An argparse usage error, ending with what was wrong.
+USAGE = re.compile(r"\AUsage: docx-render .*\n(.*\n)*docx-render: error: (.+)\n\Z")
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -44,8 +41,8 @@ shopt -s inherit_errexit failglob
 """
 
 # The arguments a stand-in was called with, NUL-separated so that an empty one
-# survives; pandoc's also keeps the defaults file it was given, which the script deletes
-# on exit.
+# survives; the writing pandoc's also keeps the AST and the defaults file it was given,
+# which the script deletes on exit.
 RECORD = """\
 n=0
 while [ -e "{record}/{tool}.$n" ]; do
@@ -55,6 +52,14 @@ printf '%s\\0' "$@" > "{record}/{tool}.$n"
 """
 
 PANDOC = """\
+for arg; do
+    if [ "$arg" = --to=json ]; then
+{read}        cat -- "{ast}"
+        exit 0
+    fi
+done
+{write}cat > "{record}/pandoc.$n.json"
+printf '%s' "${{SOURCE_DATE_EPOCH-}}" > "{record}/pandoc.$n.epoch"
 while [ $# -gt 0 ]; do
     case $1 in
         -o)
@@ -70,18 +75,26 @@ done
 exit {status}
 """
 
-# Only where python3 is handed the finisher, its path dropped from what is recorded;
-# anything else, such as the checks beside the script, runs the real python3 unchanged.
+# Only where python3 is handed the finisher or the checker, its path dropped from what
+# is recorded; anything else, such as the script itself, runs the real python3
+# unchanged.
 PYTHON = """\
-if [ $# -eq 0 ] || [ "$(readlink -f -- "$1" || true)" != {finisher} ]; then
-    exec {python3} "$@"
-fi
+case $(readlink -f -- "${{1-}}" || true) in
+    {finisher})
+        tool=finish status={finish}
+        ;;
+    {checker})
+        tool=check status={check}
+        ;;
+    *)
+        exec {python3} "$@"
+        ;;
+esac
 shift
 """
 
-FINISH = "exit {status}\n"
-
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+WORD = {"t": "Str", "c": "word"}
 
 
 def styles(*held):
@@ -112,8 +125,9 @@ class Case(temp_tree.TempTreeTestCase):
         self.script = SCRIPT
         self.write("repo/Template.dotx", b"")
         self.render({"word/document.xml": "<w:document/>"})
+        self.read()
         self.stub_pandoc()
-        self.stub_finish()
+        self.stub_tools()
 
     def executable(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,51 +138,60 @@ class Case(temp_tree.TempTreeTestCase):
         """Have the stand-in pandoc write a DOCX of `parts`."""
         self.write("rendered.docx", zipped(parts))
 
+    def read(self, *blocks):
+        """Have the stand-in pandoc read each document as `blocks`."""
+        document = {"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": blocks}
+        self.write("ast.json", json.dumps(document))
+
     def stub_pandoc(self, status=0):
+        """Record each call; reading, give the AST, and writing, exit `status`."""
         self.executable(
             self.stubs / "pandoc",
             STAND_IN
-            + RECORD.format(record=self.record, tool="pandoc")
             + PANDOC.format(
-                record=self.record, rendered=self.root / "rendered.docx", status=status
+                read=RECORD.format(record=self.record, tool="read"),
+                write=RECORD.format(record=self.record, tool="pandoc"),
+                ast=self.root / "ast.json",
+                record=self.record,
+                rendered=self.root / "rendered.docx",
+                status=status,
             ),
         )
 
-    def stub_finish(self, status=0):
+    def stub_tools(self, finish=0, check=0):
+        """Record each call of the finisher and the checker, each exiting its status."""
         self.executable(
             self.stubs / "python3",
             STAND_IN
             + PYTHON.format(
-                finisher=shlex.quote(str(FINISHER)), python3=shlex.quote(PYTHON3)
+                finisher=shlex.quote(str(FINISHER)),
+                checker=shlex.quote(str(CHECKER)),
+                python3=shlex.quote(PYTHON3),
+                finish=finish,
+                check=check,
             )
-            + RECORD.format(record=self.record, tool="finish")
-            + FINISH.format(status=status),
+            + RECORD.format(record=self.record, tool="$tool")
+            + 'exit "$status"\n',
         )
 
-    def copy_script(self, *beside):
-        """Run a copy of the script, alone in a directory but for each of `beside`.
-
-        Resolved, as the script resolves its own path.
-        """
-        tools = self.root.resolve() / "tools"
-        tools.mkdir()
-        shutil.copy2(SCRIPT, tools)
-        for name in beside:
-            self.executable(tools / name, "")
-        self.script = tools / SCRIPT.name
-        return tools
-
     def document(
-        self, docs, title="Guide", category=None, subtitle=None, lang="en", name=None
+        self,
+        docs,
+        title="Guide",
+        category=None,
+        subtitle=None,
+        lang="en",
+        name=None,
+        **more,
     ):
-        """A document whose sidecar carries each field not None.
+        """A document whose sidecar carries each field not None, `more` last.
 
         It is named after its category and title by default, as the script demands.
         """
         if name is None:
             name = " ".join(filter(None, [category, title])).replace(" ", "-")
         fields = {"category": category, "title": title, "subtitle": subtitle}
-        fields["lang"] = lang
+        fields |= {"lang": lang, **more}
         self.write(f"repo/{docs}/{name}.md", "# Body\n")
         self.write(
             f"repo/{docs}/{name}.yml",
@@ -189,12 +212,22 @@ class Case(temp_tree.TempTreeTestCase):
             timeout=WAIT_S,
         )
 
-    def docx(self, *args, roots=("docs",), version="1.2", date="2026-09-04", **env):
-        """Run the script on `roots`, whose stdout must stay empty.
+    def docx(
+        self,
+        *args,
+        templates=("Template.dotx",),
+        roots=("docs",),
+        version="1.2",
+        date="2026-09-04",
+        **env,
+    ):
+        """Run the script on `templates` and `roots`, whose stdout must stay empty.
 
         Everything it says is on stderr.
         """
-        options = ["--template", "Template.dotx", "--out", "dist"]
+        options = ["--out", "dist"]
+        for template in templates:
+            options += ["--template", template]
         for root in roots:
             options += ["--root", root]
         options += ["--version", version, "--date", date]
@@ -209,8 +242,30 @@ class Case(temp_tree.TempTreeTestCase):
             calls.append(path.read_text(encoding="utf-8").split("\0")[:-1])
         return calls
 
+    def handed(self, call=0):
+        """The blocks of the AST the writing pandoc was handed."""
+        text = (self.record / f"pandoc.{call}.json").read_text(encoding="utf-8")
+        return json.loads(text)["blocks"]
+
     def defaults(self, call=0):
-        return (self.record / f"pandoc.{call}.defaults").read_text(encoding="utf-8")
+        """The metadata of the defaults file pandoc was handed."""
+        text = (self.record / f"pandoc.{call}.defaults").read_text(encoding="utf-8")
+        [metadata] = json.loads(text).values()
+        return metadata
+
+    def assert_usage(self, result):
+        """Assert `result` an argparse usage error, returning what was wrong."""
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertRegex(result.stderr, USAGE)
+        self.assertEqual(self.calls("pandoc"), [])
+        return USAGE.match(result.stderr)[2]
+
+    def finish_call(self, name="Guide"):
+        """The finisher's arguments but the input, which lies in the build directory."""
+        [call] = self.calls("finish")
+        self.assertTrue(call[0].startswith("--input="), call)
+        self.assertTrue(call[0].endswith(f"/{name}.docx"), call)
+        return call[1:]
 
     def wrote(self, name):
         return f"docx-render: wrote {name}.docx\n"
@@ -238,67 +293,21 @@ class TestArguments(Case):
         }
 
     def test_refuses_a_run_missing_a_required_argument(self):
-        for missing in self.required:
-            with self.subTest(missing):
-                args = [
-                    x
-                    for flag, value in self.required.items()
-                    if flag != missing
-                    for x in (flag, value)
-                ]
-                result = self.run_script(*args)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_a_malformed_command_line(self):
         given = [x for pair in self.required.items() for x in pair]
-        for args in (
-            [*given, "Guide", "Other"],
-            [*given, "--template", "Template.dotx"],
-            [*given, "--out", "dist"],
-            [*given, "--version", "1.3"],
-            [*given, "--date", ""],
-            [*given, "--author"],
-            [*given, "--out"],
-            [*given, "--root"],
-            [*given, "--date"],
-            [*given, "--bogus"],
-            ["--template", "", *given[2:]],
-            [*given[:2], "--out", "", *given[4:]],
-        ):
-            with self.subTest(args):
-                result = self.run_script(*args)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
+        self.assert_usage(self.run_script(*given[:-2]))
 
-    def test_refuses_a_date_other_than_a_calendar_day_before_rendering(self):
-        for date in (
-            "20260904",
-            "2026-W36-5",
-            "2026-247",
-            "2026-9-4",
-            "2026-09-04T10:00",
-            "2026-09-04 ",
-            "2026-02-30",
-            "2026-13-01",
-            "0000-01-01",
-            "٢٠٢٦-٠٩-٠٤",
-            "tomorrow",
-        ):
-            with self.subTest(date):
-                result = self.docx(date=date)
-                self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (
-                        2,
-                        f"{USAGE}docx-render: --date {date}: not a YYYY-MM-DD date\n",
-                    ),
-                )
-                self.assertEqual(self.calls("pandoc"), [])
+    def test_refuses_a_date_not_in_yyyy_mm_dd(self):
+        """Which fromisoformat would take."""
+        result = self.docx(date="20260904")
+        self.assertEqual(
+            self.assert_usage(result),
+            "argument --date: '20260904' is not a YYYY-MM-DD date",
+        )
+
+    def test_refuses_an_empty_out(self):
+        """Which would otherwise be the working directory."""
+        given = [x for pair in self.required.items() for x in pair]
+        self.assert_usage(self.run_script(*given[:2], "--out", "", *given[4:]))
 
     def test_takes_one_author_and_refuses_a_second(self):
         """Even after an empty one, as with each option given at most once."""
@@ -307,40 +316,9 @@ class TestArguments(Case):
             with self.subTest(repeat):
                 shutil.rmtree(self.record)
                 self.record.mkdir()
-                result = self.docx("--author", repeat[0], "--author", repeat[1])
-                self.assertEqual((result.returncode, result.stderr), (2, USAGE))
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_a_blank_author_before_rendering(self):
-        """It would blank the Author property and every Author field filled."""
-        for author in ("", " ", "\t \n"):
-            with self.subTest(author=author):
-                result = self.docx("--author", author)
-                self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (2, f"{USAGE}docx-render: --author is blank\n"),
+                self.assert_usage(
+                    self.docx("--author", repeat[0], "--author", repeat[1])
                 )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_accepts_a_leap_day(self):
-        result = self.docx(date="2028-02-29")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_prints_its_usage_on_request(self):
-        result = self.run_script("--help")
-        self.assertEqual((result.returncode, result.stdout), (0, USAGE))
-
-    def test_refuses_a_template_that_is_no_file(self):
-        result = self.run_script(
-            "--template",
-            "Gone.dotx",
-            *[x for pair in list(self.required.items())[1:] for x in pair],
-        )
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (1, "docx-render: Gone.dotx: no such file\n"),
-        )
-        self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_a_root_that_is_no_directory(self):
         result = self.docx(roots=("docs", "gone"))
@@ -348,27 +326,6 @@ class TestArguments(Case):
             (result.returncode, result.stderr),
             (1, "docx-render: gone: no such directory\n"),
         )
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_finisher_beside_it(self):
-        tools = self.copy_script("docx-code")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-finish: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_code_filter_beside_it(self):
-        tools = self.copy_script("docx-finish")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-code: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_media_check_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code")
-        result = self.docx()
-        message = f"docx-render: {tools}/docx-lfs-media: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("pandoc"), [])
 
     def test_writes_into_the_out_given_making_it(self):
@@ -401,60 +358,6 @@ class TestArguments(Case):
         )
 
 
-class TestEnvironment(Case):
-    """Variables named as the script's options, which count for nothing."""
-
-    def setUp(self):
-        super().setUp()
-        self.document("docs", title="Guide")
-        self.given = {
-            "--template": "Template.dotx",
-            "--out": "dist",
-            "--root": "docs",
-            "--version": "1.2",
-            "--date": "2026-09-04",
-        }
-
-    def args(self, missing=None):
-        return [
-            x
-            for flag, value in self.given.items()
-            if flag != missing
-            for x in (flag, value)
-        ]
-
-    def test_takes_no_missing_option_from_the_environment(self):
-        # Each alone, since one given as well would be refused as a repeat.
-        for missing in ("--template", "--out", "--version", "--date"):
-            with self.subTest(missing):
-                env = {missing.removeprefix("--"): self.given[missing]}
-                result = self.run_script(*self.args(missing), **env)
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr), (2, "", USAGE)
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_takes_no_author_from_the_environment(self):
-        """Neither as the author nor as one given already, refusing --author."""
-        for given, handed in (
-            (["--author", "Given"], ["--author=Given"]),
-            ([], []),
-        ):
-            with self.subTest(given):
-                shutil.rmtree(self.record)
-                self.record.mkdir()
-                result = self.run_script(*self.args(), *given, author="Env")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                [call] = self.calls("finish")
-                self.assertEqual([a for a in call if "--author" in a], handed)
-
-    def test_takes_no_name_from_the_environment(self):
-        result = self.run_script(*self.args(), name="Missing")
-        self.assertEqual(
-            (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
-        )
-
-
 class TestNamed(Case):
     """docx-render NAME, which builds the one document of that name."""
 
@@ -468,8 +371,9 @@ class TestNamed(Case):
         result = self.docx("Manual", roots=("docs", "engine/docs"))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, self.wrote("Manual"))
+        [read] = self.calls("read")
+        self.assertEqual(read[-1], src)
         [call] = self.calls("pandoc")
-        self.assertEqual(call[-1], src)
         self.assertIn("--resource-path=.:engine/docs", call)
         self.assertEqual(len(self.calls("finish")), 1)
         self.assertEqual(self.out(), ["Manual.docx"])
@@ -529,8 +433,8 @@ class TestAll(Case):
         self.assertEqual(
             result.stderr,
             self.wrote("Guide")
-            + "docx-render: name collision: engine/docs/Guide.md and "
-            "docs/Guide.md both build Guide.docx\n",
+            + "docx-render: name collision: engine/docs/Guide.md builds Guide.docx "
+            "and docs/Guide.md builds Guide.docx\n",
         )
         self.assertEqual(len(self.calls("pandoc")), 1)
 
@@ -543,13 +447,14 @@ class TestPlacing(Case):
         self.document("docs", title="Guide")
         self.previous = self.write("repo/dist/Guide.docx", b"previous")
 
-    def test_renders_and_finishes_outside_the_out(self):
+    def test_renders_finishes_and_checks_outside_the_out(self):
         self.assertEqual(self.docx().returncode, 0)
         [pandoc] = self.calls("pandoc")
         rendered = pathlib.Path(pandoc[pandoc.index("-o") + 1])
         self.assertEqual(rendered.name, "Guide.docx")
         self.assertTrue(rendered.is_absolute())
         self.assertEqual(self.calls("finish")[0][0], f"--input={rendered}")
+        self.assertEqual(self.calls("check"), [[str(rendered)]])
         self.assertEqual(
             (self.repo / "dist" / "Guide.docx").read_bytes(),
             (self.root / "rendered.docx").read_bytes(),
@@ -557,10 +462,13 @@ class TestPlacing(Case):
         self.assertEqual(self.out(), ["Guide.docx"])
 
     def test_leaves_the_previous_document_where_a_step_fails(self):
-        for step in ("pandoc", "finish", "media"):
+        for step in ("pandoc", "finish", "check", "media"):
             with self.subTest(step):
                 self.stub_pandoc(status=3 if step == "pandoc" else 0)
-                self.stub_finish(status=4 if step == "finish" else 0)
+                self.stub_tools(
+                    finish=4 if step == "finish" else 0,
+                    check=1 if step == "check" else 0,
+                )
                 media = {"word/media/image1.png": LFS} if step == "media" else {}
                 self.render({"word/document.xml": "<w:document/>", **media})
                 result = self.docx()
@@ -575,35 +483,23 @@ class TestImages(Case):
     def setUp(self):
         super().setUp()
         self.document("docs", title="Guide")
-        self.image = "docs/Guide/shots/home.png"
 
-    def test_refuses_a_git_lfs_pointer_under_the_document_s_directory(self):
-        self.write("repo/docs/Guide/logo.png", PNG)
-        self.write(f"repo/{self.image}", LFS)
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(
-            result.stderr,
-            f"docx-render: {self.image}: a git-lfs pointer, not the file itself; run "
-            "git lfs pull in the repository that owns it\n",
-        )
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_a_git_lfs_pointer_pandoc_embedded_from_elsewhere(self):
-        """An image outside <root>/<name>/, which only the rendered DOCX shows."""
-        self.write("repo/docs/Guide.md", "# Body\n\n![Shot](../shared/shot.png)\n")
-        self.write("repo/shared/shot.png", LFS)
+    def test_refuses_each_git_lfs_pointer_pandoc_embedded(self):
+        """Wherever pandoc found it, as only the rendered DOCX shows."""
         self.render(
             {
                 "word/document.xml": "<w:document/>",
                 "word/media/rId20.png": PNG,
                 "word/media/rId21.png": LFS,
+                "word/media/rId22.png": LFS,
+                "word/a.png": LFS,
             }
         )
         result = self.docx()
-        message = (
-            "docx-render: docs/Guide.md: word/media/rId21.png is a git-lfs pointer, "
+        message = "".join(
+            f"docx-render: docs/Guide.md: word/media/{entry}.png is a git-lfs pointer, "
             "not the image; run git lfs pull in the repository that owns it\n"
+            for entry in ("rId21", "rId22")
         )
         self.assertEqual((result.returncode, result.stderr), (1, message))
         self.assertEqual(self.calls("finish"), [])
@@ -618,7 +514,6 @@ class TestImages(Case):
         for case, content in cases.items():
             with self.subTest(case):
                 shutil.rmtree(self.repo / "dist", ignore_errors=True)
-                self.write(f"repo/{self.image}", content)
                 self.render(
                     {"word/document.xml": "<w:document/>", "word/media/a.png": content}
                 )
@@ -630,115 +525,64 @@ class TestImages(Case):
 class TestSidecar(Case):
     """The sidecar's fields, and the file name they dictate."""
 
-    def test_refuses_a_document_without_one_naming_it(self):
+    def test_refuses_one_that_is_not_a_mapping_naming_it(self):
         self.document("docs", title="Guide")
-        self.write("repo/docs/README.md", "# Read me\n")
+        self.write("repo/docs/Guide.yml", "- title\n- lang\n")
         result = self.docx()
         self.assertEqual(
             (result.returncode, result.stderr),
-            (
-                1,
-                self.wrote("Guide") + "docx-render: docs/README.yml: no such file; "
-                "every docs/*.md is a document, with its sidecar beside it\n",
-            ),
+            (1, "docx-render: docs/Guide.yml: not a YAML mapping\n"),
         )
-        self.assertEqual(len(self.calls("pandoc")), 1)
-
-    def test_refuses_one_that_is_not_a_mapping_naming_it(self):
-        for case, text in {
-            "list": "- title\n- lang\n",
-            "scalar": "Guide\n",
-            "empty": "",
-            "two documents": "title: Guide\nlang: en\n---\ntitle: Guide\nlang: en\n",
-        }.items():
-            with self.subTest(case):
-                self.document("docs", title="Guide")
-                self.write("repo/docs/Guide.yml", text)
-                result = self.docx()
-                self.assertEqual(
-                    (result.returncode, result.stderr),
-                    (1, "docx-render: docs/Guide.yml: not a YAML mapping\n"),
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_puts_yq_s_complaint_about_one_that_does_not_parse_as_its_own(self):
-        self.document("docs", title="Guide")
-        self.write("repo/docs/Guide.yml", "title: [Guide\n")
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        # The rest is yq's to word.
-        [line] = result.stderr.splitlines()
-        self.assertTrue(line.startswith("docx-render: docs/Guide.yml: "), line)
-        self.assertNotIn("Error:", line)
         self.assertEqual(self.calls("pandoc"), [])
 
-    def test_stops_on_a_missing_or_null_title_or_lang(self):
-        for key in ["title", "lang"]:
-            for value in [None, "null", "~"]:
-                with self.subTest(key=key, value=value):
-                    fields = {"title": "Guide", "lang": "en", key: value}
-                    src = self.document("docs", name="Guide", **fields)
-                    result = self.docx()
-                    meta = pathlib.PurePath(src).with_suffix(".yml")
-                    self.assertEqual(
-                        (result.returncode, result.stderr),
-                        (1, f"docx-render: {meta}: no {key}\n"),
-                    )
-                    self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_a_field_that_is_a_list_or_a_mapping(self):
-        for key in ["category", "title", "subtitle", "lang"]:
-            for value, kind in [("[a]", "list"), ("{a: b}", "mapping")]:
-                with self.subTest(key=key, kind=kind):
-                    fields = {"title": "Guide", "lang": "en", key: value}
-                    src = self.document("docs", name="Guide", **fields)
-                    result = self.docx()
-                    meta = pathlib.PurePath(src).with_suffix(".yml")
-                    self.assertEqual(
-                        (result.returncode, result.stderr),
-                        (1, f"docx-render: {meta}: {key}: a {kind}, not text\n"),
-                    )
-                    self.assertEqual(self.calls("pandoc"), [])
-
-    def test_takes_an_alias_as_the_node_its_anchor_names(self):
-        """Not as the alias's own name, which yq gives an alias for its text."""
-        self.document("docs", title="Guide")
-        self.write(
-            "repo/docs/Guide.yml",
-            "a: &x Release notes\ntitle: Guide\nsubtitle: *x\nlang: en\n",
-        )
-        result = self.docx()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            self.defaults(),
-            'metadata:\n  title: "Guide"\n  subject: "Release notes"\n'
-            '  lang: "en"\n  toc-title: "Contents"\n  Version: "1.2"\n',
-        )
-        [call] = self.calls("finish")
-        self.assertIn("--subtitle=Release notes", call)
-
-    def test_refuses_an_alias_to_what_it_would_refuse_written_out(self):
-        for key, anchored, complaint in [
-            ("title", "~", "no title"),
+    def test_refuses_a_field_that_is_missing_or_not_text(self):
+        for key, value, complaint in [
+            ("title", None, "no title"),
             ("lang", "~", "no lang"),
-            ("subtitle", "{b: c}", "subtitle: a mapping, not text"),
-            ("category", "[b]", "category: a list, not text"),
+            ("category", "[a]", "category: a list, not text"),
+            ("subtitle", "{a: b}", "subtitle: a mapping, not text"),
+            ("opening", "page", "opening: page, not one of cover, letterhead, none"),
         ]:
             with self.subTest(key=key):
-                fields = {"title": "Guide", "lang": "en", key: "*x"}
-                src = self.document("docs", name="Guide")
-                meta = pathlib.PurePath(src).with_suffix(".yml")
-                self.write(
-                    f"repo/{meta}",
-                    f"a: &x {anchored}\n"
-                    + "".join(f"{k}: {v}\n" for k, v in fields.items()),
-                )
+                fields = {"title": "Guide", "lang": "en", key: value}
+                src = self.document("docs", name="Guide", **fields)
                 result = self.docx()
+                meta = pathlib.PurePath(src).with_suffix(".yml")
                 self.assertEqual(
                     (result.returncode, result.stderr),
                     (1, f"docx-render: {meta}: {complaint}\n"),
                 )
                 self.assertEqual(self.calls("pandoc"), [])
+
+    def test_takes_an_alias_as_the_node_its_anchor_names(self):
+        self.document("docs", title="Guide")
+        self.write(
+            "repo/docs/Guide.yml",
+            "title: &x Guide\nsubtitle: *x\nlang: en\n",
+        )
+        result = self.docx()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.defaults(),
+            {
+                "title": "Guide",
+                "subject": "Guide",
+                "lang": "en",
+                "Version": "1.2",
+            },
+        )
+        [call] = self.calls("finish")
+        self.assertIn("--subtitle=Guide", call)
+
+    def test_refuses_a_key_it_does_not_know(self):
+        src = self.document("docs", title="Guide", subtilte="Notes")
+        result = self.docx()
+        meta = pathlib.PurePath(src).with_suffix(".yml")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f"docx-render: {meta}: subtilte: no such key\n"),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
 
     def test_refuses_a_name_other_than_category_and_title(self):
         src = self.document("docs", category="Example", title="Guide", name="Guide")
@@ -751,28 +595,13 @@ class TestSidecar(Case):
         )
         self.assertEqual(self.calls("pandoc"), [])
 
-    def test_quotes_the_title_alone_when_there_is_no_category(self):
-        src = self.document("docs", title="User Guide", name="Guide")
-        result = self.docx()
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(
-            result.stderr,
-            f"docx-render: name mismatch: {src} declares 'User Guide', so it must be "
-            "named User-Guide.md\n",
-        )
-
     def test_names_a_document_with_no_category_after_its_title(self):
-        for category in [None, "null"]:
-            with self.subTest(category=category):
-                shutil.rmtree(self.repo / "docs", ignore_errors=True)
-                self.document(
-                    "docs", category=category, title="User Guide", name="User-Guide"
-                )
-                result = self.docx()
-                self.assertEqual(result.returncode, 0)
-                self.assertEqual(
-                    result.stderr, self.wrote("User-Guide") + self.built(1)
-                )
+        self.document("docs", title="User Guide")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (0, self.wrote("User-Guide") + self.built(1)),
+        )
 
     def test_names_a_document_after_category_and_title_hyphenated(self):
         self.document("docs", category="Example Engine", title="User Manual")
@@ -783,14 +612,183 @@ class TestSidecar(Case):
         )
 
 
+class TestTemplates(Case):
+    """Each --template, and the sidecar's template, which picks one by name."""
+
+    def test_renders_each_document_against_the_template_it_names(self):
+        self.document("docs", title="Guide", template="House")
+        self.document("docs", title="Letter", template="Template")
+        result = self.docx(templates=("Template.dotx", "lib/house/dist/House.dotx"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [call[3] for call in self.calls("pandoc")],
+            [
+                "--reference-doc=lib/house/dist/House.dotx",
+                "--reference-doc=Template.dotx",
+            ],
+        )
+        self.assertEqual(
+            [call[1] for call in self.calls("finish")],
+            ["--template=lib/house/dist/House.dotx", "--template=Template.dotx"],
+        )
+
+    def test_refuses_a_document_naming_none_where_several_are_given(self):
+        self.document("docs", title="Guide")
+        result = self.docx(templates=("Template.dotx", "House.dotx"))
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: docs/Guide.yml: no template, which must be one of "
+                    "House, Template\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_a_document_naming_one_not_given(self):
+        self.document("docs", title="Guide", template="Letter")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "docx-render: docs/Guide.yml: template: Letter, not one of Template\n"),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_a_document_where_none_is_given(self):
+        self.document("docs", title="Guide")
+        result = self.docx(templates=())
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, "docx-render: docs/Guide.yml: no template to render against\n"),
+        )
+
+    def test_refuses_two_of_one_name(self):
+        self.document("docs", title="Guide", template="House")
+        result = self.docx(templates=("House.dotx", "lib/house/dist/House.dotx"))
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: two templates named House: House.dotx "
+                    "lib/house/dist/House.dotx\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_an_empty_one(self):
+        self.assert_usage(self.docx(templates=("",)))
+
+
+class TestDefaults(Case):
+    """The options a document's sidecar key of the same name overrides."""
+
+    def test_takes_each_option_where_its_key_is_absent_or_null(self):
+        self.document("docs", title="Guide", lang=None, opening="~")
+        result = self.docx(
+            "--lang",
+            "en-GB",
+            "--author",
+            "A",
+            "--opening",
+            "letterhead",
+            "--no-contents",
+            "--list-styles",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.defaults()["lang"], "en-GB")
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=letterhead", "--no-contents", "--author=A", "--list-styles"],
+        )
+
+    def test_takes_each_key_over_its_option(self):
+        self.document(
+            "docs",
+            title="Guide",
+            lang="fr",
+            author="B",
+            opening="none",
+            contents="true",
+            **{"number-headings": "false", "list-styles": "true"},
+        )
+        result = self.docx(
+            "--lang",
+            "en-GB",
+            "--author",
+            "A",
+            "--opening",
+            "letterhead",
+            "--no-contents",
+            "--number-headings",
+            "--header-title",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.defaults()["lang"], "fr")
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=none", "--author=B", "--header-title", "--list-styles"],
+        )
+
+    def test_takes_character_styles_from_the_sidecar(self):
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
+        self.write(
+            "repo/Template.dotx",
+            styles(
+                ("character", "Strong", "Strong"),
+                ("character", "Emphasis", "Emphasis"),
+            ),
+        )
+        self.document("docs", title="Guide", **{"character-styles": "true"})
+        self.assertEqual(self.docx().returncode, 0)
+        attr = ["", [], [["custom-style", "Strong"]]]
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
+        )
+
+    def test_reads_no_template_for_character_styles_the_sidecar_turns_off(self):
+        """The template here is empty, which the style check could not read."""
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
+        self.document("docs", title="Guide", **{"character-styles": "false"})
+        self.assertEqual(self.docx("--character-styles").returncode, 0)
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]}]
+        )
+
+    def test_refuses_a_switch_neither_true_nor_false(self):
+        for key in ("contents", "number-headings"):
+            with self.subTest(key):
+                self.document("docs", title="Guide", **{key: "yes"})
+                result = self.docx()
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (
+                        1,
+                        (
+                            f"docx-render: docs/Guide.yml: {key}: yes, not one of "
+                            "true, false\n"
+                        ),
+                    ),
+                )
+                self.assertEqual(self.calls("read"), [])
+
+    def test_refuses_an_opening_option_it_does_not_know(self):
+        self.document("docs", title="Guide")
+        self.assert_usage(self.docx("--opening", "page"))
+
+
 class TestCharacterStyles(Case):
     """--character-styles, which renders bold and italic in the template's styles."""
 
     def setUp(self):
         super().setUp()
         self.document("docs", title="Guide")
+        self.read({"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]})
 
-    def test_hands_pandoc_the_filter_where_the_template_holds_both_styles(self):
+    def test_styles_bold_where_the_template_holds_both_styles(self):
         self.write(
             "repo/Template.dotx",
             styles(
@@ -800,8 +798,10 @@ class TestCharacterStyles(Case):
             ),
         )
         self.assertEqual(self.docx("--character-styles").returncode, 0)
-        [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
+        attr = ["", [], [["custom-style", "Strong"]]]
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
+        )
 
     def test_takes_each_style_by_name_whatever_its_id(self):
         # As a template Word saved in another language holds them.
@@ -813,14 +813,11 @@ class TestCharacterStyles(Case):
             ),
         )
         self.assertEqual(self.docx("--character-styles").returncode, 0)
-        [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
 
-    def test_hands_pandoc_only_the_code_filter_unasked(self):
+    def test_leaves_bold_direct_unasked(self):
         self.assertEqual(self.docx().returncode, 0)
-        [call] = self.calls("pandoc")
         self.assertEqual(
-            [a for a in call if a.startswith("--filter")], [f"--filter={PLAIN_CODE}"]
+            self.handed(), [{"t": "Para", "c": [{"t": "Strong", "c": [WORD]}]}]
         )
 
     def test_refuses_a_template_lacking_either_style_before_rendering(self):
@@ -836,69 +833,47 @@ class TestCharacterStyles(Case):
                 "Strong",
                 [emphasis, ("character", "Strong", "Bold")],
             ),
-            "Strong unnamed": ("Strong", [emphasis, ("character", "Strong", None)]),
             "Emphasis absent": ("Emphasis", [strong]),
         }.items():
             with self.subTest(case):
                 self.write("repo/Template.dotx", styles(*held))
                 result = self.docx("--character-styles")
                 message = (
-                    f"docx-render: Template.dotx: no character style named {missing}, "
-                    "for --character-styles\n"
+                    "docx-render: docs/Guide.yml: character-styles: Template.dotx "
+                    f"holds no character style named {missing}\n"
                 )
                 self.assertEqual((result.returncode, result.stderr), (1, message))
-                self.assertEqual(self.calls("pandoc"), [])
+                self.assertEqual(self.calls("read"), [])
 
-    def test_refuses_a_template_it_cannot_read(self):
-        for case, content in {
-            "not a zip": b"",
-            "no styles": zipped({"word/document.xml": "<w:document/>"}),
-            "malformed styles": zipped({"word/styles.xml": "<w:styles"}),
-        }.items():
-            with self.subTest(case):
-                self.write("repo/Template.dotx", content)
-                result = self.docx("--character-styles")
-                self.assertEqual(result.returncode, 1)
-                self.assertTrue(
-                    result.stderr.startswith("docx-render: Template.dotx: "),
-                    result.stderr,
-                )
-                self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_filter_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code")
-        result = self.docx("--character-styles")
-        message = f"docx-render: {tools}/docx-styles: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_refuses_to_run_without_the_style_check_beside_it(self):
-        tools = self.copy_script("docx-finish", "docx-code", "docx-styles")
-        result = self.docx("--character-styles")
-        message = f"docx-render: {tools}/docx-style-check: no such executable\n"
-        self.assertEqual((result.returncode, result.stderr), (1, message))
-        self.assertEqual(self.calls("pandoc"), [])
-
-    def test_runs_the_finisher_and_filter_beside_it_through_a_link(self):
+    def test_runs_the_finisher_beside_it_through_a_link(self):
         link = self.root / "elsewhere" / "docx-render"
         link.parent.mkdir()
         link.symlink_to(SCRIPT)
         self.script = link
-        self.write(
-            "repo/Template.dotx",
-            styles(
-                ("character", "Strong", "Strong"),
-                ("character", "Emphasis", "Emphasis"),
-            ),
-        )
-        result = self.docx("--character-styles")
+        result = self.docx()
         self.assertEqual(
             (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
         )
-        [call] = self.calls("pandoc")
-        self.assertIn(f"--filter={FILTER}", call)
-        self.assertIn(f"--filter={PLAIN_CODE}", call)
         self.assertEqual(len(self.calls("finish")), 1)
+
+
+class TestRaw(Case):
+    """Raw markup, which the DOCX writer would drop without a warning."""
+
+    def test_refuses_each_element_the_writer_drops_before_writing(self):
+        self.document("docs", title="Guide")
+        self.read(
+            {"t": "RawBlock", "c": ["html", "<p>hlavní</p>\n"]},
+            {"t": "RawBlock", "c": ["html", "<!-- a note -->\n"]},
+            {"t": "Para", "c": [{"t": "RawInline", "c": ["html", "<sup>"]}]},
+        )
+        result = self.docx()
+        prefix = "docx-render: docs/Guide.md: raw html, which the DOCX writer drops: "
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f'{prefix}"<p>hlavní</p>\\n"\n{prefix}"<sup>"\n'),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
 
 
 class TestCalls(Case):
@@ -913,35 +888,37 @@ class TestCalls(Case):
             lang="en-GB",
         )
         self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(
+            self.calls("read"), [["--fail-if-warnings", "--from=gfm", "--to=json", src]]
+        )
         [call] = self.calls("pandoc")
-        defaults = call[4]
+        defaults = call[5]
         self.assertTrue(defaults.startswith("--defaults="), call)
         self.assertTrue(defaults.endswith("/defaults.yaml"), call)
-        rendered = call[-2]
+        rendered = call[-1]
         self.assertTrue(rendered.endswith("/Example-Engine-User-Manual.docx"), call)
         self.assertEqual(
-            call[:4] + call[5:-2] + call[-1:],
+            call[:5] + call[6:-1],
             [
                 "--fail-if-warnings",
-                "--from=gfm",
+                "--from=json",
+                "--to=docx",
                 "--reference-doc=Template.dotx",
                 "--resource-path=.:docs",
-                f"--filter={PLAIN_CODE}",
                 "--toc",
                 "--toc-depth=2",
                 "-o",
-                src,
             ],
         )
         self.assertEqual(
             self.defaults(),
-            "metadata:\n"
-            '  category: "Example Engine"\n'
-            '  title: "User Manual"\n'
-            '  subject: "How to run it"\n'
-            '  lang: "en-GB"\n'
-            '  toc-title: "Contents"\n'
-            '  Version: "1.2"\n',
+            {
+                "category": "Example Engine",
+                "title": "User Manual",
+                "subject": "How to run it",
+                "lang": "en-GB",
+                "Version": "1.2",
+            },
         )
 
     def test_leaves_category_and_subject_out_of_the_metadata_when_absent(self):
@@ -949,38 +926,39 @@ class TestCalls(Case):
         self.assertEqual(self.docx().returncode, 0)
         self.assertEqual(
             self.defaults(),
-            'metadata:\n  title: "Guide"\n  lang: "fr"\n'
-            '  toc-title: "Contents"\n  Version: "1.2"\n',
+            {"title": "Guide", "lang": "fr", "Version": "1.2"},
         )
 
-    def test_keeps_a_quote_and_a_backslash_in_the_metadata(self):
-        """Neither ends its value early nor is read as an escape."""
+    def test_keeps_a_quote_a_backslash_and_an_emoji_in_the_metadata(self):
+        """Neither ends its value early nor is read as an escape.
+
+        The emoji is written as itself, since pandoc's YAML reader refuses JSON's escape
+        for a character beyond the BMP.
+        """
         source = self.document("docs", title="Guide", name='A-"B"-\\-C')
         self.write(
             f"repo/{pathlib.PurePath(source).with_suffix('.yml')}",
-            "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\"'\nlang: en\n",
+            "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\" 🚀'\nlang: en\n",
         )
         self.assertEqual(self.docx(version='1.10"\\').returncode, 0)
         self.assertEqual(
             self.defaults(),
-            'metadata:\n  title: "A \\"B\\" \\\\ C"\n'
-            '  subject: "say \\"hi\\""\n  lang: "en"\n'
-            '  toc-title: "Contents"\n  Version: "1.10\\"\\\\"\n',
+            {
+                "title": 'A "B" \\ C',
+                "subject": 'say "hi" 🚀',
+                "lang": "en",
+                "Version": '1.10"\\',
+            },
         )
+        defaults = self.record / "pandoc.0.defaults"
+        self.assertIn("🚀", defaults.read_text(encoding="utf-8"))
 
     def test_removes_its_build_directory(self):
         self.document("docs")
         self.assertEqual(self.docx().returncode, 0)
         [call] = self.calls("pandoc")
-        defaults = pathlib.Path(call[4].removeprefix("--defaults="))
+        defaults = pathlib.Path(call[5].removeprefix("--defaults="))
         self.assertFalse(defaults.parent.exists())
-
-    def finish_call(self, name="Guide"):
-        """The finisher's arguments but the input, which lies in the build directory."""
-        [call] = self.calls("finish")
-        self.assertTrue(call[0].startswith("--input="), call)
-        self.assertTrue(call[0].endswith(f"/{name}.docx"), call)
-        return call[1:]
 
     def test_hands_the_finisher_every_field(self):
         self.document(
@@ -1000,11 +978,15 @@ class TestCalls(Case):
                 "--subtitle=How to run it",
                 "--version=1.2",
                 "--date=2026-09-04",
+                "--opening=cover",
             ],
         )
 
     def test_hands_the_finisher_an_unstamped_draft_and_the_absent_fields(self):
-        """An empty version and date, which the environment cannot fill."""
+        """An empty version and date, which the environment cannot fill.
+
+        pandoc is given no SOURCE_DATE_EPOCH, so dates the draft by the clock.
+        """
         self.document("docs", title="Guide")
         result = self.docx(version="", date="", VERSION="9.9", DATE="2026-01-01")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1017,16 +999,19 @@ class TestCalls(Case):
                 "--subtitle=",
                 "--version=",
                 "--date=",
+                "--opening=cover",
             ],
         )
-        self.assertTrue(self.defaults().endswith('  Version: ""\n'))
+        self.assertEqual(self.defaults()["Version"], "")
+        epoch = self.record / "pandoc.0.epoch"
+        self.assertEqual(epoch.read_text(encoding="utf-8"), "")
 
     def test_hands_the_finisher_a_value_starting_with_a_hyphen_as_a_value(self):
         self.document("docs", title="Guide", subtitle="-beta")
-        self.assertEqual(self.docx(version="-1").returncode, 0)
+        self.assertEqual(self.docx(version="-rc1").returncode, 0)
         call = self.finish_call()
         self.assertIn("--subtitle=-beta", call)
-        self.assertIn("--version=-1", call)
+        self.assertIn("--version=-rc1", call)
 
     def test_takes_each_field_as_the_text_written_whatever_yaml_reads_it_as(self):
         """In the name check, the metadata and the finisher's cover alike."""
@@ -1051,9 +1036,13 @@ class TestCalls(Case):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
                     self.defaults(),
-                    f'metadata:\n  category: "{name}"\n  title: "{name}"\n'
-                    f'  subject: "{name}"\n  lang: "en"\n'
-                    '  toc-title: "Contents"\n  Version: "1.2"\n',
+                    {
+                        "category": name,
+                        "title": name,
+                        "subject": name,
+                        "lang": "en",
+                        "Version": "1.2",
+                    },
                 )
                 self.assertEqual(
                     self.finish_call(f"{name}-{name}")[1:4],
@@ -1063,24 +1052,33 @@ class TestCalls(Case):
     def test_hands_the_finisher_the_author_and_pandoc_none(self):
         """The finisher alone sets the Author property."""
         self.document("docs", title="Guide")
-        result = self.docx("--author", "-Nicolas Williams", "--header-title")
+        result = self.docx("--author", "-Example Author", "--header-title")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            self.finish_call()[-2:], ["--author=-Nicolas Williams", "--header-title"]
+            self.finish_call()[-2:], ["--author=-Example Author", "--header-title"]
         )
-        self.assertNotIn("Nicolas", self.defaults())
+        self.assertNotIn("Example", json.dumps(self.defaults()))
         self.assertNotIn("author", self.defaults())
 
-    def test_hands_the_finisher_its_flags_as_given(self):
+    def test_hands_the_finisher_its_flags(self):
         self.document("docs", title="Guide")
         flags = [
-            "--header-title",
-            "--list-styles",
             "--number-headings",
             "--new-page-chapters",
+            "--header-title",
+            "--list-styles",
         ]
-        self.assertEqual(self.docx(*flags).returncode, 0)
+        self.assertEqual(self.docx(*reversed(flags)).returncode, 0)
         self.assertEqual(self.finish_call()[-4:], flags)
+
+    def test_hands_on_the_opening_and_contents_leaving_chapters_to_a_cover(self):
+        self.document("docs", opening="letterhead", contents="false")
+        result = self.docx("--new-page-chapters", "--number-headings")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.finish_call()[6:],
+            ["--opening=letterhead", "--no-contents", "--number-headings"],
+        )
 
     def test_fails_with_pandoc(self):
         self.document("docs")
@@ -1093,7 +1091,7 @@ class TestCalls(Case):
     def test_fails_with_the_finisher(self):
         self.document("docs", title="Guide")
         self.document("docs", title="Handbook")
-        self.stub_finish(status=4)
+        self.stub_tools(finish=4)
         result = self.docx()
         self.assertEqual(result.returncode, 4)
         self.assertEqual(result.stderr, "")

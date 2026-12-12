@@ -130,14 +130,12 @@ def ttf_face(data):
 def base128(data, offset):
     """A WOFF2 UIntBase128 at OFFSET in DATA, and the offset after it."""
     value = 0
-    for i in range(5):
-        byte = data[offset + i]
-        if i == 0 and byte == 0x80:
-            raise ValueError("UIntBase128 with a leading zero")
+    while True:
+        byte = data[offset]
+        offset += 1
         value = value << 7 | byte & 0x7F
         if not byte & 0x80:
-            return value, offset + i + 1
-    raise ValueError("UIntBase128 longer than five bytes")
+            return value, offset
 
 
 def woff2_face(data):

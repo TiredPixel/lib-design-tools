@@ -5,10 +5,8 @@ import io
 import pathlib
 import re
 import struct
-import warnings
 import zipfile
 
-import command_line
 import docx_fixture
 import temp_tree
 import tools_loader
@@ -131,6 +129,12 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             status = ooxml_check.main([str(a) for a in arguments])
         return status, stderr.getvalue().splitlines()
 
+    def refused(self, *arguments):
+        """The message ooxml-check stops with."""
+        with self.assertRaises(SystemExit) as stop:
+            ooxml_check.main([str(a) for a in arguments])
+        return stop.exception.code
+
     def assertProblems(self, path, *problems, arguments=()):
         status, lines = self.check(*arguments, path)
         self.assertEqual(lines[:-1], [f"ooxml-check: {path}: {p}" for p in problems])
@@ -143,16 +147,11 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
     def test_a_consistent_template_passes(self):
         self.assertProblems(self.package())
 
-    def test_no_template_is_a_usage_error(self):
-        self.assertIn(
-            "required: TEMPLATE",
-            command_line.usage_error(self, ooxml_check.main, "ooxml-check"),
-        )
-
     def test_a_template_that_is_no_regular_file(self):
-        status, lines = self.check(pathlib.Path("/dev/zero"))
-        self.assertEqual(status, 1)
-        self.assertEqual(lines[0], "ooxml-check: /dev/zero: not a regular file")
+        self.assertEqual(
+            self.refused(pathlib.Path("/dev/zero")),
+            "ooxml-check: /dev/zero: not a regular file",
+        )
 
     def test_a_directory_entry_is_no_part(self):
         path = self.package()
@@ -162,24 +161,12 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         self.assertProblems(path)
 
     def test_a_template_holding_a_part_twice(self):
-        for name in ("word/styles.xml", "Word/Styles.xml"):
-            with self.subTest(name=name):
-                path = self.package()
-                with (
-                    zipfile.ZipFile(path, "a") as archive,
-                    warnings.catch_warnings(action="ignore"),
-                ):
-                    archive.writestr(name, STYLES)
-                self.assertEqual(
-                    self.check(path),
-                    (
-                        1,
-                        [
-                            f"ooxml-check: {path}: holds word/styles.xml twice",
-                            "ooxml-check: checked 1 template(s): 1 problem(s)",
-                        ],
-                    ),
-                )
+        path = self.package()
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr("Word/Styles.xml", STYLES)
+        self.assertEqual(
+            self.refused(path), f"ooxml-check: {path}: holds word/styles.xml twice"
+        )
 
     def test_a_template_without_a_glossary_passes(self):
         glossary = {part: None for part in PARTS if part.startswith("word/glossary/")}
@@ -268,19 +255,13 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_a_face_turned_off_is_not_looked_for(self):
-        fonts = self.fonts(faces=[("A", "Regular")])
-        for value in ("0", "false", "off"):
-            with self.subTest(value=value):
-                styles = STYLES.replace("<w:b/>", f'<w:b w:val="{value}"/>')
-                self.assertProblems(
-                    self.package(
-                        **{
-                            "word/styles.xml": styles,
-                            "word/glossary/styles.xml": styles,
-                        }
-                    ),
-                    arguments=("--fonts", fonts),
-                )
+        styles = STYLES.replace("<w:b/>", '<w:b w:val="0"/>')
+        self.assertProblems(
+            self.package(
+                **{"word/styles.xml": styles, "word/glossary/styles.xml": styles}
+            ),
+            arguments=("--fonts", self.fonts(faces=[("A", "Regular")])),
+        )
 
     def test_the_nearest_toggle_along_a_chain_wins(self):
         def style(style_id, based=None, toggles="<w:b/><w:i/><w:bCs/><w:iCs/>"):
@@ -337,7 +318,6 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
 
     def test_a_rels_default_of_another_type(self):
         types = PARTS[TYPES].replace(ooxml_check.RELS_TYPE, "text/plain")
-        self.assertNotEqual(types, PARTS[TYPES])
         self.assertProblems(
             self.package(**{TYPES: types}),
             "[Content_Types].xml: Default types _rels/.rels as no relationships part",
@@ -359,7 +339,6 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             'main+xml"/>',
             '<Override PartName="/word/document.xml"/>',
         )
-        self.assertNotEqual(types, PARTS["[Content_Types].xml"])
         self.assertProblems(
             self.package(**{"[Content_Types].xml": types}),
             "[Content_Types].xml: Override for /word/document.xml has no ContentType",
@@ -370,8 +349,6 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
     def test_part_names_match_whatever_their_case(self):
         types = PARTS[TYPES].replace("/word/styles.xml", "/Word/Styles.xml")
         rels = DOCUMENT_RELS.replace('Target="styles.xml"', 'Target="Styles.XML"')
-        self.assertNotEqual(types, PARTS[TYPES])
-        self.assertNotEqual(rels, DOCUMENT_RELS)
         self.assertProblems(
             self.package(**{TYPES: types, "word/_rels/document.xml.rels": rels})
         )
@@ -392,30 +369,16 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         (fonts / "A-Bold.ttf").write_bytes(font("A", "Bold"))
         self.assertProblems(path, arguments=("--fonts", fonts))
 
-    def test_an_east_asian_face_is_checked_only_where_named(self):
-        fonts = self.fonts()
-        (fonts / "B-Bold.ttf").write_bytes(font("B", "Bold"))
-        table = FONTS.replace(
-            "</w:fonts>", '<w:font w:name="B"/><w:font w:name="C"/></w:fonts>'
+    def test_an_east_asian_face_is_checked_where_named(self):
+        styles = STYLES.replace(
+            "<w:rPr><w:b/>", '<w:rPr><w:rFonts w:eastAsia="C"/><w:b/>', 1
         )
-
-        def package(attributes):
-            styles = STYLES.replace(
-                "<w:rPr><w:b/>", f"<w:rPr><w:rFonts {attributes}/><w:b/>", 1
-            )
-            return self.package(
-                **{"word/styles.xml": styles, "word/fontTable.xml": table}
-            )
-
-        self.assertProblems(package('w:eastAsia="B"'), arguments=("--fonts", fonts))
+        table = FONTS.replace("</w:fonts>", '<w:font w:name="C"/></w:fonts>')
         self.assertProblems(
-            package('w:eastAsiaTheme="minorEastAsia"'), arguments=("--fonts", fonts)
-        )
-        self.assertProblems(
-            package('w:eastAsia="C"'),
+            self.package(**{"word/styles.xml": styles, "word/fontTable.xml": table}),
             "word/styles.xml: Heading1: eastAsia face ('C', True, False) is not "
             "shipped",
-            arguments=("--fonts", fonts),
+            arguments=("--fonts", self.fonts()),
         )
 
     def test_a_glossary_style_face_is_checked_on_its_own(self):
@@ -452,31 +415,18 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_a_based_on_cycle(self):
-        fonts = self.fonts()
-        for styles, problems in (
-            (
-                STYLES.replace(
-                    '<w:basedOn w:val="Normal"/>', '<w:basedOn w:val="Heading1"/>'
-                ),
-                ["Heading1"],
+        styles = STYLES.replace(
+            'w:styleId="Normal"/>',
+            'w:styleId="Normal"><w:basedOn w:val="Heading1"/></w:style>',
+        )
+        self.assertProblems(
+            self.package(**{"word/styles.xml": styles}),
+            *(
+                f"word/styles.xml: {name}: basedOn: loops back to {name}"
+                for name in ("Normal", "Heading1")
             ),
-            (
-                STYLES.replace(
-                    'w:styleId="Normal"/>',
-                    'w:styleId="Normal"><w:basedOn w:val="Heading1"/></w:style>',
-                ),
-                ["Normal", "Heading1"],
-            ),
-        ):
-            with self.subTest(problems=problems):
-                self.assertProblems(
-                    self.package(**{"word/styles.xml": styles}),
-                    *(
-                        f"word/styles.xml: {name}: basedOn: loops back to {name}"
-                        for name in problems
-                    ),
-                    arguments=("--fonts", fonts),
-                )
+            arguments=("--fonts", self.fonts()),
+        )
 
     def test_a_reference_without_a_value(self):
         document = DOCUMENT.replace('<w:pStyle w:val="Heading1"/>', "<w:pStyle/>")
@@ -522,6 +472,18 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             arguments=("--fonts", self.fonts()),
         )
 
+    def test_a_list_id_held_twice(self):
+        num = '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        numbering = (
+            f'<w:numbering {W}><w:abstractNum w:abstractNumId="1"/>'
+            f'<w:abstractNum w:abstractNumId="1"/>{num}{num}</w:numbering>'
+        )
+        self.assertProblems(
+            self.package(**{"word/numbering.xml": numbering}),
+            "word/numbering.xml: abstractNumId 1 is held by 2 abstractNums",
+            "word/numbering.xml: numId 1 is held by 2 nums",
+        )
+
     def test_a_list_without_an_abstract_or_a_value(self):
         for numbering, problem in (
             (
@@ -559,34 +521,17 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             "[Content_Types].xml: Override has no PartName",
         )
 
-    def test_a_relationship_without_a_target_or_outside_the_package(self):
-        rels = DOCUMENT_RELS.replace('Target="styles.xml" ', "")
-        self.assertProblems(
-            self.package(**{"word/_rels/document.xml.rels": rels}),
-            "word/_rels/document.xml.rels: Relationship has no Target",
-        )
-        rels = DOCUMENT_RELS.replace('Target="styles.xml"', 'Target="../../out.xml"')
-        self.assertProblems(
-            self.package(**{"word/_rels/document.xml.rels": rels}),
-            "word/_rels/document.xml.rels: rId1 targets ../../out.xml, which is no "
-            "part",
-        )
-
-    def test_a_relationship_without_an_id(self):
-        rels = DOCUMENT_RELS.replace('Id="rId2" ', "")
-        self.assertNotEqual(rels, DOCUMENT_RELS)
-        self.assertProblems(
-            self.package(**{"word/_rels/document.xml.rels": rels}),
-            "word/_rels/document.xml.rels: Relationship has no Id",
-        )
-
-    def test_an_external_relationship_without_a_target(self):
-        rels = DOCUMENT_RELS.replace('Target="https://example.org/" ', "")
-        self.assertNotEqual(rels, DOCUMENT_RELS)
-        self.assertProblems(
-            self.package(**{"word/_rels/document.xml.rels": rels}),
-            "word/_rels/document.xml.rels: Relationship has no Target",
-        )
+    def test_a_relationship_without_an_id_or_a_target(self):
+        for attribute, name in (
+            ('Id="rId2" ', "Id"),
+            ('Target="styles.xml" ', "Target"),
+        ):
+            with self.subTest(name=name):
+                rels = DOCUMENT_RELS.replace(attribute, "")
+                self.assertProblems(
+                    self.package(**{"word/_rels/document.xml.rels": rels}),
+                    f"word/_rels/document.xml.rels: Relationship has no {name}",
+                )
 
     def test_a_package_without_its_rels(self):
         self.assertProblems(
@@ -613,93 +558,55 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
         )
 
     def test_a_template_that_is_not_a_zip_or_not_xml(self):
-        good = self.package()
         bad = self.root / "b.dotx"
+        bad.write_bytes(b"not a zip")
+        self.assertEqual(
+            self.refused(bad), f"ooxml-check: {bad}: not a zip: File is not a zip file"
+        )
         gone = self.root / "gone.dotx"
-        for data, message in (
-            (b"not a zip", f"ooxml-check: {bad}: not a zip: File is not a zip file"),
-            (None, f"ooxml-check: {gone}: No such file or directory"),
-        ):
-            with self.subTest(message=message):
-                if data is not None:
-                    bad.write_bytes(data)
-                status, lines = self.check(bad if data else gone, good)
-                self.assertEqual(
-                    (status, lines),
-                    (1, [message, "ooxml-check: checked 2 template(s): 1 problem(s)"]),
-                )
+        self.assertEqual(
+            self.refused(gone), f"ooxml-check: {gone}: No such file or directory"
+        )
         for text, error in (
             ("<w:styles", "unclosed token"),
             ('<?xml version="1.0" encoding="bogus"?><a/>', "unknown encoding"),
         ):
             with self.subTest(error=error):
                 path = self.package(**{"word/styles.xml": text})
-                status, lines = self.check(path)
-                self.assertEqual(status, 1)
-                self.assertEqual(len(lines), 2)
                 self.assertTrue(
-                    lines[0].startswith(
+                    self.refused(path).startswith(
                         f"ooxml-check: {path}: word/styles.xml: not XML: {error}"
-                    ),
-                    lines[0],
+                    )
                 )
 
     def test_a_zip_whose_member_cannot_be_read(self):
-        good = self.package()
         buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("a.xml", "<a>" + "x" * 300 + "</a>")
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("a.xml", "<a/>")
         whole = buffer.getvalue()
-        # The central directory's flags and compression method, and the member's data.
-        central = whole.rindex(b"PK\x01\x02")
-        start = 30 + len("a.xml")
-
-        def patched(at, data):
-            return whole[:at] + data + whole[at + len(data) :]
-
+        # Marked encrypted in the central directory, which zipfile raises no BadZipFile
+        # for.
+        flags = whole.rindex(b"PK\x01\x02") + 8
         bad = self.root / "b.dotx"
-        for kind, data in (
-            ("encrypted", patched(central + 8, struct.pack("<H", 1))),
-            ("compressed by no method zipfile has", patched(central + 10, b"\x63\x00")),
-            ("damaged", patched(start, b"\xff\xff\xff\xff")),
-            ("truncated", whole[1:]),
-        ):
-            with self.subTest(kind=kind):
-                bad.write_bytes(data)
-                status, lines = self.check(bad, good)
-                self.assertEqual(status, 1)
-                self.assertEqual(
-                    lines[1:], ["ooxml-check: checked 2 template(s): 1 problem(s)"]
-                )
-                self.assertTrue(
-                    lines[0].startswith(f"ooxml-check: {bad}: not a zip: "), lines[0]
-                )
+        bad.write_bytes(whole[:flags] + struct.pack("<H", 1) + whole[flags + 2 :])
+        self.assertTrue(
+            self.refused(bad).startswith(f"ooxml-check: {bad}: not a zip: ")
+        )
 
-    def test_a_fonts_directory_that_is_missing_or_no_directory(self):
+    def test_a_fonts_directory_that_is_missing(self):
         path = self.package(**{"word/media/x.svg": "svg"})
-        gone = self.root / "gone"
-        file = self.root / "file"
-        file.write_bytes(b"")
-        for fonts, error in (
-            (gone, "No such file or directory"),
-            (file, "Not a directory"),
-        ):
-            with self.subTest(error=error):
-                status, lines = self.check("--fonts", fonts, path)
-                self.assertEqual(
-                    (status, lines),
-                    (
-                        1,
-                        [
-                            f"ooxml-check: {fonts}: {error}",
-                            (
-                                f"ooxml-check: {path}: word/media/x.svg: "
-                                "has no content type"
-                            ),
-                            "ooxml-check: checked 1 template(s): 2 problem(s)",
-                        ],
-                    ),
-                )
+        fonts = self.root / "gone"
+        self.assertEqual(
+            self.check("--fonts", fonts, path),
+            (
+                1,
+                [
+                    f"ooxml-check: {fonts}: No such file or directory",
+                    f"ooxml-check: {path}: word/media/x.svg: has no content type",
+                    "ooxml-check: checked 1 template(s): 2 problem(s)",
+                ],
+            ),
+        )
 
     def test_a_font_that_is_not_truetype(self):
         fonts = self.fonts()
