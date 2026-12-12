@@ -127,42 +127,15 @@ upgrade-fonts:
 .PHONY: upgrade-fonts
 endif
 
-# lib-shell-common's Upgrading the library; OWN_TARGETS refuses these names. The
-# library check reads the submodule's whole checkout, so it also refuses a
-# change in the library nested in it. The locks are what docker/upgrade writes
-# beside each Dockerfile it re-pins; git add and git clean with no path take the
-# whole tree, so each runs only where one exists.
-dt_locks = $(wildcard $(addsuffix .lock,$(UPGRADE_PIN_ARGS)))
-upgrade-pre:
-	test -z "$$(git status --porcelain --untracked-files=normal --ignore-submodules=all)"
-	git submodule sync $(UPGRADE_SUBMODULES) && git submodule update --init --checkout --recursive $(UPGRADE_SUBMODULES)
-	test -z "$$(git -C $(DESIGN_TOOLS) status --porcelain --untracked-files=normal)" && mkdir -p tmp && touch tmp/upgrading
-	$(dt_lib)/project/submodule-upgrade $(UPGRADE_SUBMODULES)
-	$(if $(UPGRADE_PIN_ARGS),$(dt_lib)/docker/upgrade $(UPGRADE_PIN_ARGS))
-# One step at a time even under -j, since each needs the one before it done.
-upgrade:
-	$(MAKE) upgrade-pre
-	for step in $(UPGRADE_STEPS); do $(MAKE) "$$step"; done
-	$(MAKE) upgrade-post
-upgrade-post:
-	$(MAKE) upgrade-check
-	$(MAKE) build
-	$(MAKE) format
-	$(MAKE) test
-	$(MAKE) upgrade-commit
-# Refuses, listing it, an untracked file in a lock docker/upgrade does not
-# write.
-upgrade-check:
-	test -e tmp/upgrading
-	$(if $(dt_locks),! git ls-files -o --exclude-standard -- $(dt_locks) | grep -Ev '\.lock/[^/]+/(package(-lock)?\.json|requirements\.txt|amd64|arm64|snapshot\.sources|fedora\.repo)$$')
-upgrade-commit:
-	$(if $(dt_locks),git add -A -- $(dt_locks))
-	git diff --quiet HEAD || git commit -a -m 'Upgrade pins'
-	rm tmp/upgrading
-upgrade-discard:
-	git reset --hard
-	git submodule update --checkout --recursive $(UPGRADE_SUBMODULES)
-	$(if $(dt_locks),test ! -e tmp/upgrading || git clean -fd -- $(dt_locks))
-	rm -f tmp/upgrading
-.PHONY: upgrade-pre upgrade upgrade-post upgrade-check upgrade-commit \
-	upgrade-discard
+# lib-shell-common's Upgrading the library; OWN_TARGETS refuses these names.
+# Checks the library out on a fresh clone, since make first runs the rule for an
+# included file that is missing; under make -B, which runs it every time, the
+# test leaves a checkout already there alone. upgrade-pre also refuses a change
+# anywhere in this checkout, not only in its library, since the upgrade runs it.
+$(dt_lib)/upgrade.mk:
+	test -e $(dt_lib)/.git || git -C $(DESIGN_TOOLS) submodule update --init lib/shell-common
+include $(dt_lib)/upgrade.mk
+upgrade-pre: dt_upgrade_clean
+dt_upgrade_clean:
+	test -z "$$(git -C $(DESIGN_TOOLS) status --porcelain --untracked-files=normal)"
+.PHONY: upgrade-pre dt_upgrade_clean

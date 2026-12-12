@@ -157,7 +157,7 @@ A plain `docker compose run` reads none of the Makefile's settings and stops, so
 - **The review gate** (`review.yml`, copied whole, and its `review` environment): keeps an unreviewed pull request from running with the repository's secrets.
 - **`build.yml`'s token limits** (each job's `permissions`, `persist-credentials: false`, the `cache` job's `if:`): keep a pull request's or an app's code from writing with the token.
 - **`make lint` and `make test`:** CI runs `make test` as the gate, so neither can be replaced; a check changes in `bin/settings`, and a step goes before either.
-- **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change or untracked file, or a changed library checkout, refuses an untracked file in a lock `docker/upgrade` did not write, and commits tracked files only, as `Upgrade pins`.
+- **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change, staged or untracked, or a changed library checkout, and commits tracked files only, with each new file `git add -N` marks, as `docker/upgrade` does each lock it writes, as `Upgrade pins`.
 - **Not settings:** the image's tree at `/home/x/r` and user `x`; `tmp/` for working files; what `make format` binds, every top-level entry git tracks or would add, less `lib`, submodules and links, which `skip_paths` narrows.
 
 ## Running the make targets
@@ -175,7 +175,7 @@ A plain `docker compose run` reads none of the Makefile's settings and stops, so
 - `make upgrade-fonts` – *Upgrading fonts*.
 - `make upgrade` – lib-shell-common's *Upgrading the library*: moves the submodules, re-pins what `UPGRADE_PIN_ARGS` names, the workflows by default, runs each of `UPGRADE_STEPS`, builds, formats, tests and commits as `Upgrade pins`; it never pushes.
 
-Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing what `docker/upgrade` wrote.
+Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing each new file added to the index, `git add -N` included; an untracked file nothing added stays.
 
 ## Running CI
 
