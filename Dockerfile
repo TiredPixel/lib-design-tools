@@ -29,6 +29,7 @@
 # TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:python3 debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
 # TRACK LOCK mdformat pypi:mdformat pypi:mdformat-frontmatter pypi:mdformat-gfm
+# TRACK LOCK npm debian:npm
 # TRACK LOCK wheels debian:python3-pip
 #===============================================================================
 # The lock alone, so the stages mounting it match whether the context is this
@@ -50,6 +51,28 @@ WORKDIR /debs
 # the rest comes over https; nothing installed here reaches the image.
 # hadolint ignore=DL3008
 RUN --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && sed -i 's|http://|https://|' /etc/apt/sources.list.d/debian.sources \
+    && cp /lock/snapshot.sources /etc/apt/sources.list.d/ \
+    && apt-get update \
+    && chown _apt . \
+    && cut -d ' ' -f 1 "/lock/$TARGETARCH" | xargs apt-get download \
+    && rm -rf /var/lib/apt/lists/*
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS npm-debs
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+WORKDIR /debs
+
+# ca-certificates, from the image's own sources over Debian's signed http, so
+# the rest comes over https; nothing installed here reaches the image.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,from=lock,source=/npm,target=/lock \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -102,6 +125,30 @@ RUN --mount=type=bind,from=lock,target=/lock \
     python3 -m pip download --disable-pip-version-check --require-hashes \
     --no-deps --only-binary=:all: -d /wheels \
     -r /lock/mdformat/requirements.txt
+#===============================================================================
+FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS npm
+
+SHELL ["/bin/bash", "-Eeuo", "pipefail", "-O", "inherit_errexit", "-O", "failglob", "-c"]
+
+ARG TARGETARCH
+
+RUN --network=none \
+    --mount=type=bind,from=npm-debs,source=/debs,target=/debs \
+    --mount=type=bind,from=lock,source=/npm,target=/lock \
+    sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
+        !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
+        { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
+        "/lock/$TARGETARCH" - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        /debs/*.deb
+
+# The lock is linked in, since npm ci installs beside it and the mount is
+# read-only.
+RUN --mount=type=bind,from=lock,target=/lock \
+    mkdir /tmp/js \
+    && ln -s /lock/js/package.json /lock/js/package-lock.json /tmp/js/ \
+    && npm ci --prefix /tmp/js --cache /npm --ignore-scripts --no-audit \
+        --no-fund --no-update-notifier
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS dev
 
@@ -248,13 +295,15 @@ RUN --network=none \
         --no-index --find-links=/wheels -r /lock/mdformat/requirements.txt \
     && ln -s /opt/mdformat/bin/mdformat /usr/local/bin/
 
-# The lock is linked in, since npm ci installs beside it and the mount is
-# read-only.
-RUN --mount=type=bind,from=lock,target=/lock \
+# From the npm stage's cache, with no network, so npm takes only what that
+# stage checked; the lock is linked in, as there.
+RUN --network=none \
+    --mount=type=bind,from=npm,source=/npm,target=/npm \
+    --mount=type=bind,from=lock,target=/lock \
     mkdir /opt/js \
     && ln -s /lock/js/package.json /lock/js/package-lock.json /opt/js/ \
-    && npm ci --prefix /opt/js --engine-strict --ignore-scripts --no-audit \
-        --no-fund --no-update-notifier
+    && npm ci --prefix /opt/js --cache /npm --offline --engine-strict \
+        --ignore-scripts --no-audit --no-fund --no-update-notifier
 
 ENV PATH=/opt/js/node_modules/.bin:$PATH
 
