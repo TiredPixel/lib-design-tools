@@ -505,6 +505,21 @@ class TestImages(Case):
         self.assertEqual(self.calls("finish"), [])
         self.assertFalse((self.repo / "dist").exists())
 
+    def test_shows_a_pointer_named_with_control_characters_escaped(self):
+        self.render(
+            {
+                "word/document.xml": "<w:document/>",
+                "word/media/\x1b]52;c;eA==\x07\x9b\u202e.png": LFS,
+            }
+        )
+        result = self.docx()
+        message = (
+            "docx-render: docs/Guide.md: "
+            "word/media/\\x1b]52;c;eA==\\x07\\x9b\\u202e.png is a git-lfs pointer, "
+            "not the image; run git lfs pull in the repository that owns it\n"
+        )
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+
     def test_accepts_a_real_file(self):
         cases = {
             "png": PNG,

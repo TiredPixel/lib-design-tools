@@ -168,6 +168,17 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             self.refused(path), f"ooxml-check: {path}: holds word/styles.xml twice"
         )
 
+    def test_a_part_named_with_control_characters_is_shown_escaped(self):
+        name = "word/media/\x1b]52;c;eA==\x07\x9b\u202e.svg"
+        shown = "word/media/\\x1b]52;c;eA==\\x07\\x9b\\u202e.svg"
+        path = self.package(**{name: "svg"})
+        self.assertProblems(path, f"{shown}: has no content type")
+        with zipfile.ZipFile(path, "a") as archive:
+            archive.writestr(name.upper(), "svg")
+        self.assertEqual(
+            self.refused(path), f"ooxml-check: {path}: holds {shown} twice"
+        )
+
     def test_a_template_without_a_glossary_passes(self):
         glossary = {part: None for part in PARTS if part.startswith("word/glossary/")}
         self.assertProblems(self.package(**glossary))

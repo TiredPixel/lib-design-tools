@@ -185,7 +185,7 @@ def refuse(problems):
     """Report each of `problems`, then exit 1 where there was any."""
     problems = list(problems)
     for problem in problems:
-        print(f"{PROG}: {problem}", file=sys.stderr)
+        print(cli.escaped(f"{PROG}: {problem}"), file=sys.stderr)
     if problems:
         sys.exit(1)
 

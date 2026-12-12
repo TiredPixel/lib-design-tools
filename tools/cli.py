@@ -28,6 +28,17 @@ class UsageFormatter(argparse.HelpFormatter):
         )
 
 
+def escaped(text):
+    """`text` with each character str.isprintable() refuses as its Python escape.
+
+    A message may carry a name read from a file, such as a zip member's, holding the
+    control sequences a terminal acts on or the marks that reorder the text around them.
+    """
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode() for c in text
+    )
+
+
 def date(iso):
     """`2026-09-24` as that day, and "" as None.
 
