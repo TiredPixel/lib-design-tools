@@ -380,7 +380,7 @@ class TestNamed(Case):
         [read] = self.calls("read")
         self.assertEqual(read[-1], src)
         [call] = self.calls("pandoc")
-        self.assertIn(f"--resource-path={self.repo.resolve()}:.", call)
+        self.assertIn("--resource-path=.", call)
         self.assertEqual(self.folder(), "engine/docs")
         self.assertEqual(len(self.calls("finish")), 1)
         self.assertEqual(self.out(), ["Manual.docx"])
@@ -1163,7 +1163,7 @@ class TestCalls(Case):
                 "--from=json",
                 "--to=docx",
                 f"--reference-doc={self.repo.resolve()}/Template.dotx",
-                f"--resource-path={self.repo.resolve()}:.",
+                "--resource-path=.",
                 "--toc",
                 "--toc-depth=2",
                 "-o",

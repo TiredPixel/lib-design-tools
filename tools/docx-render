@@ -24,8 +24,7 @@ translation of it is <root>/<name>/<lang>.md, its lang a well-formed language ta
 its sidecar beside it, as Guide/cs-CZ.md and Guide/cs-CZ.yml, rendering to
 Guide.cs-CZ.docx; a translation into its source's lang fails the run, as, rendering
 every document, does a *.md in a folder of <root> that is no document's. A document's
-links are relative to its own folder, as are its images, which pandoc looks for first
-from where the run started.
+links and images are relative to its own folder, as GitHub shows them.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -514,16 +513,16 @@ def build_one(arguments, templates, build, built_from, root, name):
     env = dict(os.environ)
     if day := cli.date(arguments.date):
         env["SOURCE_DATE_EPOCH"] = str(calendar.timegm(day.timetuple()))
-    # Run in the document's folder, as pandoc splits its resource path at each colon,
-    # which a document's name, and so its folder's, may hold. Images are found from
-    # where the run started first, as before, then from that folder.
+    # Run in the document's folder, from which alone its images are found, as GitHub
+    # finds them, since pandoc would split a resource path naming it at each colon,
+    # which a document's name, and so its folder's, may hold.
     run(
         "pandoc",
         "--fail-if-warnings",
         "--from=json",
         "--to=docx",
         f"--reference-doc={os.path.abspath(template)}",
-        f"--resource-path={os.getcwd()}:.",
+        "--resource-path=.",
         f"--defaults={defaults}",
         "--toc",
         "--toc-depth=2",
