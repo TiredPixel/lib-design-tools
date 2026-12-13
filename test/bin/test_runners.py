@@ -173,12 +173,13 @@ class DesignPassTest(Repository):
         self.write("src/House.dotx.yml", "design-system: design\ncheck-fonts: f\n")
         self.write("src/word__document.xml", "<a/>\n")
         self.write("docs/A.md", "a\n")
+        self.write("docs/A/cs.md", "a\n")
         self.write("alpha/x/docs/B.md", "b\n")
-        self.write("alpha/x/docs/sub/C.md", "c\n")
+        self.write("alpha/x/docs/B/sub/C.md", "c\n")
         result = self.run_bin("lint", DOCX_ROOTS="docs alpha/*/docs gone")
         self.assertFails(result, "ooxml-check: dist/House.dotx: No such file")
         self.assertIn("ooxml-check: design/f: No such file", result.stderr)
-        self.assertIn("lint: checking the glyphs of 3 file(s) for House", result.stderr)
+        self.assertIn("lint: checking the glyphs of 4 file(s) for House", result.stderr)
         self.assertIn(
             "glyph-check: error: --fonts design/f holds no .ttf", result.stderr
         )
@@ -281,6 +282,13 @@ class GateTest(Repository):
         result = self.run_bin("test")
         self.assertFails(result, "test: failed: build-docx")
         self.assertIn("test: rendering the documents as drafts", result.stderr)
+
+    def test_documents_whose_translation_names_a_template_are_rendered(self):
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "---\ntitle: A\n")
+        self.write("docs/A/cs.md", "# A\n")
+        self.write("docs/A/cs.yml", "---\ntemplate: House\ntitle: A\n")
+        self.assertFails(self.run_bin("test"), "test: failed: build-docx")
 
     def test_documents_with_no_template_are_left_alone(self):
         self.write("docs/A.md", "# A\n")

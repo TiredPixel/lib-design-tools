@@ -16,14 +16,18 @@ source "$dir/lib/shell-common/runner/core"
 # Prints yes where the gate renders the documents, as above.
 render_wanted() (
     local -a md=() sidecars=() templates
-    local root
+    local root file
 
     shopt -s nullglob
     shopt -u failglob
     # shellcheck disable=SC2086 # Split and globbed, as make passes patterns.
     for root in $DOCX_ROOTS; do
-        md+=("$root"/*.md)
+        md+=("$root"/*.md "$root"/*/*.md)
         sidecars+=("$root"/*.yml)
+        # A translation's, as its folder may hold other YAML.
+        for file in "$root"/*/*.md; do
+            [ ! -e "${file%.md}.yml" ] || sidecars+=("${file%.md}.yml")
+        done
     done
     if [ ${#md[@]} -gt 0 ]; then
         collect templates --may-be-empty docx_templates

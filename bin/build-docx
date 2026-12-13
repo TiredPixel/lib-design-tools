@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Renders the Markdown documents at the top of each root DOCX_ROOTS names, or
-# with a NAME only that one, from the root of the repository, in the image,
-# writing them to stdout as a tar once every one is rendered. tools/docx-render
-# is given a --template for each path docx_templates prints, a --root for each
-# DOCX_ROOTS word, split and globbed, a glob matching nothing refused, and
-# docx_render_args. --version and --date stamp each cover, an empty one leaving
-# it out, as for a draft.
+# Renders the Markdown documents and their translations in each root DOCX_ROOTS
+# names, or with a NAME, as Guide or Guide/cs-CZ, only that one, from the root
+# of the repository, in the image, writing them to stdout as a tar once every
+# one is rendered. tools/docx-render is given a --template for each path
+# docx_templates prints, a --root for each DOCX_ROOTS word, split and globbed, a
+# glob matching nothing refused, and docx_render_args. --version and --date
+# stamp each cover, an empty one leaving it out, as for a draft.
 #
 # On the host, --extract reads such a tar from stdin and puts it at the top of
 # DIR as bin/extract gives, replacing every *.docx and *.dotx there;

@@ -12,7 +12,7 @@ val alone, so Word checks the spelling in X of all but its East Asian and comple
 text, whose languages, w:eastAsia and w:bidi, stay unset. Raw markup the writer drops
 without a warning, any but openxml, is refused, but for html holding only comments and
 whitespace. A link to an id no element carries, or to a local file missing from the
-document's root, is refused too, as pandoc writes either without a warning.
+document's folder, is refused too, as pandoc writes either without a warning.
 """
 
 import pathlib
