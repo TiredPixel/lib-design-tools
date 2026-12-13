@@ -422,6 +422,31 @@ class RefusalTest(Template):
             layers=("src", "layer"),
         )
 
+    def test_a_layer_holding_more_than_it_may_add(self):
+        for part, inner, held, adds in (
+            (
+                "word__styles.xml",
+                '<w:docDefaults/><w:style w:styleId="A"/><w:latentStyles/>',
+                "w:docDefaults, w:latentStyles",
+                "w:style",
+            ),
+            (
+                "word__numbering.xml",
+                f'{lists(2)}<w:numIdMacAtCleanup w:val="2"/>',
+                "w:numIdMacAtCleanup",
+                "w:abstractNum, w:num",
+            ),
+        ):
+            root = "w:styles" if part == "word__styles.xml" else "w:numbering"
+            with self.subTest(part=part):
+                self.write(f"layer/{part}", f"<{root} {W}>{inner}</{root}>")
+                self.assertRefused(
+                    f"{dotx.part_name(part)}: a layer's root holds {held}, where a "
+                    f"layer adds only {adds}",
+                    layers=("src", "layer"),
+                )
+                (self.root / "layer" / part).unlink()
+
     def test_a_colour_literal(self):
         self.write(
             "src/word__document.xml",

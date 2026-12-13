@@ -35,8 +35,12 @@ PAGE = "FFFFFF"
 
 GLOSSARY_DOCUMENT = "word/glossary/document.xml"
 GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
-# The parts a later layer adds its elements to, rather than replacing.
-MERGED = ("word/styles.xml", "word/numbering.xml")
+# The parts a later layer adds its elements to, rather than replacing, and the elements
+# a layer's root may hold, each of which the schema allows more than once.
+MERGED = {
+    "word/styles.xml": ("style",),
+    "word/numbering.xml": ("abstractNum", "num"),
+}
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # The w:spacing attributes a token can give: the character spacing in a w:rPr and the
@@ -789,14 +793,28 @@ def outline(
     return start, namespaces, starts[-1][1], elements
 
 
+def prefixed(tag: str) -> str:
+    """An element's name from the parser, as w:name in WordprocessingML's namespace."""
+    namespace, _, name = tag.rpartition("}")
+    return f"w:{name}" if f"{{{namespace}}}" == W else f"{{{namespace}}}{name}"
+
+
 def merged(path: str, below: bytes, layer: bytes) -> bytes:
     """Part ``below`` with each child of ``layer``'s root after the last of its kind.
 
-    One of a kind not below goes at the end of the root. The layer's root may declare
-    only what the root below does, so that each prefix keeps its namespace.
+    One of a kind not below goes at the end of the root. The layer's root may hold only
+    the elements MERGED gives for ``path``, so none the schema allows once is doubled,
+    and declare only what the root below does, so that each prefix keeps its namespace.
     """
     start, namespaces, end, elements = outline(below)
     _, declared, _, added = outline(layer)
+    allowed = [f"{W[1:]}{name}" for name in MERGED[path]]
+    others = sorted({tag for tag, _, _ in added} - set(allowed))
+    if others:
+        raise BuildError(
+            f"{path}: a layer's root holds {', '.join(map(prefixed, others))}, where "
+            f"a layer adds only {', '.join(map(prefixed, allowed))}"
+        )
     undeclared = [
         f"xmlns:{prefix}" if prefix else "xmlns"
         for prefix, uri in declared.items()
