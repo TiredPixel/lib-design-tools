@@ -682,7 +682,7 @@ class TestSidecar(Case):
 
     def test_runs_pandoc_in_a_folder_whose_name_holds_a_colon(self):
         """As pandoc would split a resource path naming it."""
-        self.document("docs", title="Setup: Basics")
+        self.document("docs", title="'Setup: Basics'", name="Setup:-Basics")
         self.document("docs", title="Nastavení", lang="cs", name="Setup:-Basics/cs")
         result = self.docx("Setup:-Basics/cs")
         self.assertEqual(
@@ -690,21 +690,43 @@ class TestSidecar(Case):
         )
         self.assertEqual(self.folder(), "docs/Setup:-Basics")
 
-    def test_refuses_a_translation_of_a_translation(self):
-        self.document("docs", title="Guide")
-        self.document("docs", title="Průvodce", lang="cs", name="Guide/cs")
-        src = self.document("docs", title="Sprievodca", lang="sk", name="Guide/cs/sk")
-        result = self.docx("Guide/cs/sk")
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (
-                1,
-                (
-                    f"docx-render: {src}: a translation in docs/Guide/cs/, which is "
-                    "no document's folder\n"
-                ),
-            ),
-        )
+    def test_refuses_a_name_other_than_a_document_s_or_a_translation_s(self):
+        for name in (
+            "Guide/cs/sk",
+            "./Guide",
+            "../Guide",
+            "Guide/..",
+            "Guide//cs",
+            "/Guide",
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.assert_usage(self.docx(name)),
+                    f"argument NAME: {name}: not a document's name, as Guide, or a "
+                    "translation's, as Guide/cs-CZ",
+                )
+
+    def test_refuses_a_translation_into_its_source_s_language(self):
+        """Whether the source's sidecar or --lang gives it, and whatever its case."""
+        for source_lang, args in (("cs", ()), (None, ("--lang", "cs")), ("CS", ())):
+            with self.subTest(source_lang=source_lang, args=args):
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.document("docs", title="Guide", lang=source_lang)
+                src = self.document(
+                    "docs", title="Průvodce", lang="cs", name="Guide/cs"
+                )
+                result = self.docx(*args)
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (
+                        1,
+                        self.wrote("Guide")
+                        + (
+                            f"docx-render: {src}: a translation into cs, the "
+                            "language of docs/Guide.md\n"
+                        ),
+                    ),
+                )
 
     def test_refuses_a_translation_in_a_folder_that_is_no_document_s(self):
         self.document("docs", title="Guide")
@@ -793,7 +815,7 @@ class TestSidecar(Case):
         }.items():
             with self.subTest(lang):
                 shutil.rmtree(self.repo / "docs", ignore_errors=True)
-                self.document("docs", title="Guide")
+                self.document("docs", title="Guide", lang="fr")
                 self.document("docs", title="Guide", lang=lang, name=f"Guide/{lang}")
                 result = self.docx(f"Guide/{lang}")
                 self.assertEqual(

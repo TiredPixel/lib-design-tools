@@ -22,9 +22,10 @@ beside this script, a link to it resolved.
 A document's <name> is its category, where it has one, and title, each space a hyphen. A
 translation of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with
 its sidecar beside it, as Guide/cs-CZ.md and Guide/cs-CZ.yml, rendering to
-Guide.cs-CZ.docx; rendering every document, a *.md in a folder of <root> that is no
-document's fails the run. A document's links are relative to its own folder, as are its
-images, which pandoc looks for first from where the run started.
+Guide.cs-CZ.docx; a translation into its source's lang fails the run, as, rendering
+every document, does a *.md in a folder of <root> that is no document's. A document's
+links are relative to its own folder, as are its images, which pandoc looks for first
+from where the run started.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -118,6 +119,17 @@ class Once(argparse.Action):
         if getattr(namespace, self.dest) is not None:
             raise argparse.ArgumentError(self, "given more than once")
         setattr(namespace, self.dest, values)
+
+
+def document_name(value):
+    """`value`, where it names a document, as Guide, or a translation, as Guide/cs."""
+    parts = value.split("/")
+    if len(parts) > 2 or not all(parts) or {".", ".."} & set(parts):
+        raise argparse.ArgumentTypeError(
+            f"{value}: not a document's name, as Guide, or a translation's, as "
+            "Guide/cs-CZ"
+        )
+    return value
 
 
 def nonempty(value):
@@ -220,7 +232,11 @@ def parse_arguments(argv):
             f"--{flag}", action="store_true", help="handed to tools/docx-finish"
         )
     parser.add_argument(
-        "name", nargs="?", metavar="NAME", help="the one document to render"
+        "name",
+        nargs="?",
+        type=document_name,
+        metavar="NAME",
+        help="the one document or translation to render",
     )
     return parser.parse_args(joined(sys.argv[1:] if argv is None else argv))
 
@@ -329,7 +345,7 @@ def output_stem(name):
     return name.replace("/", ".")
 
 
-def check_name(src, root, name, fields):
+def check_name(arguments, src, root, name, fields):
     """Exit where `name`, the document `src`'s, is not the one its sidecar gives.
 
     A document is named after its category and title, a translation, in its source's
@@ -348,7 +364,7 @@ def check_name(src, root, name, fields):
                 )
             )
         return
-    if "/" in source or not os.path.isfile(f"{root}/{source}.md"):
+    if not os.path.isfile(f"{root}/{source}.md"):
         sys.exit(
             cli.escaped(
                 f"{PROG}: {src}: a translation in {root}/{source}/, which is no "
@@ -368,6 +384,14 @@ def check_name(src, root, name, fields):
             cli.escaped(
                 f"{PROG}: {root}/{name}.yml: lang: {lang}, not a well-formed language "
                 "tag, which a translation is named after"
+            )
+        )
+    # Whatever the case of either, as a language tag's case carries no meaning.
+    if lang.lower() == sidecar(f"{root}/{source}.yml", arguments)["lang"].lower():
+        sys.exit(
+            cli.escaped(
+                f"{PROG}: {src}: a translation into {lang}, the language of "
+                f"{root}/{source}.md"
             )
         )
 
@@ -444,7 +468,7 @@ def build_one(arguments, templates, build, built_from, root, name):
 
     # Nothing else ties the name to the title or source, so an edited title would
     # otherwise ship a document whose name contradicts it.
-    check_name(src, root, name, fields)
+    check_name(arguments, src, root, name, fields)
     template = pick(meta, fields["template"], templates)
     if fields["character-styles"]:
         style = missing_style(template)
