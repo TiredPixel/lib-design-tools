@@ -190,12 +190,13 @@ cp lib/design-tools/consumer.build.yml .github/workflows/build.yml
 cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.yml
 ```
 
-`build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, renders and uploads the documents, and checks no workflow proposal is left in `.github/workflows.new/`; its `cache` job pushes the `.dev` image on a person's push to a branch. In the copy:
+`build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, renders and uploads the documents, and checks no workflow proposal is left in `.github/workflows.new/`; its `cache` job pushes the `.dev` image on a person's push to a branch, and its `pins` job checks the submodules' pins and those of `.github/workflows/*.yml` are reachable from what they track (lib-shell-common's *Checking pins are reachable*), blocking a merge where a ruleset requires its check. In the copy:
 
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
 - The last step, lib-shell-common's *Checking for workflow proposals in CI*, is optional.
 - The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the token limits stay (*What stays fixed*), as do the `push` branches, the default branch alone, so only it writes the cache later builds take layers from.
 - With no cache image, drop the `cache` job, `make dev` and `.dockerrepo`.
+- With private submodules, the `pins` job, like each job, mints a token for its checkout (lib-shell-common's *Checking out private submodules in CI*) and gives it to *Check pins are reachable* as `GH_TOKEN`.
 
 `review.yml` needs its app, environment and ruleset (lib-shell-common's *Setting a repository up*). `make upgrade` re-pins both copies' actions; any other change to either template reaches the repository only when it copies the template again.
 
@@ -432,7 +433,7 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 1. Make the changes lib-shell-common's *Replacing removed scripts and settings*, *Passing the checks an upgrade adds* and *Keeping a repository's own files in step* list that touch the repository.
 1. Run `make build test`, then `make docx`, `make dotx` or `make preview` where used; a file a check newly finds is fixed or added to `skip_paths`. Commit.
 1. In each clone diffing Word files: `git config diff.word.textconv lib/design-tools/bin/docx-txt`.
-1. On GitHub: make the required checks the new workflow's (`build`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
+1. On GitHub: make the required checks the new workflow's (`build`, `pins`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
 
 | Was                                                                            | Becomes                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
