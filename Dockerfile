@@ -273,9 +273,9 @@ RUN case $(uname -m) in \
 
 # Debian 13's yq is a Python wrapper around jq, not mikefarah's yq (apt-cache
 # show yq, read 2026-11-20).
-ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
-ARG YQ_VERSION=4.54.3
+ARG YQ_SHA256_AMD64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
+ARG YQ_SHA256_ARM64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
+ARG YQ_VERSION=4.55.1
 RUN case $(uname -m) in \
         aarch64) arch=arm64 sha256=${YQ_SHA256_ARM64} ;; \
         x86_64) arch=amd64 sha256=${YQ_SHA256_AMD64} ;; \
