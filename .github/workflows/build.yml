@@ -90,7 +90,8 @@ jobs:
           git -C lib/shell-common merge-base --is-ancestor HEAD FETCH_HEAD
       - name: Check pins are reachable
         run: |
-          lib/shell-common/github/pins-reachable .github/workflows/*.yml
+          lib/shell-common/github/pins-reachable .github/workflows/*.yml \
+              consumer.build.yml
     timeout-minutes: 5
 name: CI
 "on":
