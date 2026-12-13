@@ -5,10 +5,16 @@
 # the pull request afresh, so the last posts its current state. Waiting runs
 # queue rather than the newest cancelling the one waiting, since only a
 # pull_request_target run puts the review check on the head, and only a
-# synchronize run gives the head the push moved the pull request from.
+# synchronize run gives the head the push moved the pull request from. A run the
+# job's if skips has a group of its own, the group repeating that filter, so it
+# takes no place in the queue, which holds 100 runs and cancels any beyond, the
+# run for a push among them (GitHub's Workflow syntax for GitHub Actions, read
+# 2026-12-12).
 concurrency:
   cancel-in-progress: false
-  group: review-${{ github.event.number || github.event.issue.number }}
+  # One line, the form yq gives an expression.
+  # yamllint disable-line rule:line-length
+  group: ${{ (github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association))) && format('review-{0}', github.event.number || github.event.issue.number) || format('review-skip-{0}', github.run_id) }}
   queue: max
 jobs:
   review:
@@ -16,8 +22,17 @@ jobs:
     # GitHub checks the environment against for both events.
     environment: review
     # A comment on a plain issue has no checks to post, and the gate fails on a
-    # number naming no pull request.
-    if: github.event.pull_request || github.event.issue.pull_request
+    # number naming no pull request. Any account can comment on a public
+    # repository's pull request, and each run spends the review app's API
+    # allowance, so a comment runs the gate only where Codex wrote it, by its
+    # app's id, as the gate reads only Codex's, or an owner, member or
+    # collaborator did, to run it again. Codex's refusal of an account not
+    # linked to Codex changes nothing the gate reads, so posting one runs
+    # nothing. Codex's app id is its comments' performed_via_github_app.id (read
+    # 2026-12-13).
+    # One line, the form yq gives an expression.
+    # yamllint disable-line rule:line-length
+    if: github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association))
     # None for the workflow's own token: the checks are written with the review
     # app's, since GitHub counts a check run towards a required check only from
     # the app the rule names.
@@ -42,7 +57,7 @@ jobs:
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@ae31281644ecc0681013ca0cbaff510d4b5672ad
+        uses: TiredPixel/lib-shell-common/github/review@dfaf89d88c73ec39d362e0899538cd7e90ce3477
         with:
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
@@ -58,8 +73,9 @@ name: Review
   # this event explicitly (lib-shell-common's README, Setting a repository up).
   pull_request_target:
     types:
-      # Fails the checks on the head, which a pull request opened on it would
-      # otherwise carry.
+      # Judges the head of one closed unmerged again from the other open pull
+      # requests on it, failing its checks where there are none, which one
+      # opened on it would otherwise carry.
       - closed
       # A change of base raises edited, which fails the checks for good: a new
       # pull request is the remedy.
@@ -67,6 +83,5 @@ name: Review
       - opened
       - ready_for_review
       - reopened
-      # Also fails the checks on the head the push moved from, which a pull
-      # request opened on it would otherwise carry.
+      # Also judges the head the push moved from again, as for closed.
       - synchronize
