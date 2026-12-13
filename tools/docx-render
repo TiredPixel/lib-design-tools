@@ -185,7 +185,7 @@ def refuse(problems):
     """Report each of `problems`, then exit 1 where there was any."""
     problems = list(problems)
     for problem in problems:
-        print(f"{PROG}: {problem}", file=sys.stderr)
+        print(cli.escaped(f"{PROG}: {problem}"), file=sys.stderr)
     if problems:
         sys.exit(1)
 
@@ -225,14 +225,14 @@ def sidecar(meta, arguments):
     with open(meta, encoding="utf-8") as f:
         data = yaml.load(f, Loader=cli.Sidecar)
     if not isinstance(data, dict):
-        sys.exit(f"{PROG}: {meta}: not a YAML mapping")
+        sys.exit(cli.escaped(f"{PROG}: {meta}: not a YAML mapping"))
     for key, value in data.items():
         if key not in (*TEXT, *CHOICES, *SWITCHES):
-            sys.exit(f"{PROG}: {meta}: {key}: no such key")
+            sys.exit(cli.escaped(f"{PROG}: {meta}: {key}: no such key"))
         if isinstance(value, dict):
-            sys.exit(f"{PROG}: {meta}: {key}: a mapping, not text")
+            sys.exit(cli.escaped(f"{PROG}: {meta}: {key}: a mapping, not text"))
         if isinstance(value, list):
-            sys.exit(f"{PROG}: {meta}: {key}: a list, not text")
+            sys.exit(cli.escaped(f"{PROG}: {meta}: {key}: a list, not text"))
     options = {
         "category": "",
         "subtitle": "",
@@ -253,14 +253,17 @@ def sidecar(meta, arguments):
     }
     for key in ("title", "lang"):
         if fields[key] is None:
-            sys.exit(f"{PROG}: {meta}: no {key}")
+            sys.exit(cli.escaped(f"{PROG}: {meta}: no {key}"))
     for key, allowed in (
         *CHOICES.items(),
         *((switch, ("true", "false")) for switch in SWITCHES),
     ):
         if fields[key] not in allowed:
             sys.exit(
-                f"{PROG}: {meta}: {key}: {fields[key]}, not one of {', '.join(allowed)}"
+                cli.escaped(
+                    f"{PROG}: {meta}: {key}: {fields[key]}, "
+                    f"not one of {', '.join(allowed)}"
+                )
             )
     for switch in SWITCHES:
         fields[switch] = fields[switch] == "true"
@@ -273,15 +276,19 @@ def pick(meta, name, templates):
     Where `name` is None, the only one.
     """
     if not templates:
-        sys.exit(f"{PROG}: {meta}: no template to render against")
+        sys.exit(cli.escaped(f"{PROG}: {meta}: no template to render against"))
     names = ", ".join(sorted(templates))
     if name is None:
         if len(templates) > 1:
-            sys.exit(f"{PROG}: {meta}: no template, which must be one of {names}")
+            sys.exit(
+                cli.escaped(
+                    f"{PROG}: {meta}: no template, which must be one of {names}"
+                )
+            )
         [template] = templates.values()
         return template
     if name not in templates:
-        sys.exit(f"{PROG}: {meta}: template: {name}, not one of {names}")
+        sys.exit(cli.escaped(f"{PROG}: {meta}: template: {name}, not one of {names}"))
     return templates[name]
 
 
@@ -294,8 +301,10 @@ def build_one(arguments, templates, build, built_from, root, name):
     if name in built_from:
         other, other_file = built_from[name]
         sys.exit(
-            f"{PROG}: name collision: {src} builds {file} and {other} builds "
-            f"{other_file}"
+            cli.escaped(
+                f"{PROG}: name collision: {src} builds {file} and {other} builds "
+                f"{other_file}"
+            )
         )
     built_from[name] = (src, file)
     category, title, subtitle, lang, author = (
@@ -309,16 +318,20 @@ def build_one(arguments, templates, build, built_from, root, name):
     expect = declared.replace(" ", "-")
     if name != expect:
         sys.exit(
-            f"{PROG}: name mismatch: {src} declares '{declared}', so it must be named "
-            f"{expect}.md"
+            cli.escaped(
+                f"{PROG}: name mismatch: {src} declares '{declared}', so it must be "
+                f"named {expect}.md"
+            )
         )
     template = pick(meta, fields["template"], templates)
     if fields["character-styles"]:
         style = missing_style(template)
         if style is not None:
             sys.exit(
-                f"{PROG}: {meta}: character-styles: {template} holds no character "
-                f"style named {style}"
+                cli.escaped(
+                    f"{PROG}: {meta}: character-styles: {template} holds no character "
+                    f"style named {style}"
+                )
             )
 
     # Defaults metadata, unlike a metadata file's, is literal text rather than Markdown,
@@ -406,7 +419,7 @@ def build_one(arguments, templates, build, built_from, root, name):
         partial.replace(out / file)
     finally:
         partial.unlink(missing_ok=True)
-    print(f"{PROG}: wrote {file}", file=sys.stderr)
+    print(cli.escaped(f"{PROG}: wrote {file}"), file=sys.stderr)
 
 
 def main(argv=None):
@@ -417,14 +430,16 @@ def main(argv=None):
     roots, name = arguments.root, arguments.name
     for root in roots:
         if not os.path.isdir(root):
-            sys.exit(f"{PROG}: {root}: no such directory")
+            sys.exit(cli.escaped(f"{PROG}: {root}: no such directory"))
     # By name, as a sidecar picks one.
     templates = {}
     for template in arguments.template:
         stem = pathlib.PurePath(template).stem
         if stem in templates:
             sys.exit(
-                f"{PROG}: two templates named {stem}: {templates[stem]} {template}"
+                cli.escaped(
+                    f"{PROG}: two templates named {stem}: {templates[stem]} {template}"
+                )
             )
         templates[stem] = template
 
@@ -433,9 +448,17 @@ def main(argv=None):
         if name is not None:
             found = [root for root in roots if os.path.isfile(f"{root}/{name}.md")]
             if not found:
-                sys.exit(f"{PROG}: no {name}.md in any docs root: {' '.join(roots)}")
+                sys.exit(
+                    cli.escaped(
+                        f"{PROG}: no {name}.md in any docs root: {' '.join(roots)}"
+                    )
+                )
             if len(found) > 1:
-                sys.exit(f"{PROG}: ambiguous: {name}.md exists in {' '.join(found)}")
+                sys.exit(
+                    cli.escaped(
+                        f"{PROG}: ambiguous: {name}.md exists in {' '.join(found)}"
+                    )
+                )
             build_one(
                 arguments, templates, pathlib.Path(build), built_from, found[0], name
             )
@@ -454,7 +477,7 @@ def main(argv=None):
     # One empty root among several may pass, as where each checkout gives one, but a run
     # that renders nothing at all is a caller's mistake.
     if not built_from:
-        sys.exit(f"{PROG}: no documents under: {' '.join(roots)}")
+        sys.exit(cli.escaped(f"{PROG}: no documents under: {' '.join(roots)}"))
     print(f"{PROG}: built {len(built_from)} document(s)", file=sys.stderr)
     return 0
 

@@ -83,6 +83,7 @@ Every target works with no `.env`. To change a setting for one checkout, `cp lib
 
 - `DC_BIND_USER`, the user `tooling` and `tooling_upgrade` run as, the image's own where empty; `0:0` where Docker is rootless, so `make format` and `make upgrade-fonts` write to the tree as the host user.
 - `DC_GID` and `DC_UID`, the image user's ids, 1000; the host user's where Docker is rootful and they differ, followed by `make build`.
+- `DC_PREVIEW_ALLOWED_HOSTS`, the host names, space-separated, `make preview` answers to besides `localhost` and an IP address, none where empty (*Previewing pages*).
 - `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT`, where `make preview` publishes its port, `127.0.0.1` and `0`, one Docker assigns.
 - `PYTEST_XDIST_AUTO_NUM_WORKERS`, the workers pytest-xdist's `-n auto` starts, one for each CPU the container may use where empty.
 
@@ -234,7 +235,7 @@ A run that bypasses make, such as a plain `docker compose run`, has no `DOCX_ROO
 
 ## Previewing pages
 
-`make preview` serves `site_root` through `tools/preview-serve`, from the image's copy with each folder `mounts.yml` mounts under `preview` read-only over it, `src/` by default, so an edit there shows on reload and one anywhere else needs `make preview` again. `/` redirects to `/src/`, so a site's index is `src/index.html`. `docker compose port preview 8080` prints the address it publishes, which `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT` set. Another folder is another entry there; another start page takes a `preview` target of the repository's own (*Changing a default*), with `pages` in the example mounted under `preview` in `mounts.yml`.
+`make preview` serves `site_root` through `tools/preview-serve`, from the image's copy with each folder `mounts.yml` mounts under `preview` read-only over it, `src/` by default, so an edit there shows on reload and one anywhere else needs `make preview` again. `/` redirects to `/src/`, so a site's index is `src/index.html`. `docker compose port preview 8080` prints the address it publishes, which `DC_PREVIEW_HOST` and `DC_PREVIEW_PORT` set. It answers 421 to a request whose `Host` is not `localhost`, an IP address or a name in `DC_PREVIEW_ALLOWED_HOSTS`, so a site whose name is rebound to that address cannot read the tree. Another folder is another entry there; another start page takes a `preview` target of the repository's own (*Changing a default*), with `pages` in the example mounted under `preview` in `mounts.yml`.
 
 ## Generating a palette
 

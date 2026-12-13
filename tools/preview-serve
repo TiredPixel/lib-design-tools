@@ -3,7 +3,9 @@
 
 Every response is ``no-store``, so a reload shows the file as saved. ``/`` redirects to
 ``--start``. What ``design_render.refused`` names is answered 404 and left out of
-listings. For development only: no TLS and no access control.
+listings. A request whose Host is not localhost, an IP address or a name
+``--allow-host`` gives is answered 421, so a page whose name is rebound to the server's
+address cannot read it. For development only: no TLS and no other access control.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import functools
 import html
 import http.server
 import io
+import ipaddress
 import os
 import pathlib
 import sys
@@ -39,16 +42,46 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
         ".webmanifest": MANIFEST_TYPE,
     }
 
-    def __init__(self, *args, start: str, **kwargs):
+    def __init__(self, *args, start: str, hosts: frozenset[str], **kwargs):
         self.start = start
+        self.hosts = hosts
         super().__init__(*args, **kwargs)
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
+    def _host_allowed(self) -> bool:
+        """Whether the Host is localhost, an IP address or a name ``hosts`` holds.
+
+        A browser sends the host of the URL it fetches, so a page whose name is rebound
+        to this server's address sends that name. A request with no Host names none.
+        """
+        host = self.headers.get("Host")
+        if host is None:
+            return True
+        if host.startswith("["):
+            name = host[1:].partition("]")[0]
+        else:
+            name = host.partition(":")[0]
+        name = name.lower()
+        if name == "localhost" or name in self.hosts:
+            return True
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            return False
+        return True
+
     def _route(self) -> bool:
         """Answer the redirect or a refusal, returning whether it did."""
+        if not self._host_allowed():
+            self.send_error(
+                421,
+                explain="The preview answers only to localhost, an IP address and "
+                "each name --allow-host gives.",
+            )
+            return True
         if urllib.parse.urlsplit(self.path).path == "/":
             self.send_response(302)
             self.send_header("Location", self.start)
@@ -114,9 +147,14 @@ class PreviewHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def make_server(
-    root: pathlib.Path, address: str, port: int, start: str
+    root: pathlib.Path, address: str, port: int, start: str, hosts: list[str]
 ) -> http.server.ThreadingHTTPServer:
-    handler = functools.partial(PreviewHandler, directory=str(root), start=start)
+    handler = functools.partial(
+        PreviewHandler,
+        directory=str(root),
+        start=start,
+        hosts=frozenset(host.lower() for host in hosts),
+    )
     return http.server.ThreadingHTTPServer((address, port), handler)
 
 
@@ -138,6 +176,14 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         required=True,
         help="the page the preview opens on, which / redirects to, such as /src/",
     )
+    parser.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a host name the preview answers to besides localhost and an IP address, "
+        "repeatable",
+    )
     arguments = parser.parse_args(argv)
     if not arguments.root.is_dir():
         parser.error(f"--root {arguments.root} is not a directory")
@@ -151,7 +197,11 @@ def main(argv: list[str] | None = None) -> int:
 
     arguments = parse_arguments(argv)
     server = make_server(
-        arguments.root.resolve(), arguments.address, arguments.port, arguments.start
+        arguments.root.resolve(),
+        arguments.address,
+        arguments.port,
+        arguments.start,
+        arguments.allow_host,
     )
     host, port = server.server_address[:2]
     print(

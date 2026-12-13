@@ -22,13 +22,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           submodules: recursive
-      # Takes back each tag's annotated object, which actions/checkout can drop
-      # and git describe needs.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        name: Fetch tags
-        run: |
-          lib/shell-common/github/tags-fetch
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -67,12 +60,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           submodules: recursive
-      # As in build.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        name: Fetch tags
-        run: |
-          lib/shell-common/github/tags-fetch
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -83,6 +70,28 @@ jobs:
         run: |
           lib/shell-common/docker/build dev --push
     timeout-minutes: 15
+  pins:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      # A pull request moving the library's pin also moves the script below, so
+      # git alone checks that pin first. The checkout leaves the submodule
+      # shallow, so the fetch takes latest at git's greatest depth.
+      - name: Check the library's pin
+        run: |
+          git -C lib/shell-common fetch -q --depth=2147483647 \
+              https://github.com/TiredPixel/lib-shell-common.git latest
+          git -C lib/shell-common merge-base --is-ancestor HEAD FETCH_HEAD
+      - name: Check pins are reachable
+        run: |
+          lib/shell-common/github/pins-reachable .github/workflows/*.yml
+    timeout-minutes: 5
 name: CI
 "on":
   pull_request:

@@ -26,7 +26,9 @@ class PreviewServeTest(temp_tree.TempTreeTestCase):
         quiet = mock.patch.object(preview_serve.PreviewHandler, "log_message")
         quiet.start()
         self.addCleanup(quiet.stop)
-        server = preview_serve.make_server(self.root, "127.0.0.1", 0, "/preview/")
+        server = preview_serve.make_server(
+            self.root, "127.0.0.1", 0, "/preview/", ["Preview.test"]
+        )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(thread.join)
@@ -34,10 +36,13 @@ class PreviewServeTest(temp_tree.TempTreeTestCase):
         self.addCleanup(server.shutdown)
         self.port = server.server_address[1]
 
-    def request(self, path: str, method: str = "GET") -> http.client.HTTPResponse:
+    def request(
+        self, path: str, method: str = "GET", host: str | None = None
+    ) -> http.client.HTTPResponse:
+        """PATH, sent to the server's address with HOST as its Host, if given."""
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(connection.close)
-        connection.request(method, path)
+        connection.request(method, path, headers={"Host": host} if host else {})
         response = connection.getresponse()
         response.body = response.read()
         return response
@@ -97,6 +102,24 @@ class PreviewServeTest(temp_tree.TempTreeTestCase):
                 with self.subTest(path=path, method=method):
                     self.assertEqual(self.request(path, method).status, 404)
 
+    def test_answers_localhost_an_address_and_an_allowed_name(self) -> None:
+        for host in ("LocalHost", "127.0.0.1:8080", "[::1]:8080", "preview.TEST:8080"):
+            with self.subTest(host=host):
+                self.assertEqual(self.request("/preview/", host=host).status, 200)
+
+    def test_refuses_any_other_host_reading_nothing(self) -> None:
+        # Names under .invalid, which never resolve; none is looked up, since the
+        # request goes to the server's address.
+        hosts = ("rebound.invalid:8080", "localhost.invalid", "127.0.0.1.invalid")
+        with mock.patch("builtins.open", side_effect=AssertionError) as opened:
+            for host in hosts:
+                for path in ("/", "/preview/"):
+                    for method in ("GET", "HEAD"):
+                        with self.subTest(host=host, path=path, method=method):
+                            response = self.request(path, method, host)
+                            self.assertEqual(response.status, 421)
+        opened.assert_not_called()
+
 
 class ArgumentsTest(temp_tree.TempTreeTestCase):
     def run_usage_error(self, *arguments: str) -> str:
@@ -129,10 +152,23 @@ class ArgumentsTest(temp_tree.TempTreeTestCase):
             contextlib.redirect_stderr(stderr),
         ):
             status = preview_serve.main(
-                ["--root", str(self.root), "--start", "/p/", "--address", "0.0.0.0"]
+                [
+                    "--root",
+                    str(self.root),
+                    "--start",
+                    "/p/",
+                    "--address",
+                    "0.0.0.0",
+                    "--allow-host",
+                    "a.test",
+                    "--allow-host",
+                    "b.test",
+                ]
             )
         self.assertEqual(status, 0)
-        made.assert_called_once_with(self.root.resolve(), "0.0.0.0", 8080, "/p/")
+        made.assert_called_once_with(
+            self.root.resolve(), "0.0.0.0", 8080, "/p/", ["a.test", "b.test"]
+        )
         server.server_close.assert_called_once_with()
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(

@@ -462,14 +462,14 @@ def main(argv=None):
         faces = None if arguments.fonts is None else shipped_faces(arguments.fonts)
     except Unreadable as error:
         # The faces are left unchecked rather than checked against too few.
-        print(f"ooxml-check: {error}", file=sys.stderr)
+        print(cli.escaped(f"ooxml-check: {error}"), file=sys.stderr)
         failures += 1
         faces = None
     for path in arguments.templates:
         try:
             template = Template(path)
         except Unreadable as error:
-            sys.exit(f"ooxml-check: {path}: {error}")
+            sys.exit(cli.escaped(f"ooxml-check: {path}: {error}"))
         checks = [
             content_type_problems,
             relationship_problems,
@@ -481,11 +481,13 @@ def main(argv=None):
             checks.append(pandoc_problems)
         for check in checks:
             for part, message in check(template):
-                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
+                problem = cli.escaped(f"ooxml-check: {path}: {part}: {message}")
+                print(problem, file=sys.stderr)
                 failures += 1
         if faces is not None:
             for part, message in face_problems(template, faces):
-                print(f"ooxml-check: {path}: {part}: {message}", file=sys.stderr)
+                problem = cli.escaped(f"ooxml-check: {path}: {part}: {message}")
+                print(problem, file=sys.stderr)
                 failures += 1
     print(
         f"ooxml-check: checked {len(arguments.templates)} template(s): "

@@ -1898,6 +1898,16 @@ class TestRefusals(Case):
         parts["[Content_Types].xml"] = f'<Types xmlns="{TYPES}"></Types>'
         self.refuses("no content type for word/media/image1.png", template=parts)
 
+    def test_an_image_named_with_control_characters_is_shown_escaped(self):
+        parts = template_parts()
+        parts["[Content_Types].xml"] = f'<Types xmlns="{TYPES}"></Types>'
+        parts[GLOSSARY_RELS] = parts[GLOSSARY_RELS].replace(
+            "../media/image1.png", "../media/&#13;\x9b\u202e.png"
+        )
+        self.refuses(
+            "no content type for word/media/\\r\\x9b\\u202e.png", template=parts
+        )
+
     def test_output_with_no_toc_to_anchor_on(self):
         self.refuses(
             "has no table of contents, so no title block to replace",
@@ -1914,6 +1924,20 @@ class TestRefusals(Case):
         self.assertEqual(
             str(raised.exception),
             f"docx-finish: {self.template} holds word/styles.xml twice",
+        )
+
+    def test_a_part_named_with_control_characters_is_shown_escaped(self):
+        name = "word/\x1b]52;c;eA==\x07\x9b\u202e.xml"
+        with zipfile.ZipFile(self.template, "w") as z:
+            z.writestr(name, "<w:styles/>")
+            with warnings.catch_warnings(action="ignore"):
+                z.writestr(name, "<w:styles/>")
+        with self.assertRaises(SystemExit) as raised:
+            finish.Package(self.template)
+        self.assertEqual(
+            str(raised.exception),
+            f"docx-finish: {self.template} holds "
+            "word/\\x1b]52;c;eA==\\x07\\x9b\\u202e.xml twice",
         )
 
     def test_a_failed_write_leaves_the_input_and_nothing_beside_it(self):

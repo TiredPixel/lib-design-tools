@@ -192,7 +192,7 @@ INFO_FIELD = re.compile(
 
 
 def fail(message):
-    raise SystemExit(f"docx-finish: {message}")
+    raise SystemExit(cli.escaped(f"docx-finish: {message}"))
 
 
 def is_element(node, local, ns=W):
