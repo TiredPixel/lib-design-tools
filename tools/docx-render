@@ -4,17 +4,20 @@
 A document is <root>/<name>.md, with its images under <root>/<name>/ and a sidecar
 <root>/<name>.yml beside it, each key taking the text written: title, required;
 category; subtitle; lang, --lang where absent, one of the two required; author, --author
-where absent; template, the NAME of the --template NAME.dotx it renders against, needed
-only where more than one is given; opening, cover, letterhead or none, --opening where
-absent, else cover; kind, document, the default, or template; and contents,
-character-styles, number-headings, new-page-chapters, header-title and list-styles, each
-true or false, where absent true only where the option of that name is given, but
-contents true unless --no-contents is. A null is absent, and any other key fails the
-run. pandoc reads each to its JSON AST, which tools/docx_filter.py changes, and writes
-it to <name>.docx, or a template to <name>.dotx, which tools/docx-finish finishes, with
-new-page-chapters only after a cover, and tools/ooxml-check checks outside --out; it is
-moved into --out only once checked, so a run that fails leaves the documents before it
-in place. Both are found beside this script, a link to it resolved.
+where absent; version-label, the word before the cover's version, --version-label where
+absent, else the finisher's, Version; date-format, the CLDR pattern of the cover's date,
+--date-format where absent, else the finisher's, the language's long form; template, the
+NAME of the --template NAME.dotx it renders against, needed only where more than one is
+given; opening, cover, letterhead or none, --opening where absent, else cover; kind,
+document, the default, or template; and contents, character-styles, number-headings,
+new-page-chapters, header-title and list-styles, each true or false, where absent true
+only where the option of that name is given, but contents true unless --no-contents is.
+A null is absent, and any other key fails the run. pandoc reads each to its JSON AST,
+which tools/docx_filter.py changes, and writes it to <name>.docx, or a template to
+<name>.dotx, which tools/docx-finish finishes, with new-page-chapters only after a
+cover, and tools/ooxml-check checks outside --out; it is moved into --out only once
+checked, so a run that fails leaves the documents before it in place. Both are found
+beside this script, a link to it resolved.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -43,7 +46,16 @@ import yaml
 PROG = "docx-render"
 HERE = pathlib.Path(__file__).resolve().parent
 # The sidecar's keys taking text.
-TEXT = ("category", "title", "subtitle", "lang", "author", "template")
+TEXT = (
+    "category",
+    "title",
+    "subtitle",
+    "lang",
+    "author",
+    "version-label",
+    "date-format",
+    "template",
+)
 # Its keys each taking one of a few values.
 CHOICES = {
     "opening": ("cover", "letterhead", "none"),
@@ -67,6 +79,8 @@ VALUED = (
     "--date",
     "--author",
     "--lang",
+    "--version-label",
+    "--date-format",
     "--opening",
 )
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -145,6 +159,19 @@ def parse_arguments(argv):
     )
     parser.add_argument(
         "--lang", action=Once, metavar="TAG", help="each document's language"
+    )
+    parser.add_argument(
+        "--version-label",
+        action=Once,
+        metavar="WORD",
+        help="the word before each cover's version, Version where not given",
+    )
+    parser.add_argument(
+        "--date-format",
+        action=Once,
+        metavar="PATTERN",
+        help="the CLDR pattern of each cover's date, its language's long form where "
+        "not given",
     )
     parser.add_argument(
         "--opening",
@@ -238,6 +265,8 @@ def sidecar(meta, arguments):
         "subtitle": "",
         "lang": arguments.lang,
         "author": arguments.author,
+        "version-label": arguments.version_label,
+        "date-format": arguments.date_format,
         "opening": "cover" if arguments.opening is None else arguments.opening,
         "kind": "document",
         "contents": "true" if arguments.contents else "false",
@@ -396,11 +425,22 @@ def build_one(arguments, templates, build, built_from, root, name):
         f"--category={category}",
         f"--title={title}",
         f"--subtitle={subtitle}",
+        f"--lang={lang}",
         f"--version={arguments.version}",
         f"--date={arguments.date}",
         f"--opening={opening}",
         *([] if fields["contents"] else ["--no-contents"]),
         *([] if author is None else [f"--author={author}"]),
+        *(
+            []
+            if fields["version-label"] is None
+            else [f"--version-label={fields['version-label']}"]
+        ),
+        *(
+            []
+            if fields["date-format"] is None
+            else [f"--date-format={fields['date-format']}"]
+        ),
         *(
             f"--{flag}"
             for flag in FINISH_FLAGS

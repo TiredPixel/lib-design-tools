@@ -13,6 +13,7 @@ import temp_tree
 import tools_loader
 from docx_fixture import (
     DC,
+    DEFAULTS,
     GLOSSARY,
     GLOSSARY_RELS,
     H1,
@@ -70,9 +71,8 @@ def filled(style, prop, text):
 
 def meta(text):
     return (
-        '<w:p><w:pPr><w:pStyle w:val="Meta"/></w:pPr><w:r><w:rPr>'
-        f'<w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
-        "</w:p>"
+        '<w:p><w:pPr><w:pStyle w:val="Meta"/></w:pPr><w:r>'
+        f'<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
     )
 
 
@@ -135,8 +135,11 @@ class Case(temp_tree.TempTreeTestCase):
             "category": "Example Engine",
             "title": "User Manual",
             "subtitle": "How to run it",
+            "lang": "en-GB",
             "version": "1.2",
+            "version_label": "Version",
             "date": "2026-09-04",
+            "date_format": "long",
             "list_styles": False,
             "author": None,
             "opening": "cover",
@@ -194,7 +197,7 @@ class TestCover(Case):
                 + control("Title", "title", "User Manual")
                 + control("Subtitle", "subject", "How to run it")
                 + PARAS["rule"]
-                + meta("Version 1.2 · 4 Sep 2026")
+                + meta("Version 1.2 · 4 September 2026")
                 + SECT_P
             ),
         )
@@ -282,12 +285,32 @@ class TestCover(Case):
     def test_writes_the_version_line_into_a_text_box_and_its_copy(self):
         parts = with_text_boxes(template_parts(meta=text_box(PARAS["meta"])))
         self.finish(template=parts)
-        self.assertEqual(self.cover().count(meta("Version 1.2 · 4 Sep 2026")), 2)
+        self.assertEqual(self.cover().count(meta("Version 1.2 · 4 September 2026")), 2)
 
     def test_the_version_line_leaves_out_what_it_is_not_given(self):
-        self.assertEqual(finish.version_line("1.2", ""), "Version 1.2")
-        self.assertEqual(finish.version_line("", "2026-09-04"), "4 Sep 2026")
-        self.assertEqual(finish.version_line("", ""), "")
+        for label, version, date, line in (
+            ("Version", "1.2", "", "Version 1.2"),
+            ("Version", "", "4 Sept 2026", "4 Sept 2026"),
+            ("Version", "", "", ""),
+            ("", "1.2", "4 Sept 2026", "1.2 · 4 Sept 2026"),
+        ):
+            with self.subTest(label=label, version=version, date=date):
+                self.assertEqual(finish.version_line(label, version, date), line)
+
+    def test_writes_the_version_line_in_the_document_s_language(self):
+        output = output_parts(styles=styles_xml().replace("en-GB", "cs-CZ"))
+        self.finish(output=output, lang="cs-CZ", version_label="Verze")
+        self.assertIn(meta("Verze 1.2 · 4. září 2026"), self.cover())
+
+    def test_fills_a_control_in_the_document_s_language(self):
+        title = control("Title", "title", "[Title]").replace(
+            "<w:r>", '<w:r><w:rPr><w:b/><w:lang w:val="cs-CZ"/></w:rPr>'
+        )
+        self.finish(template=template_parts(title=title))
+        self.assertIn(
+            '<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">User Manual</w:t>',
+            self.cover(),
+        )
 
 
 class TestOpenings(Case):
@@ -324,14 +347,48 @@ class TestOpenings(Case):
             self.body(),
         )
 
+    def test_heads_the_contents_in_the_document_s_language(self):
+        for lang in ("cs-CZ", "cs"):
+            with self.subTest(lang=lang):
+                styles = styles_xml().replace("en-GB", lang)
+                self.finish(output=output_parts(styles=styles), lang=lang)
+                self.assertIn(
+                    '<w:pStyle w:val="TOCHeading"/></w:pPr><w:r>'
+                    '<w:t xml:space="preserve">Obsah</w:t>',
+                    self.body(),
+                )
+
+    def test_finds_pandoc_s_word_by_the_whole_tag_in_pandoc_s_case(self):
+        for lang, word in (
+            ("zh-hant", "目錄"),
+            ("is-IS", "Efnisyfirlit"),
+            ("ko", "차례"),
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(finish.contents_word(lang), word)
+
+    def test_dates_nothing_without_an_opening(self):
+        """So a tag CLDR cannot read stops no run that shows no date."""
+        lang = "en-GB-x-house"
+        output = output_parts(styles=styles_xml().replace("en-GB", lang))
+        self.finish(output=output, lang=lang, opening="none", contents=False)
+
+    def test_heads_contents_only_in_a_language_pandoc_has_a_word_for(self):
+        output = output_parts(styles=styles_xml().replace("en-GB", "cy"))
+        self.refuses(
+            "pandoc has no translations into cy, so no word for Contents",
+            output=output,
+            lang="cy",
+        )
+        self.finish(output=output, lang="cy", contents=False)
+
     def test_heads_the_contents_whatever_id_the_template_gives_its_style(self):
         heading = "Inhaltsverzeichnisberschrift"
         self.finish(output=output_parts(titled(H1).replace("TOCHeading", heading)))
         self.assertIn(
             canon(
-                f'<w:p><w:pPr><w:pStyle w:val="{heading}"/></w:pPr><w:r><w:rPr>'
-                '<w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">Contents'
-                "</w:t></w:r></w:p>"
+                f'<w:p><w:pPr><w:pStyle w:val="{heading}"/></w:pPr><w:r>'
+                '<w:t xml:space="preserve">Contents</w:t></w:r></w:p>'
             ),
             self.body(),
         )
@@ -666,14 +723,27 @@ class TestFlags(Case):
 
 
 class TestDate(unittest.TestCase):
-    def test_writes_the_day_the_months_english_abbreviation_and_the_year(self):
-        self.assertEqual(finish.format_date("2026-09-04"), "4 Sep 2026")
-        self.assertEqual(finish.format_date(""), "")
+    def test_writes_the_date_in_full_as_the_language_does(self):
+        for lang, written in (
+            ("en-GB", "4 September 2026"),
+            ("en-US", "September 4, 2026"),
+            ("cs-CZ", "4. září 2026"),
+        ):
+            with self.subTest(lang=lang):
+                self.assertEqual(finish.format_date("2026-09-04", lang), written)
+        self.assertEqual(finish.format_date("", "en-GB"), "")
+
+    def test_writes_the_date_in_a_pattern_given(self):
+        for lang, written in (("en-GB", "4 Sept 2026"), ("cs-CZ", "4 zář 2026")):
+            with self.subTest(lang=lang):
+                self.assertEqual(
+                    finish.format_date("2026-09-04", lang, "d MMM y"), written
+                )
 
     def test_refuses_every_other_form(self):
         for value in ("20260904", "2026-13-01"):
             with self.assertRaises(ValueError):
-                finish.format_date(value)
+                finish.format_date(value, "en-GB")
 
 
 class TestChapters(Case):
@@ -799,6 +869,20 @@ class TestHeaderTitle(Case):
 
     def refuses_header(self, message, title, **kw):
         self.refuses(message, output=output_parts(header=header_xml(title=title)), **kw)
+
+    def test_shows_the_title_in_the_document_s_language(self):
+        title = field(
+            'DOCPROPERTY "Title"',
+            '<w:r><w:rPr><w:b/><w:lang w:val="en-US"/></w:rPr><w:t>Title</w:t></w:r>',
+        )
+        self.finish_header(title)
+        self.assertIn(
+            field(
+                'DOCPROPERTY "Title"',
+                "<w:r><w:rPr><w:b/></w:rPr><w:t>User Manual</w:t></w:r>",
+            ),
+            self.header(),
+        )
 
     def test_shows_the_title_and_keeps_the_field_and_the_company(self):
         self.finish()
@@ -1691,7 +1775,10 @@ class TestListStyles(Case):
 
 class TestCommandLine(Case):
     def required(self):
-        return ["--input", self.out, "--template", self.template, "--title", "Ttl"]
+        return [
+            *("--input", self.out, "--template", self.template),
+            *("--title", "Ttl", "--lang", "en-GB"),
+        ]
 
     def test_puts_each_argument_in_its_own_place(self):
         write(self.template, template_parts())
@@ -1703,7 +1790,9 @@ class TestCommandLine(Case):
             finish.main,
             *("--input", self.out, "--template", self.template),
             *("--category", "Kicker Words", "--title", "Title Words"),
-            *("--subtitle", "Subtitle Words", "--version", "9.8"),
+            *("--subtitle", "Subtitle Words", "--lang", "en-GB"),
+            *("--version", "9.8", "--version-label", "Version"),
+            *("--date-format", "d MMMM y"),
             *("--date", "2027-12-31", "--author", "N W", "--header-title"),
             *("--new-page-chapters", "--number-headings", "--list-styles"),
         )
@@ -1711,7 +1800,7 @@ class TestCommandLine(Case):
         self.assertIn(filled("Label", "category", "Kicker Words"), body)
         self.assertIn(filled("Title", "title", "Title Words"), body)
         self.assertIn(filled("Subtitle", "subject", "Subtitle Words"), body)
-        self.assertIn(meta("Version 9.8 · 31 Dec 2027"), body)
+        self.assertIn(meta("Version 9.8 · 31 December 2027"), body)
         self.assertIn('<w:pStyle w:val="Heading1NewPage"/>', body)
         self.assertIn('<w:pStyle w:val="ListBullet"/>', body)
         self.assertIn("numPr", self.style("Heading1NewPage"))
@@ -1723,7 +1812,10 @@ class TestCommandLine(Case):
 
     def test_refuses_a_blank_title_or_author(self):
         for arguments, what in (
-            (["--input", "x", "--template", "y", "--title", " "], "title"),
+            (
+                ["--input", "x", "--template", "y", "--title", " ", "--lang", "en"],
+                "title",
+            ),
             ([*self.required(), "--author", " "], "author"),
         ):
             output = command_line.usage_error(
@@ -1739,6 +1831,21 @@ class TestCommandLine(Case):
 
 
 class TestRefusals(Case):
+    def test_a_document_whose_defaults_name_another_language(self):
+        message = (
+            "the template's document defaults hold no w:lang with w:val, so the "
+            "document is not in "
+        )
+        for styles, lang in (
+            (styles_xml().replace(DEFAULTS, ""), "en-GB"),
+            (styles_xml(), "cs-CZ"),
+            (styles_xml().replace('w:val="en-GB"', 'w:bidi="en-GB"'), "en-GB"),
+        ):
+            with self.subTest(styles=styles[:200], lang=lang):
+                self.refuses(
+                    message + lang, output=output_parts(styles=styles), lang=lang
+                )
+
     def test_a_template_without_one_cover_page(self):
         one = cover_part("".join(PARAS.values()))
         other = cover_part("".join(PARAS.values()), gallery="custom1")

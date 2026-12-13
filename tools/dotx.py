@@ -17,12 +17,14 @@ import warnings
 import xml.etree.ElementTree as ET
 import zipfile
 from xml.parsers import expat
+from xml.sax.saxutils import escape
 
 import cli
 import design_colour
 import design_render
 import design_ttf
 import tinycss2
+import word_lang
 import yaml
 
 LOGO_PNG = "word/media/image1.png"
@@ -55,11 +57,19 @@ _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
+# The parts naming a template's language, each by the element whose attribute names it.
+LANGUAGE_ELEMENTS = {
+    "word/styles.xml": f"{W[1:]}lang",
+    "word/settings.xml": f"{W[1:]}themeFontLang",
+    "word/glossary/settings.xml": f"{W[1:]}themeFontLang",
+}
+DC_LANGUAGE = "http://purl.org/dc/elements/1.1/}language"
+DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "rPr")]
 
 # A template source's keys: those the build reads, taking a list or one value, then one
 # value; then those lint alone reads, of which the switches take true or false.
 LISTS = ("source", "tokens", "literal")
-SINGLES = ("design-system", "logo", "fonts")
+SINGLES = ("design-system", "logo", "fonts", "lang")
 LINT = ("check-fonts", "pandoc", "glyphs")
 SWITCHES = ("pandoc", "glyphs")
 
@@ -843,6 +853,67 @@ def merged(path: str, below: bytes, layer: bytes) -> bytes:
     return b"".join(pieces)
 
 
+def set_language(path: str, source: bytes, tag: str) -> bytes:
+    """Part ``path`` with ``tag`` in each place it names the template's language.
+
+    That is the attribute word_lang gives ``tag`` in each w:lang of word/styles.xml, as
+    pandoc sets a document's language, and in each settings part's w:themeFontLang, the
+    document defaults' w:lang and every w:themeFontLang having to hold it, since Word
+    would otherwise take a language of its own; and docProps/core.xml's dc:language,
+    where there is one.
+    """
+    slot = word_lang.attribute(tag)
+    element = LANGUAGE_ELEMENTS.get(path)
+    if element is None and path != "docProps/core.xml":
+        return source
+    spans = []
+    open_elements = []
+    named_default = False
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start_element(name: str, attributes: dict[str, str]) -> None:
+        nonlocal named_default
+        ancestors = open_elements[-3:]
+        open_elements.append(name)
+        begin = parser.CurrentByteIndex
+        end = _START_TAG.match(source, begin).end()
+        if name == DC_LANGUAGE:
+            if source.startswith(b"/>", end - 2):
+                raise BuildError(f"{path}: dc:language is empty")
+            spans.append([end, None])
+        elif name == element:
+            if f"{W[1:]}{slot}" not in attributes:
+                if path != "word/styles.xml":
+                    raise BuildError(f"{path}: a w:themeFontLang has no w:{slot}")
+                return
+            written = re.compile(rb":%b\s*=\s*([\"'])(.*?)\1" % slot.encode()).search(
+                source, begin, end
+            )
+            spans.append(list(written.span(2)))
+            named_default = named_default or ancestors == DEFAULT_LANGUAGE
+
+    def end_element(name: str) -> None:
+        open_elements.pop()
+        if name == DC_LANGUAGE:
+            spans[-1][1] = parser.CurrentByteIndex
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.Parse(source, True)
+    if path == "word/styles.xml" and not named_default:
+        raise BuildError(f"{path}: the document defaults hold no w:lang with w:{slot}")
+    if path != "word/styles.xml" and element is not None and not spans:
+        raise BuildError(f"{path}: no w:themeFontLang")
+    value = escape(tag, {'"': "&quot;", "'": "&apos;"}).encode()
+    pieces = []
+    position = 0
+    for begin, end in spans:
+        pieces += [source[position:begin], value]
+        position = end
+    pieces.append(source[position:])
+    return b"".join(pieces)
+
+
 def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
     """Each source part, by path, a later layer's replacing or merging into the last."""
     found = {}
@@ -865,15 +936,17 @@ def parts(
     literals: dict[str, frozenset[str]],
     logo: tuple[bytes, bytes] | None,
     fonts: pathlib.Path | None,
+    lang: str | None,
 ) -> dict[str, bytes]:
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
 
-    ``fonts`` is the directory of TrueType files a multiple line's face is read from.
+    ``fonts`` is the directory of TrueType files a multiple line's face is read from,
+    and ``lang`` the language tag the parts name, where given.
     """
     built = {}
     written_literals = {}
     for path, source in sources(layers).items():
-        part = source.decode()
+        part = (source if lang is None else set_language(path, source, lang)).decode()
         written_literals[path] = {c.upper() for c in literal_colours(part)}
         allowed = literals.get(path, frozenset())
         built[path] = resolve(path, part, declared, allowed, fonts).encode()
@@ -913,6 +986,7 @@ class Settings:
     source: list[pathlib.Path]
     logo: str | None
     fonts: str | None
+    lang: str | None
     literal: list[tuple[str, str]]
 
 
@@ -954,6 +1028,7 @@ def settings(path: pathlib.Path) -> Settings:
         source=[pathlib.Path(folder) for folder in keys["source"]],
         logo=keys.get("logo"),
         fonts=keys.get("fonts"),
+        lang=keys.get("lang"),
         literal=literals,
     )
 
@@ -987,7 +1062,7 @@ def build(options: Settings) -> bytes:
     fonts = None
     if options.fonts is not None:
         fonts = options.design_system / options.fonts
-    built = parts(options.source, declared, literals, logo, fonts)
+    built = parts(options.source, declared, literals, logo, fonts, options.lang)
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 

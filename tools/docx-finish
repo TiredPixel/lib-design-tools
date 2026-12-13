@@ -7,15 +7,17 @@ title block, everything in the body before the table of contents' content contro
 the document must be rendered with --toc: the cover, by default, which ends on a section
 break; the letterhead, the template's body, which a new document from the template opens
 with, so the document follows it on the same page; or, with none, nothing. It heads the
-contents Contents or, with --no-contents, leaves them out. Whatever the flags, it takes
-the inline code style, Verbatim Char, off the runs of code blocks, paragraphs in Source
-Code, and leaves out the character styles pandoc 3.1.11 writes for highlighting code,
-KeywordTok and the rest, where the template defines none of that id and nothing names
-it. The words it writes itself are English and tagged en-GB whatever the document's
-language, which pandoc makes every run's default, so a speller in that language flags
-none of them. An --input named *.dotx has its main part typed as Word requires of that
-extension. A template lacking what a step needs stops the run, since every document is
-finished from the same few parts.
+contents with pandoc's word for Contents in --lang, a language pandoc has no
+translations into stopping the run, or, with --no-contents, leaves them out. Whatever
+the flags, it takes the inline code style, Verbatim Char, off the runs of code blocks,
+paragraphs in Source Code, and leaves out the character styles pandoc 3.1.11 writes for
+highlighting code, KeywordTok and the rest, where the template defines none of that id
+and nothing names it. The words it writes and the text it fills controls and fields with
+take no language of their own, so are in --lang, which pandoc makes every run's default
+where the template's document defaults name a language, as they must. An --input named
+*.dotx has its main part typed as Word requires of that extension. A template lacking
+what a step needs stops the run, since every document is finished from the same few
+parts.
 
 What the template must hold, by step:
 
@@ -28,7 +30,9 @@ What the template must hold, by step:
   and --subtitle; each holds a text run, and one given no value goes with its paragraph,
   which must then hold no filled control's text and no section break;
 - at most one paragraph in Meta, holding no control, which becomes the version line,
-  "Version <version> · <d MMM yyyy>";
+  "<label> <version> · <date>", the label --version-label, Version by default, and the
+  date in --lang in the CLDR pattern --date-format, such as "d MMM y", by default CLDR's
+  long form, as "4 September 2026" in en-GB;
 - images by r:embed only, each with a content type in [Content_Types].xml, and no other
   relationship;
 - no footnote, endnote or comment reference.
@@ -70,11 +74,17 @@ import argparse
 import os
 import posixpath
 import re
+import subprocess
+import sys
 import warnings
 import xml.dom.minidom
 import zipfile
 
+import babel
+import babel.dates
 import cli
+import word_lang
+import yaml
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -115,24 +125,8 @@ XPATH = re.compile(
 )
 PREFIX_MAPPING = re.compile(r"xmlns:([^\s=]+)\s*=\s*(['\"])(.*?)\2")
 PLACEHOLDER_STYLE = "PlaceholderText"
-# The language of the words the finisher writes itself.
-ENGLISH = "en-GB"
-
-# Not strftime's %b, which a Czech locale writes as "zář".
-MONTHS = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-]
+# pandoc's exit status where it has no such data file.
+COULD_NOT_FIND_DATA_FILE = 97
 
 CHAPTER = "Heading1"
 CHAPTER_NEW_PAGE = "Heading1NewPage"
@@ -261,26 +255,25 @@ def run(like, value):
     return r
 
 
-def write_english(p, value):
-    """`p`'s runs replaced by one of `value`, tagged as ENGLISH."""
+def write_line(p, value):
+    """`p`'s runs replaced by one of `value`, in the document's language."""
     clear_paragraph(p)
-    r = run(p, value)
-    rpr = make(p, "rPr")
-    lang = make(p, "lang")
-    # An attribute without a prefix is in no namespace, so w:val takes the prefix the
-    # paragraph's style names it by, which the elements lack in a part taking
-    # WordprocessingML as its default namespace.
-    prefix = child(child(p, "pPr"), "pStyle").getAttributeNodeNS(W, "val").prefix
-    lang.setAttributeNS(W, f"{prefix}:val", ENGLISH)
-    rpr.appendChild(lang)
-    r.insertBefore(rpr, r.firstChild)
-    p.appendChild(r)
+    p.appendChild(run(p, value))
 
 
 def show(texts, value):
+    """`value` in the first of `texts`, the rest emptied.
+
+    Each run holding one loses any w:lang of its own, since the text is the document's,
+    in its language rather than the template's.
+    """
     set_text(texts[0], value)
     for t in texts[1:]:
         set_text(t, "")
+    for t in texts:
+        for rpr in children(t.parentNode, "rPr"):
+            for lang in children(rpr, "lang"):
+                rpr.removeChild(lang)
 
 
 def clear_paragraph(p):
@@ -451,13 +444,16 @@ def content_type(types, name):
     return default_type(types, posixpath.splitext(name)[1].removeprefix("."))
 
 
-def format_date(iso):
-    """`2026-09-24` as `24 Sep 2026`, and "" as "".
+def format_date(iso, lang, pattern="long"):
+    """`2026-09-04` in the CLDR date `pattern` in `lang`, and "" as "".
 
-    Any other form raises ValueError, even one datetime.date.fromisoformat takes.
+    By default CLDR's long form, 4 September 2026 in en-GB. Any other form of `iso`
+    raises ValueError, even one datetime.date.fromisoformat takes.
     """
     d = cli.date(iso)
-    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d else ""
+    if d is None:
+        return ""
+    return babel.dates.format_date(d, pattern, locale=babel.Locale.parse(lang, sep="-"))
 
 
 def nonblank(what):
@@ -469,10 +465,10 @@ def nonblank(what):
     return check
 
 
-def version_line(version, date):
-    return " · ".join(
-        x for x in (f"Version {version}" if version else "", format_date(date)) if x
-    )
+def version_line(label, version, date):
+    """The version after its label, then the date as written, each where given."""
+    shown = " ".join(x for x in (label, version) if x) if version else ""
+    return " · ".join(x for x in (shown, date) if x)
 
 
 def cover_body(glossary):
@@ -637,7 +633,7 @@ def fill_version_line(body, line, opening):
     for meta in metas:
         if any(is_element(e, "sdt") for e in walk(meta)):
             fail(f"template's {opening} Meta paragraph holds a content control")
-        write_english(meta, line)
+        write_line(meta, line)
 
 
 def check_relationships(body, rels, opening):
@@ -822,12 +818,82 @@ def place_opening(out, template, source, body, rels, opening, stories, toc):
     declare(doc.documentElement, needed, ignorable, opening)
 
 
-def head_contents(toc):
-    """pandoc's contents heading, the first paragraph in `toc`, as Contents.
+def canonical(tag):
+    """`tag` in the case pandoc writes it, as zh-Hans-CN for zh-hans-cn.
+
+    The language and variants lower case, a script title case, a region upper case.
+    """
+    language, *rest = tag.split("-")
+    return "-".join(
+        [
+            language.lower(),
+            *(
+                s.title()
+                if len(s) == 4 and s.isalpha()
+                else s.upper()
+                if len(s) == 2 or (len(s) == 3 and s.isdigit())
+                else s.lower()
+                for s in rest
+            ),
+        ]
+    )
+
+
+def contents_word(lang):
+    """pandoc's word for Contents in `lang`, by the whole tag, else its language alone.
+
+    pandoc looks its own translations up so, and has none for some languages. Only the
+    word's line is read as YAML, since pandoc 3.1.11's ko.yaml and is.yaml each hold a
+    line, To's, that PyYAML refuses.
+    """
+    tag = canonical(lang)
+    for name in dict.fromkeys((tag, tag.partition("-")[0])):
+        found = subprocess.run(
+            ["pandoc", f"--print-default-data-file=translations/{name}.yaml"],
+            capture_output=True,
+            check=False,
+        )
+        if found.returncode == COULD_NOT_FIND_DATA_FILE:
+            continue
+        if found.returncode:
+            sys.stderr.buffer.write(found.stderr)
+            sys.exit(found.returncode)
+        [line] = [
+            line
+            for line in found.stdout.decode().splitlines()
+            if line.startswith("Contents:")
+        ]
+        return yaml.safe_load(line)["Contents"]
+    return fail(f"pandoc has no translations into {lang}, so no word for Contents")
+
+
+def head_contents(toc, word):
+    """pandoc's contents heading, the first paragraph in `toc`, as `word`.
 
     pandoc gives it whatever style id the template names TOC Heading.
     """
-    write_english(child(child(toc, "sdtContent"), "p"), "Contents")
+    write_line(child(child(toc, "sdtContent"), "p"), word)
+
+
+def check_language(styles, lang):
+    """Stop unless the document defaults name `lang`, as every word written takes it.
+
+    pandoc names it in the attribute word_lang gives, only where the template's defaults
+    already hold that attribute.
+    """
+    slot = word_lang.attribute(lang)
+    named = [
+        lang_element.getAttributeNS(W, slot).lower()
+        for defaults in children(styles.documentElement, "docDefaults")
+        for rpr_default in children(defaults, "rPrDefault")
+        for rpr in children(rpr_default, "rPr")
+        for lang_element in children(rpr, "lang")
+    ]
+    if lang.lower() not in named:
+        fail(
+            f"the template's document defaults hold no w:lang with w:{slot}, so the "
+            f"document is not in {lang}"
+        )
 
 
 def carry_images(out, template, source, body, rels, stem):
@@ -1523,12 +1589,15 @@ def fill_field(nodes, sep, end, value, what):
 
 def finish(a):
     """The DOCX `a.input` finished as the parsed command line `a` asks."""
-    line = version_line(a.version, a.date)
     template = Package(a.template)
     out = Package(a.input)
 
     values = {"category": a.category, "title": a.title, "subject": a.subtitle}
     if a.opening in OPENINGS:
+        # Only with an opening, which may show the date, so a language CLDR cannot date
+        # stops no other run.
+        date = format_date(a.date, a.lang, a.date_format)
+        line = version_line(a.version_label, a.version, date)
         source, take = OPENINGS[a.opening]
         body = take(template)
         rels = fill_opening(template, source, body, values, line, a.opening)
@@ -1537,6 +1606,7 @@ def finish(a):
     # The parts holding pandoc's text, before the opening joins it.
     written = [n for n in stories if PANDOC_STORY.fullmatch(n)]
     styles = out.part(STYLES)
+    check_language(styles, a.lang)
     plain_code_blocks(out, written, styles)
     if a.list_styles:
         restyle_lists(out, written, styles, out.part(NUMBERING))
@@ -1545,7 +1615,7 @@ def finish(a):
     if a.opening in OPENINGS:
         place_opening(out, template, source, body, rels, a.opening, stories, toc)
     if a.contents:
-        head_contents(toc)
+        head_contents(toc, contents_word(a.lang))
     else:
         toc.parentNode.removeChild(toc)
 
@@ -1600,8 +1670,11 @@ def main(argv=None):
     ap.add_argument("--category", default="")
     ap.add_argument("--title", required=True, type=nonblank("title"))
     ap.add_argument("--subtitle", default="")
+    ap.add_argument("--lang", required=True, type=nonblank("language"))
     ap.add_argument("--version", default="")
+    ap.add_argument("--version-label", default="Version")
     ap.add_argument("--date", default="", type=cli.date_argument)
+    ap.add_argument("--date-format", default="long")
     ap.add_argument("--opening", default="cover", choices=[*OPENINGS, "none"])
     ap.add_argument("--no-contents", dest="contents", action="store_false")
     ap.add_argument("--number-headings", action="store_true")

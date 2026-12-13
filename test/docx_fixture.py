@@ -193,8 +193,18 @@ STYLES = {
 }
 
 
+# The document defaults, naming the document's language, as pandoc writes them.
+DEFAULTS = (
+    '<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-GB"/></w:rPr>'
+    "</w:rPrDefault></w:docDefaults>"
+)
+
+
 def styles_xml(**styles: str) -> str:
-    return f"<w:styles {NAMESPACES}>{''.join({**STYLES, **styles}.values())}</w:styles>"
+    return (
+        f"<w:styles {NAMESPACES}>{DEFAULTS}"
+        f"{''.join({**STYLES, **styles}.values())}</w:styles>"
+    )
 
 
 def lvl(n: int, style: str) -> str:

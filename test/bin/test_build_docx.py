@@ -692,7 +692,7 @@ class EndToEndTest(Repository):
                 ("Title", "Guide"),
                 ("Subtitle", "A worked example"),
                 (None, ""),
-                ("Meta", "Version 1.2 · 4 Sep 2026"),
+                ("Meta", "Version 1.2 · 4 September 2026"),
                 (None, ""),
             ],
         )
@@ -885,19 +885,20 @@ class EndToEndTest(Repository):
         self.assertIn(("Title", "*Draft* _Guide_"), self.cover(path))
         self.assertIn("*Draft* _Guide_", self.text(header))
 
-    def test_tags_the_finisher_s_own_words_as_english(self):
-        """In a French document, whose every run pandoc makes French by default."""
+    def test_writes_the_finisher_s_own_words_in_the_document_s_language(self):
+        """Untagged, so in the language pandoc makes every run's default."""
         self.write(
-            "docs/Example-Guide.yml", "category: Example\ntitle: Guide\nlang: fr\n"
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: cs-CZ\nversion-label: Verze\n",
         )
         path = self.render(*VERSION)
         with zipfile.ZipFile(path) as z:
             body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+            styles = ET.fromstring(z.read("word/styles.xml"))
             custom = z.read("docProps/custom.xml").decode()
         own = {
             self.style(p): [
-                (self.text(r), r.find(f"{W}rPr/{W}lang").get(f"{W}val"))
-                for r in p.iter(f"{W}r")
+                (self.text(r), r.find(f"{W}rPr/{W}lang")) for r in p.iter(f"{W}r")
             ]
             for p in body.iter(f"{W}p")
             if self.style(p) in {"Meta", "TOCHeading"}
@@ -905,10 +906,12 @@ class EndToEndTest(Repository):
         self.assertEqual(
             own,
             {
-                "Meta": [("Version 1.2 · 4 Sep 2026", "en-GB")],
-                "TOCHeading": [("Contents", "en-GB")],
+                "Meta": [("Verze 1.2 · 4. září 2026", None)],
+                "TOCHeading": [("Obsah", None)],
             },
         )
+        default = styles.find(f"{W}docDefaults/{W}rPrDefault/{W}rPr/{W}lang")
+        self.assertEqual(default.get(f"{W}val"), "cs-CZ")
         self.assertNotIn("toc-title", custom)
 
     def test_renders_the_same_bytes_from_the_same_version_and_date(self):
