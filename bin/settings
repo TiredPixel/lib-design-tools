@@ -130,7 +130,8 @@ docx_templates() (
 )
 
 # What glyph-check reads for template source $1: the *.xml in its source
-# folders, and the *.md at the top of each document root that exists.
+# folders, and the documents and translations, *.md and */*.md, in each document
+# root that exists, each with its sidecar, whose text the cover shows.
 template_glyph_files() (
     local -a folders
     local folder root file
@@ -145,8 +146,9 @@ template_glyph_files() (
     done
     # shellcheck disable=SC2086 # Split and globbed, as make passes patterns.
     for root in $DOCX_ROOTS; do
-        for file in "$root"/*.md; do
+        for file in "$root"/*.md "$root"/*/*.md; do
             printf '%s\0' "$file"
+            [ ! -e "${file%.md}.yml" ] || printf '%s\0' "${file%.md}.yml"
         done
     done
 )

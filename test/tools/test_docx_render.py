@@ -59,6 +59,7 @@ for arg; do
     fi
 done
 {write}cat > "{record}/pandoc.$n.json"
+pwd -P > "{record}/pandoc.$n.cwd"
 printf '%s' "${{SOURCE_DATE_EPOCH-}}" > "{record}/pandoc.$n.epoch"
 while [ $# -gt 0 ]; do
     case $1 in
@@ -247,6 +248,11 @@ class Case(temp_tree.TempTreeTestCase):
         text = (self.record / f"pandoc.{call}.json").read_text(encoding="utf-8")
         return json.loads(text)["blocks"]
 
+    def folder(self, call=0):
+        """The folder the writing pandoc ran in, from the repository."""
+        cwd = (self.record / f"pandoc.{call}.cwd").read_text(encoding="utf-8")
+        return os.path.relpath(cwd.removesuffix("\n"), self.repo.resolve())
+
     def defaults(self, call=0):
         """The metadata of the defaults file pandoc was handed."""
         text = (self.record / f"pandoc.{call}.defaults").read_text(encoding="utf-8")
@@ -374,7 +380,8 @@ class TestNamed(Case):
         [read] = self.calls("read")
         self.assertEqual(read[-1], src)
         [call] = self.calls("pandoc")
-        self.assertIn("--resource-path=.:engine/docs", call)
+        self.assertIn("--resource-path=.", call)
+        self.assertEqual(self.folder(), "engine/docs")
         self.assertEqual(len(self.calls("finish")), 1)
         self.assertEqual(self.out(), ["Manual.docx"])
 
@@ -636,6 +643,197 @@ class TestSidecar(Case):
             result.stderr, self.wrote("Example-Engine-User-Manual") + self.built(1)
         )
 
+    def test_renders_a_translation_in_its_source_folder_after_each_source(self):
+        self.document("docs", title="Guide")
+        self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
+        self.document("docs", title="Handbook")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                0,
+                self.wrote("Guide")
+                + self.wrote("Guide.cs-CZ")
+                + self.wrote("Handbook")
+                + self.built(3),
+            ),
+        )
+        self.assertEqual(
+            self.out(), ["Guide.cs-CZ.docx", "Guide.docx", "Handbook.docx"]
+        )
+
+    def test_resolves_a_translation_s_links_in_its_own_folder(self):
+        self.document("docs", title="Guide")
+        src = self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
+        link = {"t": "Link", "c": [["", [], []], [WORD], ["figure.png", ""]]}
+        self.read({"t": "Para", "c": [link]})
+        self.write("repo/docs/figure.png", "")
+        result = self.docx("Guide/cs-CZ")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (1, f"docx-render: {src}: a link to figure.png, which does not exist\n"),
+        )
+        self.write("repo/docs/Guide/figure.png", "")
+        result = self.docx("Guide/cs-CZ")
+        self.assertEqual(
+            (result.returncode, result.stderr), (0, self.wrote("Guide.cs-CZ"))
+        )
+        self.assertEqual(self.folder(), "docs/Guide")
+
+    def test_runs_pandoc_in_a_folder_whose_name_holds_a_colon(self):
+        """As pandoc would split a resource path naming it."""
+        self.document("docs", title="'Setup: Basics'", name="Setup:-Basics")
+        self.document("docs", title="Nastavení", lang="cs", name="Setup:-Basics/cs")
+        result = self.docx("Setup:-Basics/cs")
+        self.assertEqual(
+            (result.returncode, result.stderr), (0, self.wrote("Setup:-Basics.cs"))
+        )
+        self.assertEqual(self.folder(), "docs/Setup:-Basics")
+
+    def test_refuses_a_name_other_than_a_document_s_or_a_translation_s(self):
+        for name in (
+            "Guide/cs/sk",
+            "./Guide",
+            "../Guide",
+            "Guide/..",
+            "Guide//cs",
+            "/Guide",
+        ):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.assert_usage(self.docx(name)),
+                    f"argument NAME: {name}: not a document's name, as Guide, or a "
+                    "translation's, as Guide/cs-CZ",
+                )
+
+    def test_refuses_a_translation_into_its_source_s_language(self):
+        """Whether the source's sidecar or --lang gives it, and whatever its case."""
+        for source_lang, args in (("cs", ()), (None, ("--lang", "cs")), ("CS", ())):
+            with self.subTest(source_lang=source_lang, args=args):
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.document("docs", title="Guide", lang=source_lang)
+                src = self.document(
+                    "docs", title="Průvodce", lang="cs", name="Guide/cs"
+                )
+                result = self.docx(*args)
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (
+                        1,
+                        self.wrote("Guide")
+                        + (
+                            f"docx-render: {src}: a translation into cs, the "
+                            "language of docs/Guide.md\n"
+                        ),
+                    ),
+                )
+
+    def test_refuses_a_translation_in_a_folder_that_is_no_document_s(self):
+        self.document("docs", title="Guide")
+        self.document("docs", title="Průvodce", lang="cs", name="Other/cs")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: docs/Other/cs.md: a translation in docs/Other/, "
+                    "which is no document's folder\n"
+                ),
+            ),
+        )
+        self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_a_translation_selected_alone_with_no_source(self):
+        self.document("docs", title="Průvodce", lang="cs", name="Other/cs")
+        result = self.docx("Other/cs")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: docs/Other/cs.md: a translation in docs/Other/, "
+                    "which is no document's folder\n"
+                ),
+            ),
+        )
+
+    def test_refuses_a_translation_not_named_after_its_lang(self):
+        self.document("docs", title="Guide")
+        self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs")
+        result = self.docx("Guide/cs")
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                (
+                    "docx-render: name mismatch: docs/Guide/cs.md declares lang "
+                    "cs-CZ, so it must be named Guide/cs-CZ.md\n"
+                ),
+            ),
+        )
+
+    def test_refuses_a_base_and_a_translation_rendering_to_one_name(self):
+        self.document("docs", title="Guide")
+        self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
+        self.document("docs", title="Guide.cs-CZ")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                1,
+                self.wrote("Guide.cs-CZ")
+                + self.wrote("Guide")
+                + (
+                    "docx-render: name collision: docs/Guide/cs-CZ.md builds "
+                    "Guide.cs-CZ.docx and docs/Guide.cs-CZ.md builds "
+                    "Guide.cs-CZ.docx\n"
+                ),
+            ),
+        )
+
+    def test_names_a_translation_only_after_a_well_formed_language_tag(self):
+        """By RFC 5646's grammar, whatever its case, and in ASCII alone."""
+        for lang, formed in {
+            "en": True,
+            "eng": True,
+            "zh-min-nan": True,
+            "sr-Latn-RS": True,
+            "es-419": True,
+            "DE-ch-1996": True,
+            "en-a-bb-x-y": True,
+            "x-private": True,
+            "i-klingon": True,
+            "en-GB-oed": True,
+            "sgn-BE-FR": True,
+            "Abcdefgh": True,
+            "Abcdefghi": False,
+            "10": False,
+            "e": False,
+            "en-": False,
+            "\u212aa": False,
+        }.items():
+            with self.subTest(lang):
+                shutil.rmtree(self.repo / "docs", ignore_errors=True)
+                self.document("docs", title="Guide", lang="fr")
+                self.document("docs", title="Guide", lang=lang, name=f"Guide/{lang}")
+                result = self.docx(f"Guide/{lang}")
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (
+                        (0, self.wrote(f"Guide.{lang}"))
+                        if formed
+                        else (
+                            1,
+                            (
+                                f"docx-render: docs/Guide/{lang}.yml: lang: {lang}, "
+                                "not a well-formed language tag, which a "
+                                "translation is named after\n"
+                            ),
+                        )
+                    ),
+                )
+
 
 class TestTemplates(Case):
     """Each --template, and the sidecar's template, which picks one by name."""
@@ -648,8 +846,8 @@ class TestTemplates(Case):
         self.assertEqual(
             [call[3] for call in self.calls("pandoc")],
             [
-                "--reference-doc=lib/house/dist/House.dotx",
-                "--reference-doc=Template.dotx",
+                f"--reference-doc={self.repo.resolve()}/lib/house/dist/House.dotx",
+                f"--reference-doc={self.repo.resolve()}/Template.dotx",
             ],
         )
         self.assertEqual(
@@ -964,8 +1162,8 @@ class TestCalls(Case):
                 "--fail-if-warnings",
                 "--from=json",
                 "--to=docx",
-                "--reference-doc=Template.dotx",
-                "--resource-path=.:docs",
+                f"--reference-doc={self.repo.resolve()}/Template.dotx",
+                "--resource-path=.",
                 "--toc",
                 "--toc-depth=2",
                 "-o",

@@ -51,22 +51,23 @@ git submodule update --init --recursive lib/design-tools
 
 ### The default layout
 
-| Path                            | Holds                                                                           | Read by                                                                    |
-| ------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `src/`                          | pages, design files and assets; `src/index.html`, the page `make preview` opens | lint, `make preview`                                                       |
-| `src/NAME.dotx.yml`             | a Word template's source                                                        | `make dotx`, writing `dist/NAME.dotx`; lint                                |
-| `src/palette/palette.yml`       | a palette                                                                       | lint and `make format`, writing `palette.json` and `palette.css` beside it |
-| `src/fonts/families.toml`       | vendored fonts                                                                  | `make upgrade-fonts`, run by `make upgrade`                                |
-| `docs/NAME.md`, `docs/NAME.yml` | a document and its sidecar                                                      | `make test`'s draft render; `make docx`, writing `dist/NAME.docx`          |
-| `test/`                         | pytest tests                                                                    | `make test`                                                                |
-| `lib/` and every submodule      | others' files                                                                   | nothing: never checked or formatted                                        |
+| Path                                      | Holds                                                                           | Read by                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `src/`                                    | pages, design files and assets; `src/index.html`, the page `make preview` opens | lint, `make preview`                                                       |
+| `src/NAME.dotx.yml`                       | a Word template's source                                                        | `make dotx`, writing `dist/NAME.dotx`; lint                                |
+| `src/palette/palette.yml`                 | a palette                                                                       | lint and `make format`, writing `palette.json` and `palette.css` beside it |
+| `src/fonts/families.toml`                 | vendored fonts                                                                  | `make upgrade-fonts`, run by `make upgrade`                                |
+| `docs/NAME.md`, `docs/NAME.yml`           | a document and its sidecar                                                      | `make test`'s draft render; `make docx`, writing `dist/NAME.docx`          |
+| `docs/NAME/LANG.md`, `docs/NAME/LANG.yml` | a translation of `docs/NAME.md` and its sidecar                                 | `make test`'s draft render; `make docx`, writing `dist/NAME.LANG.docx`     |
+| `test/`                                   | pytest tests                                                                    | `make test`                                                                |
+| `lib/` and every submodule                | others' files                                                                   | nothing: never checked or formatted                                        |
 
 Built templates are committed, since lint, the gate and `make docx` read them from the tree and CI never builds them; rendered documents may be.
 
 Two sidecars carry what differs per template and per document, each key failing the run where it is unknown:
 
 - a template source, `src/NAME.dotx.yml`: the design system, tokens, part folders, logo, embedded and checked fonts, literal colours, and whether documents render against it and its glyphs are checked (*Building a Word template*)
-- a document's sidecar, `ROOT/NAME.yml`: its title, language, category, subtitle, author, version label, date format, template, kind, opening, contents and render options, each winning over the repository's `docx_render_args` (*Rendering Markdown to DOCX*).
+- a document's sidecar, `ROOT/NAME.yml`, or a translation's, `ROOT/NAME/LANG.yml`: its title, language, category, subtitle, author, version label, date format, template, kind, opening, contents and render options, each winning over the repository's `docx_render_args` (*Rendering Markdown to DOCX*).
 
 ### The image and its services
 
@@ -230,7 +231,7 @@ lib-shell-common's other sets, such as `yaml_unsorted`, `yaml_lint`, `json_order
 The design passes, run by lib-shell-common's `lint_extra` and `format_extra` hooks through `design_lint` and `design_format`:
 
 - **The palette,** where `$palette` exists: `make format` runs `tools/palette-generate` after every other pass, and `make lint` runs it with `--check` (*Generating a palette*).
-- **Each template source** `DOTX_SOURCES` matches, `src/NAME.dotx.yml` by default (*Building a Word template*): `tools/ooxml-check --fonts DESIGN_SYSTEM/CHECK_FONTS DOTX_OUT/NAME.dotx`, with `--pandoc` unless the source sets `pandoc: false`, then, unless it sets `glyphs: false`, `tools/glyph-check --fonts DESIGN_SYSTEM/CHECK_FONTS` over the `*.xml` in its `source` folders and the `*.md` at the top of each document root. `ooxml-check` checks a template's parts against each other, as its docstring gives, and reports a list id defined twice; `--pandoc` also checks for the style ids pandoc's DOCX writer reads, and `--fonts DIR` that each face a style names is one a TrueType file in `DIR` names. `glyph-check` fails where a face in `DIR` lacks a character the files use.
+- **Each template source** `DOTX_SOURCES` matches, `src/NAME.dotx.yml` by default (*Building a Word template*): `tools/ooxml-check --fonts DESIGN_SYSTEM/CHECK_FONTS DOTX_OUT/NAME.dotx`, with `--pandoc` unless the source sets `pandoc: false`, then, unless it sets `glyphs: false`, `tools/glyph-check --fonts DESIGN_SYSTEM/CHECK_FONTS` over the `*.xml` in its `source` folders and each document and translation in the document roots, with its sidecar, read whole. `ooxml-check` checks a template's parts against each other, as its docstring gives, and reports a list id defined twice; `--pandoc` also checks for the style ids pandoc's DOCX writer reads, and `--fonts DIR` that each face a style names is one a TrueType file in `DIR` names. `glyph-check` fails where a face in `DIR` lacks a character the files use.
 
 A run that bypasses make, such as a plain `docker compose run`, has no `DOCX_ROOTS`, `DOTX_OUT` or `DOTX_SOURCES` and stops where one is read. A `bin/settings` that still defines a setting of a release with links stops every run, naming it (*Migrating from a release with links*).
 
@@ -297,7 +298,7 @@ Every entry is dated at `docProps/core.xml`'s `dcterms:modified`, which must be 
 
 ## Rendering Markdown to DOCX
 
-`make docx` renders every document in the document roots against a Word template, through `tools/docx-render` in the image, and puts the set in `DOCX_OUT`. A document is `ROOT/NAME.md`, with its images under `ROOT/NAME/` and its sidecar `ROOT/NAME.yml`. Every `*.md` at the top of a root is a document, so a root holds no `README.md`. `NAME` is the sidecar's `category`, where it has one, and `title`, each space a hyphen, so `category: Example` and `title: User Guide` make `Example-User-Guide.md`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the render, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged, and `tools/docx-finish`'s what the template must hold for each opening and flag.
+`make docx` renders every document in the document roots against a Word template, through `tools/docx-render` in the image, and puts the set in `DOCX_OUT`. A document is `ROOT/NAME.md`, with its images under `ROOT/NAME/` and its sidecar `ROOT/NAME.yml`. Every `*.md` at the top of a root is a document, so a root holds no `README.md`. `NAME` is the sidecar's `category`, where it has one, and `title`, each space a hyphen, so `category: Example` and `title: User Guide` make `Example-User-Guide.md`. A translation of it is `ROOT/NAME/LANG.md`, beside its images, with its sidecar `ROOT/NAME/LANG.yml`, whose `lang` is `LANG`, a well-formed IETF language tag by RFC 5646's grammar, and whose `title` is in its own language: `Example-User-Guide/cs-CZ.md` with `lang: cs-CZ` translates `Example-User-Guide.md` and renders to `Example-User-Guide.cs-CZ.docx`. Any other `*.md` in a folder at the top of a root fails the render, as does a translation into its source's own `lang`. A document's links and images are relative to its own folder, as GitHub shows them, so a translation links its images as `figure.png` where its source links `Example-User-Guide/figure.png`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the render, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged, and `tools/docx-finish`'s what the template must hold for each opening and flag.
 
 ```yaml
 category: Example
@@ -345,7 +346,7 @@ docx_templates() {
 
 ### Choosing the roots
 
-`DOCX_ROOTS`, `docs` by default, names the roots in the `Makefile`, each word a folder from the root, a glob expanded in order. Documents come from each in turn; a glob matching nothing, a listed folder that is missing, two documents of one name and a run finding no document at all stop the render, though one empty root among others passes. `make docx`, `make lint` and `make test` read the roots from the image's copy of the tree, which each rebuilds first:
+`DOCX_ROOTS`, `docs` by default, names the roots in the `Makefile`, each word a folder from the root, a glob expanded in order. Documents come from each in turn; a glob matching nothing, a listed folder that is missing, two documents rendering to one name and a run finding no document at all stop the render, though one empty root among others passes. `make docx`, `make lint` and `make test` read the roots from the image's copy of the tree, which each rebuilds first:
 
 ```make
 include lib/design-tools/common.mk

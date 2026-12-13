@@ -953,7 +953,9 @@ class EndToEndTest(Repository):
     def test_refuses_a_git_lfs_pointer_embedded_from_elsewhere(self):
         """An image outside <root>/<name>/, which only the rendered DOCX shows."""
         self.write("shared/shot.png", docx_fixture.LFS)
-        self.write("docs/Example-Guide.md", DOCUMENT + "\n![A shot](shared/shot.png)\n")
+        self.write(
+            "docs/Example-Guide.md", DOCUMENT + "\n![A shot](../shared/shot.png)\n"
+        )
         result = self.build(*VERSION)
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         # Named as pandoc names the media it embeds, which is pandoc's to choose.
@@ -963,6 +965,17 @@ class EndToEndTest(Repository):
             r"git-lfs pointer, not the image; run git lfs pull in the repository "
             r"that owns it\n\Z",
         )
+
+    def test_refuses_an_image_written_from_the_repository_s_root(self):
+        """As GitHub would show it broken: paths are relative to the document."""
+        self.write("docs/images/shot.png", docx_fixture.png())
+        self.write(
+            "docs/Example-Guide.md", DOCUMENT + "\n![A shot](docs/images/shot.png)\n"
+        )
+        result = self.build(*VERSION)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertIn("docs/images/shot.png", result.stderr.decode())
 
     def test_refuses_raw_html(self):
         """An HTML block run on to its text, which the DOCX writer drops whole."""
