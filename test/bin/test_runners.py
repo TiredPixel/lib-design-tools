@@ -174,12 +174,13 @@ class DesignPassTest(Repository):
         self.write("src/word__document.xml", "<a/>\n")
         self.write("docs/A.md", "a\n")
         self.write("docs/A/cs.md", "a\n")
+        self.write("docs/A/cs.yml", "title: a\n")
         self.write("alpha/x/docs/B.md", "b\n")
         self.write("alpha/x/docs/B/sub/C.md", "c\n")
         result = self.run_bin("lint", DOCX_ROOTS="docs alpha/*/docs gone")
         self.assertFails(result, "ooxml-check: dist/House.dotx: No such file")
         self.assertIn("ooxml-check: design/f: No such file", result.stderr)
-        self.assertIn("lint: checking the glyphs of 4 file(s) for House", result.stderr)
+        self.assertIn("lint: checking the glyphs of 5 file(s) for House", result.stderr)
         self.assertIn(
             "glyph-check: error: --fonts design/f holds no .ttf", result.stderr
         )
