@@ -127,6 +127,37 @@ class Template(temp_tree.TempTreeTestCase):
             self.build(layers, **keys)
         self.assertIn(message, str(refusal.exception))
 
+    def languages(self):
+        """Parts naming en-GB as Word writes them, and a style's own en-US."""
+        self.write(
+            "src/word__styles.xml",
+            PARTS["word__styles.xml"]
+            .replace(
+                '<w:sz w:val="22"/>',
+                '<w:sz w:val="22"/><w:lang w:val="en-GB" w:eastAsia="en-GB" '
+                'w:bidi="ar-SA"/>',
+            )
+            .replace('<w:sz w:val="40"/>', '<w:sz w:val="40"/><w:lang w:val="en-US"/>'),
+        )
+        settings = (
+            f'<w:settings {W}><w:themeFontLang w:val="en-GB" w:eastAsia="ja-JP" '
+            'w:bidi="ar-SA"/></w:settings>'
+        )
+        self.write("src/word__settings.xml", settings)
+        self.write("src/word__glossary__settings.xml", settings)
+        self.write(
+            "src/docProps__core.xml",
+            PARTS["docProps__core.xml"]
+            .replace(
+                "<dcterms:modified>",
+                "<dc:language>en-GB</dc:language><dcterms:modified>",
+            )
+            .replace(
+                'xmlns:cp="urn:cp"',
+                'xmlns:cp="urn:cp" xmlns:dc="http://purl.org/dc/elements/1.1/"',
+            ),
+        )
+
 
 class BuildTest(Template):
     def test_resolves_colour_and_spacing_tokens(self):
@@ -394,6 +425,45 @@ class BuildTest(Template):
             f"<w:numbering {W}>{lists(1)}</w:numbering>",
         )
 
+    def test_names_the_language_in_its_slot(self):
+        self.languages()
+        for tag, slot, names in (
+            ("cs-CZ", "val", ('w:val="cs-CZ"', 'w:eastAsia="en-GB"', 'w:bidi="ar-SA"')),
+            ("he-IL", "bidi", ('w:val="en-GB"', 'w:bidi="he-IL"')),
+            ("zh-CN", "eastAsia", ('w:val="en-GB"', 'w:eastAsia="zh-CN"')),
+        ):
+            with self.subTest(tag=tag):
+                archive = self.built(lang=tag)
+                for path in ("word/styles.xml", "word/glossary/styles.xml"):
+                    styles = self.part(archive, path)
+                    for name in names:
+                        self.assertIn(name, styles)
+                    # Each style's own too, as pandoc sets a document's.
+                    expected = tag if slot == "val" else "en-US"
+                    self.assertIn(f'<w:lang w:val="{expected}"/>', styles)
+                for path in ("word/settings.xml", "word/glossary/settings.xml"):
+                    self.assertIn(f'w:{slot}="{tag}"', self.part(archive, path))
+                self.assertIn(
+                    f"<dc:language>{tag}</dc:language>",
+                    self.part(archive, "docProps/core.xml"),
+                )
+
+    def test_adds_no_language_the_core_properties_lack(self):
+        self.languages()
+        self.write("src/docProps__core.xml", PARTS["docProps__core.xml"])
+        archive = self.built(lang="cs-CZ")
+        self.assertEqual(
+            self.part(archive, "docProps/core.xml"), PARTS["docProps__core.xml"]
+        )
+
+    def test_names_the_language_a_variant_gives_its_base(self):
+        self.languages()
+        self.write("cs/word__document.xml", PARTS["word__document.xml"])
+        base = self.built()
+        variant = self.built(layers=("src", "cs"), lang="cs-CZ")
+        self.assertIn('w:val="en-GB"', self.part(base, "word/styles.xml"))
+        self.assertIn('w:val="cs-CZ"', self.part(variant, "word/styles.xml"))
+
     def test_an_exempt_literal_passes(self):
         self.write(
             "src/word__document.xml",
@@ -421,6 +491,69 @@ class RefusalTest(Template):
             "word/styles.xml: a layer's root declares xmlns other than the root below",
             layers=("src", "layer"),
         )
+
+    def test_a_layer_holding_more_than_it_may_add(self):
+        for part, inner, held, adds in (
+            (
+                "word__styles.xml",
+                '<w:docDefaults/><w:style w:styleId="A"/><w:latentStyles/>',
+                "w:docDefaults, w:latentStyles",
+                "w:style",
+            ),
+            (
+                "word__numbering.xml",
+                f'{lists(2)}<w:numIdMacAtCleanup w:val="2"/>',
+                "w:numIdMacAtCleanup",
+                "w:abstractNum, w:num",
+            ),
+        ):
+            root = "w:styles" if part == "word__styles.xml" else "w:numbering"
+            with self.subTest(part=part):
+                self.write(f"layer/{part}", f"<{root} {W}>{inner}</{root}>")
+                self.assertRefused(
+                    f"{dotx.part_name(part)}: a layer's root holds {held}, where a "
+                    f"layer adds only {adds}",
+                    layers=("src", "layer"),
+                )
+                (self.root / "layer" / part).unlink()
+
+    def test_a_language_with_nowhere_to_go(self):
+        self.languages()
+        styles = PARTS["word__styles.xml"]
+        for part, text, message in (
+            (
+                "word__styles.xml",
+                styles,
+                "word/styles.xml: the document defaults hold no w:lang with w:val",
+            ),
+            (
+                "word__styles.xml",
+                styles.replace('<w:sz w:val="22"/>', '<w:lang w:bidi="ar-SA"/>'),
+                "word/styles.xml: the document defaults hold no w:lang with w:val",
+            ),
+            (
+                "word__settings.xml",
+                f"<w:settings {W}/>",
+                "word/settings.xml: no w:themeFontLang",
+            ),
+            (
+                "word__glossary__settings.xml",
+                f'<w:settings {W}><w:themeFontLang w:eastAsia="ja-JP"/></w:settings>',
+                "word/glossary/settings.xml: a w:themeFontLang has no w:val",
+            ),
+            (
+                "docProps__core.xml",
+                (self.root / "src" / "docProps__core.xml")
+                .read_text(encoding="utf-8")
+                .replace("<dc:language>en-GB</dc:language>", "<dc:language/>"),
+                "docProps/core.xml: dc:language is empty",
+            ),
+        ):
+            with self.subTest(message=message):
+                kept = (self.root / "src" / part).read_text(encoding="utf-8")
+                self.write(f"src/{part}", text)
+                self.assertRefused(message, lang="cs-CZ")
+                self.write(f"src/{part}", kept)
 
     def test_a_colour_literal(self):
         self.write(
@@ -784,6 +917,7 @@ class SettingsTest(Template):
                 "logo: logo.svg\n"
                 "fonts: fonts\n"
                 "literal: [word/document.xml=abcdef]\n"
+                "lang: cs-CZ\n"
                 "check-fonts: fonts/check\n"
                 "pandoc: false\n"
                 "glyphs: true\n"
@@ -794,6 +928,7 @@ class SettingsTest(Template):
                 source=[pathlib.Path("src/base"), pathlib.Path("src/2024")],
                 logo="logo.svg",
                 fonts="fonts",
+                lang="cs-CZ",
                 literal=[("word/document.xml", "ABCDEF")],
             ),
         )
@@ -807,6 +942,7 @@ class SettingsTest(Template):
                 source=[pathlib.Path("word")],
                 logo=None,
                 fonts=None,
+                lang=None,
                 literal=[],
             ),
         )

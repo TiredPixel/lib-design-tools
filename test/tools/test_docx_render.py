@@ -726,8 +726,44 @@ class TestDefaults(Case):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.defaults()["lang"], "en-GB")
         self.assertEqual(
-            self.finish_call()[6:],
+            self.finish_call()[7:],
             ["--opening=letterhead", "--no-contents", "--author=A", "--list-styles"],
+        )
+
+    def test_takes_the_version_label_from_its_option(self):
+        self.document("docs", title="Guide")
+        result = self.docx("--version-label", "Verze")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.finish_call()[-1], "--version-label=Verze")
+
+    def test_takes_the_version_label_from_its_key_over_its_option(self):
+        self.document("docs", title="Guide", **{"version-label": "Version"})
+        result = self.docx("--version-label", "Verze")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.finish_call()[-1], "--version-label=Version")
+
+    def test_takes_the_date_format_from_its_option(self):
+        self.document("docs", title="Guide")
+        result = self.docx("--date-format", "d MMM y")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.finish_call()[-1], "--date-format=d MMM y")
+
+    def test_takes_the_date_format_from_its_key_over_its_option(self):
+        self.document("docs", title="Guide", **{"date-format": "d. M. y"})
+        result = self.docx("--date-format", "d MMM y")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.finish_call()[-1], "--date-format=d. M. y")
+
+    def test_leaves_the_label_and_date_format_to_the_finisher_where_not_given(self):
+        self.document("docs", title="Guide")
+        self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(
+            [
+                a
+                for a in self.finish_call()
+                if a.startswith(("--version-label", "--date-format"))
+            ],
+            [],
         )
 
     def test_takes_each_key_over_its_option(self):
@@ -754,7 +790,7 @@ class TestDefaults(Case):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.defaults()["lang"], "fr")
         self.assertEqual(
-            self.finish_call()[6:],
+            self.finish_call()[7:],
             ["--opening=none", "--author=B", "--header-title", "--list-styles"],
         )
 
@@ -1001,6 +1037,7 @@ class TestCalls(Case):
                 "--category=Example Engine",
                 "--title=User Manual",
                 "--subtitle=How to run it",
+                "--lang=en",
                 "--version=1.2",
                 "--date=2026-09-04",
                 "--opening=cover",
@@ -1022,6 +1059,7 @@ class TestCalls(Case):
                 "--category=",
                 "--title=Guide",
                 "--subtitle=",
+                "--lang=en",
                 "--version=",
                 "--date=",
                 "--opening=cover",
@@ -1101,7 +1139,7 @@ class TestCalls(Case):
         result = self.docx("--new-page-chapters", "--number-headings")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            self.finish_call()[6:],
+            self.finish_call()[7:],
             ["--opening=letterhead", "--no-contents", "--number-headings"],
         )
 
