@@ -179,7 +179,7 @@ A plain `docker compose run` reads none of the Makefile's settings and stops, so
 - `make dotx` – *Building a Word template*; `make dotx TEMPLATE=NAME` builds `NAME.dotx` alone, adding it and removing nothing.
 - `make dev` – the `.dev` image, under `.dockerrepo`'s name, its cache taken from the registry; `make dev-push` pushes it.
 - `make upgrade-fonts` – *Upgrading fonts*.
-- `make upgrade` – lib-shell-common's *Upgrading the library*: moves the submodules, re-pins what `UPGRADE_PIN_ARGS` names, the workflows by default, runs each of `UPGRADE_STEPS`, builds, formats, tests and commits as `Upgrade pins`; it never pushes.
+- `make upgrade` – lib-shell-common's *Upgrading the library*, its `UPGRADE_PIN_ARGS` the workflows by default.
 
 Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing each new file added to the index, `git add -N` included; an untracked file nothing added stays.
 
@@ -203,7 +203,7 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 ## Checking a repository
 
-`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts; what it writes anywhere else stays in the container's copy. `make lint` checks and never writes; `make format` applies each tool's safe fixes.
+`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts (lib-shell-common's *Linting and formatting a repository*).
 
 | Set          | Files                                                                                                    | Checked by                                                                            |
 | ------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -523,7 +523,7 @@ make build
 
 ### Upgrading
 
-`make upgrade` is lib-shell-common's *Upgrading the library*: it refuses a tree with changes, moves `lib/shell-common`, re-pins each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*), then builds, formats, tests and commits the result as `Upgrade pins`, and never pushes. A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
+`make upgrade` is lib-shell-common's *Upgrading the library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*). A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
 
 ```sh
 make upgrade
