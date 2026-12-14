@@ -94,7 +94,7 @@ Most defaults change in one of three ways; the rest by a file the repository own
 
 - **A Makefile variable,** set after `include lib/design-tools/common.mk`: `=` replaces, `+=` extends, `NAME =` empties; `make NAME=value` overrides for one run. A path in a variable takes no spaces.
 
-- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays and sets; `found FIND-TEST...`, `files_sorted`, `check`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
+- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays, sets and helpers; `found FIND-TEST...`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available too. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
 
   ```bash
   # shellcheck shell=bash
