@@ -1048,6 +1048,17 @@ class EndToEndTest(Repository):
         [run] = [r for r in body.iter(f"{W}r") if self.text(r) == "Dvořák"]
         self.assertEqual(run.find(f"{W}rPr/{W}lang").get(f"{W}val"), "cs")
 
+    def test_renders_paragraphs_in_a_paragraph_style_the_template_names(self):
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT + '\n<div custom-style="Block Text">\n\nSet apart.\n\n</div>\n',
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        [para] = [p for p in body.iter(f"{W}p") if self.text(p) == "Set apart."]
+        self.assertEqual(self.style(para), "BlockText")
+
     def test_renders_typographic_marks_and_whole_numbers_where_asked(self):
         self.write(
             "docs/Example-Guide.yml",

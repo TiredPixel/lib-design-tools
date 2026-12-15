@@ -1206,6 +1206,13 @@ class TestCustomStyle(Case):
             self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
         )
 
+    def test_finds_the_style_whatever_the_case_of_its_name(self):
+        self.styled(WORD)
+        self.write(
+            "repo/Template.dotx", styles(("character", "PlainLink", "plain link"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+
     def test_refuses_a_style_the_template_lacks_before_writing(self):
         self.styled(WORD)
         for held in ([], [("paragraph", "PlainLink", "Plain Link")]):
@@ -1232,6 +1239,70 @@ class TestCustomStyle(Case):
                 )
                 self.assertEqual((result.returncode, result.stderr), (1, message))
                 self.assertEqual(self.calls("pandoc"), [])
+
+
+class TestParagraphStyle(Case):
+    """A div in a paragraph style of its own, which the template must name."""
+
+    def tags(self):
+        """The opening and closing custom-style div tags, as pandoc reads them."""
+        return (
+            {"t": "RawBlock", "c": ["html", '<div custom-style="Block Text">\n']},
+            {"t": "RawBlock", "c": ["html", "</div>\n"]},
+        )
+
+    def styled(self, *blocks):
+        """Have the stand-in pandoc read `blocks` between custom-style div tags."""
+        opening, closing = self.tags()
+        self.read(opening, *blocks, closing)
+
+    def setUp(self):
+        super().setUp()
+        self.document("docs", title="Guide")
+
+    def test_hands_pandoc_a_div_in_a_style_the_template_names(self):
+        para = {"t": "Para", "c": [WORD]}
+        self.styled(para)
+        self.write(
+            "repo/Template.dotx", styles(("paragraph", "BlockText", "Block Text"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+        attr = ["", [], [["custom-style", "Block Text"]]]
+        self.assertEqual(self.handed(), [{"t": "Div", "c": [attr, [para]]}])
+
+    def test_finds_the_style_whatever_the_case_of_its_name(self):
+        self.styled({"t": "Para", "c": [WORD]})
+        self.write(
+            "repo/Template.dotx", styles(("paragraph", "BlockText", "block text"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+
+    def test_refuses_a_style_the_template_lacks_before_writing(self):
+        self.styled({"t": "Para", "c": [WORD]})
+        for held in ([], [("character", "BlockText", "Block Text")]):
+            with self.subTest(held=held):
+                self.write("repo/Template.dotx", styles(*held))
+                result = self.docx()
+                message = (
+                    "docx-render: docs/Guide.md: custom-style: Template.dotx holds no "
+                    "paragraph style named Block Text\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (1, message))
+                self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_one_inside_or_holding_another_element_before_writing(self):
+        heading = {"t": "Header", "c": [1, ["", [], []], [WORD]]}
+        opening, closing = self.tags()
+        self.read({"t": "BlockQuote", "c": [opening, heading, closing]})
+        result = self.docx()
+        prefix = "docx-render: docs/Guide.md: a div styled Block Text"
+        rule = "but a styled div may hold only paragraphs, outside any other element"
+        message = (
+            f"{prefix} inside a block quote, {rule}\n"
+            f"{prefix} holding a heading, {rule}\n"
+        )
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
 
 
 class TestRaw(Case):
