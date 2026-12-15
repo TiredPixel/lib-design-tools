@@ -40,7 +40,8 @@ What the template must hold, by step:
 --opening=letterhead:
 - in the body of word/document.xml, less its w:sectPr and a last paragraph holding
   nothing but its w:pPr, where a new document's text starts, all the cover must hold but
-  its building block and section break.
+  its building block and section break, a control bound to dc:title being optional here,
+  since the running header can show the title under --header-title.
 
 --new-page-chapters:
 - the paragraph style Heading1NewPage, which each Heading1 paragraph takes.
@@ -580,7 +581,7 @@ def fill_controls(body, values, opening):
         if not texts:
             fail(f"template's {opening} control bound to the {key} holds no text run")
         controls.append((sdt, key, texts))
-    if "title" not in [key for _, key, _ in controls]:
+    if opening == "cover" and "title" not in [key for _, key, _ in controls]:
         fail(f"template's {opening} has no content control bound to the title")
     kept = [(sdt, key, texts) for sdt, key, texts in controls if values[key]]
     for sdt, key, _ in controls:
