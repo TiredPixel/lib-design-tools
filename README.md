@@ -528,7 +528,7 @@ make build
 
 ### Upgrading
 
-`make upgrade` is lib-shell-common's *Upgrading the library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*). A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
+`make upgrade` is lib-shell-common's *Upgrading the library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*).
 
 ```sh
 make upgrade

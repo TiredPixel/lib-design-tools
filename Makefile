@@ -1,8 +1,7 @@
 SHELL := bash
 .SHELLFLAGS := -Eeuo pipefail -O inherit_errexit -O failglob -c
 
-# A live workflow with a proposal is re-pinned once, in the proposal.
-UPGRADE_PIN_ARGS = Dockerfile $(filter-out $(patsubst .github/workflows.new/%,.github/workflows/%,$(wildcard .github/workflows.new/*.yml)),$(wildcard .github/workflows/*.yml)) $(wildcard .github/workflows.new/*.yml) consumer.build.yml
+UPGRADE_PIN_ARGS = Dockerfile $(wildcard .github/workflows/*.yml) consumer.build.yml
 
 build:
 	lib/shell-common/docker/build-compose --profile test
