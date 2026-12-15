@@ -11,6 +11,8 @@ git submodule add https://github.com/TiredPixel/lib-design-tools.git lib/design-
 git submodule update --init --recursive lib/design-tools
 ```
 
+Each clone of the repository is made with `git clone --recurse-submodules`, since without `lib/design-tools` checked out `make` stops on the `Makefile`'s include; `git submodule update --init --recursive` mends a clone made without it.
+
 ### The eight files
 
 - `.gitmodules`, which `git submodule add` writes.
@@ -247,7 +249,7 @@ A run that bypasses make, such as a plain `docker compose run`, has no `DOCX_ROO
 
 ## Upgrading fonts
 
-`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed in, writing through the `src/fonts` mount `mounts.yml` gives it there, then stages `src/fonts` for the upgrade's commit; `make upgrade` runs it where `UPGRADE_STEPS` names it. `src/fonts` holds the fonts and licences, `SHA256SUMS`, `RELEASES` and `families.toml`, as `tools/fonts-upgrade`'s docstring gives.
+`make upgrade-fonts` runs `tools/fonts-upgrade src/fonts` in the `tooling_upgrade` service, with `GH_TOKEN` and `GITHUB_TOKEN` passed in, writing through the `src/fonts` mount `mounts.yml` gives it there, then stages `src/fonts` for the upgrade's commit; `make upgrade` runs it where `UPGRADE_STEPS` names it. `src/fonts` holds the fonts and licences, `SHA256SUMS`, `RELEASES` and `families.toml`, as `tools/fonts-upgrade`'s docstring gives. `RELEASES` holds a line for each family, `OWNER/REPO TAG` for one following a repository's releases and `OWNER/REPO/PATH COMMIT` for one following a folder; tools outside the library read it, as for a third-party notices page, so its format changes only as a breaking change.
 
 ## Building a Word template
 
@@ -300,7 +302,7 @@ Every entry is dated at `docProps/core.xml`'s `dcterms:modified`, which must be 
 
 ## Rendering Markdown to DOCX
 
-`make docx` renders every document in the document roots against a Word template, through `tools/docx-render` in the image, and puts the set in `DOCX_OUT`. A document is `ROOT/NAME.md`, with its images under `ROOT/NAME/` and its sidecar `ROOT/NAME.yml`. Every `*.md` at the top of a root is a document, so a root holds no `README.md`. `NAME` is the sidecar's `category`, where it has one, and `title`, each space a hyphen, so `category: Example` and `title: User Guide` make `Example-User-Guide.md`. A translation of it is `ROOT/NAME/LANG.md`, beside its images, with its sidecar `ROOT/NAME/LANG.yml`, whose `lang` is `LANG`, a well-formed IETF language tag by RFC 5646's grammar, and whose `title` is in its own language: `Example-User-Guide/cs-CZ.md` with `lang: cs-CZ` translates `Example-User-Guide.md` and renders to `Example-User-Guide.cs-CZ.docx`. Any other `*.md` in a folder at the top of a root fails the render, as does a translation into its source's own `lang`. A document's links and images are relative to its own folder, as GitHub shows them, so a translation links its images as `figure.png` where its source links `Example-User-Guide/figure.png`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the render, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged, and `tools/docx-finish`'s what the template must hold for each opening and flag. A span in a character style the template names, as `[<span custom-style="Plain Link">example.com</span>](https://example.com/)`, puts its text in that style, a style the template lacks failing the render.
+`make docx` renders every document in the document roots against a Word template, through `tools/docx-render` in the image, and puts the set in `DOCX_OUT`. A document is `ROOT/NAME.md`, with its images under `ROOT/NAME/` and its sidecar `ROOT/NAME.yml`. Every `*.md` at the top of a root is a document, so a root holds no `README.md`. `NAME` is the sidecar's `category`, where it has one, and `title`, each space a hyphen, so `category: Example` and `title: User Guide` make `Example-User-Guide.md`. A translation of it is `ROOT/NAME/LANG.md`, beside its images, with its sidecar `ROOT/NAME/LANG.yml`, whose `lang` is `LANG`, a well-formed IETF language tag by RFC 5646's grammar, and whose `title` is in its own language: `Example-User-Guide/cs-CZ.md` with `lang: cs-CZ` translates `Example-User-Guide.md` and renders to `Example-User-Guide.cs-CZ.docx`. Any other `*.md` in a folder at the top of a root fails the render, as does a translation into its source's own `lang`. A document's links and images are relative to its own folder, as GitHub shows them, so a translation links its images as `figure.png` where its source links `Example-User-Guide/figure.png`. pandoc reads it as GitHub-flavoured Markdown, any warning failing the render, as does an image that is a git-lfs pointer; `tools/docx_filter.py`'s docstring gives what else fails it and how a passage in another language is tagged, and `tools/docx-finish`'s what pandoc takes from the template as its reference document and what the template must hold for each opening and flag. A span in a character style the template names, as `[<span custom-style="Plain Link">example.com</span>](https://example.com/)`, puts its text in that style, a style the template lacks failing the render.
 
 ```yaml
 category: Example
@@ -367,7 +369,7 @@ services:
 
 ### Stamping and drafts
 
-`make docx` stamps each cover with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date, so the same sources, template, version and date give the same bytes. It refuses where it can read no version or date, and, under the commit's version, where `git status` shows any change but the files it writes, since the stamp would name a commit not holding what was rendered. Only the repository's own tree is checked, so documents bound from elsewhere take the commit's version and date whatever their state.
+`make docx` stamps each cover with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date, so the same sources, template, version and date give the same bytes. It refuses where it can read no version or date, and, under the commit's version, where `git status` shows any change but the files it writes, a change inside a submodule included whatever its `ignore` setting, since the stamp would name a commit not holding what was rendered. Only the repository's own tree is checked, so documents bound from elsewhere take the commit's version and date whatever their state.
 
 - `make docx DOCX_VERSION=2.0 DOCX_DATE=2026-01-31` stamps those instead; a version other than the commit's skips the check on changes.
 - `make docx DOCX_DRAFT=1` stamps nothing and checks nothing, each document dated as it renders.

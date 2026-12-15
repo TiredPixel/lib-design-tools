@@ -117,11 +117,12 @@ endif
 
 # lib-shell-common's Upgrading the library; OWN_TARGETS refuses these names.
 # Checks the library out on a fresh clone, since make first runs the rule for an
-# included file that is missing; under make -B, which runs it every time, the
+# included file that is missing. The -c settings refuse to fetch it unencrypted,
+# as the library's own scripts do. Under make -B, which runs it every time, the
 # test leaves a checkout already there alone. upgrade-pre also refuses a change
 # anywhere in this checkout, not only in its library, since the upgrade runs it.
 $(dt_lib)/upgrade.mk:
-	test -e $(dt_lib)/.git || git -C $(DESIGN_TOOLS) submodule update --init lib/shell-common
+	test -e $(dt_lib)/.git || git -C $(DESIGN_TOOLS) -c protocol.http.allow=never -c protocol.git.allow=never -c protocol.ftp.allow=never submodule update --init lib/shell-common
 include $(dt_lib)/upgrade.mk
 upgrade-pre: dt_upgrade_clean
 dt_upgrade_clean:
