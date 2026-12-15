@@ -362,7 +362,7 @@ include lib/design-tools/common.mk
 DOCX_ROOTS = docs $(wildcard alpha/docs beta/docs)
 ```
 
-`$(wildcard)` keeps only the roots checked out. Documents the image leaves out, or kept outside the tree, are mounted read-only under `tooling_test` in `mounts.yml`, with `DOCX_ROOTS = handbook` here; CI needs the same files at that path:
+`$(wildcard)` keeps only the roots checked out. A repository rendering no documents sets `DOCX_ROOTS =`, so Markdown in `docs/` is not taken for documents, and runs no `make docx`. Documents the image leaves out, or kept outside the tree, are mounted read-only under `tooling_test` in `mounts.yml`, with `DOCX_ROOTS = handbook` here; CI needs the same files at that path:
 
 ```yaml
 services:
