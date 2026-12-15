@@ -14,14 +14,14 @@ custom-style="NAME"> and </span> in one inline list become a Span in the charact
 NAME, which tools/docx-render requires the template to name; one holding a link, code or
 another such span, whose own style would take its place, is refused. Raw markup the
 writer drops without a warning, any but openxml, is refused, but for html holding only
-comments and whitespace. A link to an id no element carries, or to a local file missing
-from the document's folder, is refused too, as pandoc writes either without a warning.
-Under --nbsp-digit-groups, a space or line break between a group of one to three digits
-and one of three, as in 260 000, becomes a no-break space, so Word keeps the number on
-one line.
+comments and whitespace. A link to an id no element carries is refused too, as pandoc
+writes it without a warning. Only the DOCX ships, so a link to a Markdown document in
+the repository becomes its text, and one to any other file in it is refused. Under
+--nbsp-digit-groups, a space or line break between a group of one to three digits and
+one of three, as in 260 000, becomes a no-break space, so Word keeps the number on one
+line.
 """
 
-import pathlib
 import re
 import urllib.parse
 
@@ -155,16 +155,27 @@ def with_ids(document, plain):
     return document
 
 
-def transform(document, character_styles, root, nbsp_digit_groups=False):
-    """Return `document` as the writer is to have it, and what it is to refuse.
+def local(target):
+    """Whether the link target `target` is a path in the repository, as `a/b.md`.
+
+    A path opening with a slash is the repository root's, as GitHub reads it.
+    """
+    url = urllib.parse.urlsplit(target)
+    return not (url.scheme or url.netloc) and bool(url.path)
+
+
+def transform(document, character_styles, nbsp_digit_groups=False):
+    """Return `document` as the writer is to have it, and what it is to refuse or note.
 
     That is the raw markup the writer drops, checked last at each element so it is what
-    the writer is handed, the target of each link to nothing in the document or under
-    `root`, and, for each Span whose character style a link, code or styled span it
-    holds outstyles, that style and the inline's tag. Under `nbsp_digit_groups`, each
-    space between digit groups is a no-break space.
+    the writer is handed; the target of each link to an id nothing in the document
+    carries; for each Span whose character style a link, code or styled span it holds
+    outstyles, that style and the inline's tag; the target of each link to a Markdown
+    document in the repository, made its text; and the target of each link to any other
+    file in it. Under `nbsp_digit_groups`, each space between digit groups is a no-break
+    space.
     """
-    refused, ids, targets, outstyled = [], set(), [], []
+    refused, ids, targets, outstyled, unlinked, files = [], set(), [], [], [], []
 
     def walk(node, around):
         """`node` transformed, and the tag of each styled inline it is or holds.
@@ -191,7 +202,14 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
             if target.startswith("#"):
                 # A browser decodes a fragment; Word matches a bookmark as written.
                 target = node["c"][2][0] = "#" + urllib.parse.unquote(target[1:])
-            targets.append(target)
+                targets.append(target)
+            elif local(target):
+                if not urllib.parse.urlsplit(target).path.endswith(".md"):
+                    files.append(target)
+                else:
+                    unlinked.append(target)
+                    node = {"t": "Span", "c": [["", [], []], node["c"][1]]}
+                    tag = "Span"
         if tag == "Note":
             # Its text is styled as a story of its own, bearing on nothing around.
             return {k: walk(v, frozenset())[0] for k, v in node.items()}, frozenset()
@@ -215,18 +233,12 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
             outstyled.extend((style, inner) for inner in sorted(held & OUTSTYLED))
         return node, own | held
 
-    def missing(target):
-        if target.startswith("#"):
-            return target[1:] not in ids
-        url = urllib.parse.urlsplit(target)
-        if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
-            return False
-        return not (pathlib.Path(root) / urllib.parse.unquote(url.path)).exists()
-
     document = walk(document, frozenset())[0]
     return (
         document,
         refused,
-        [target for target in targets if missing(target)],
+        [target for target in targets if target[1:] not in ids],
         outstyled,
+        unlinked,
+        files,
     )

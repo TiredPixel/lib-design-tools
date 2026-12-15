@@ -667,18 +667,10 @@ class TestSidecar(Case):
             self.out(), ["Guide.cs-CZ.docx", "Guide.docx", "Handbook.docx"]
         )
 
-    def test_resolves_a_translation_s_links_in_its_own_folder(self):
+    def test_runs_pandoc_in_a_translation_s_own_folder(self):
+        """From which alone its images are found, as GitHub finds them."""
         self.document("docs", title="Guide")
-        src = self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
-        link = {"t": "Link", "c": [["", [], []], [WORD], ["figure.png", ""]]}
-        self.read({"t": "Para", "c": [link]})
-        self.write("repo/docs/figure.png", "")
-        result = self.docx("Guide/cs-CZ")
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (1, f"docx-render: {src}: a link to figure.png, which does not exist\n"),
-        )
-        self.write("repo/docs/Guide/figure.png", "")
+        self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
         result = self.docx("Guide/cs-CZ")
         self.assertEqual(
             (result.returncode, result.stderr), (0, self.wrote("Guide.cs-CZ"))

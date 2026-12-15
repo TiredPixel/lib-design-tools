@@ -3,7 +3,6 @@
 import unittest
 
 import docx_filter
-import temp_tree
 
 WORD = {"t": "Str", "c": "word"}
 SPACE = {"t": "Space"}
@@ -30,11 +29,11 @@ def raw(tag, raw_format, text):
 
 
 def transformed(node, character_styles=True):
-    return docx_filter.transform(node, character_styles, root=".")[0]
+    return docx_filter.transform(node, character_styles)[0]
 
 
 def refused(node):
-    return docx_filter.transform(node, character_styles=True, root=".")[1]
+    return docx_filter.transform(node, character_styles=True)[1]
 
 
 class TestCode(unittest.TestCase):
@@ -154,8 +153,15 @@ class TestLanguage(unittest.TestCase):
             raw("RawInline", "html", "</span>"),
         )
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True, root="."),
-            (element("Para", WORD, self.tagged("Span", "cs", WORD)), [], [], []),
+            docx_filter.transform(node, character_styles=True),
+            (
+                element("Para", WORD, self.tagged("Span", "cs", WORD)),
+                [],
+                [],
+                [],
+                [],
+                [],
+            ),
         )
 
     def test_makes_a_div_of_blocks_between_div_tags(self):
@@ -165,8 +171,8 @@ class TestLanguage(unittest.TestCase):
             raw("RawBlock", "html", "</div>\n"),
         ]
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True, root="."),
-            ([self.tagged("Div", "de", element("Para", WORD))], [], [], []),
+            docx_filter.transform(node, character_styles=True),
+            ([self.tagged("Div", "de", element("Para", WORD))], [], [], [], [], []),
         )
 
     def test_refuses_a_tag_without_its_pair(self):
@@ -188,14 +194,14 @@ class TestCustomStyle(unittest.TestCase):
         return raw("RawInline", "html", "</span>")
 
     def outstyled(self, node):
-        return docx_filter.transform(node, character_styles=True, root=".")[3]
+        return docx_filter.transform(node, character_styles=True)[3]
 
     def test_makes_a_span_of_a_passage_between_span_tags(self):
         target = "https://example.com/"
         node = link(WORD, self.opening(), WORD, self.closing(), target=target)
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True, root="."),
-            (link(WORD, span("Plain Link", WORD), target=target), [], [], []),
+            docx_filter.transform(node, character_styles=True),
+            (link(WORD, span("Plain Link", WORD), target=target), [], [], [], [], []),
         )
 
     def test_pairs_tags_nested_in_another_language(self):
@@ -292,11 +298,9 @@ class TestCustomStyle(unittest.TestCase):
         self.assertEqual(self.outstyled(node), [])
 
 
-class TestLinks(temp_tree.TempTreeTestCase):
+class TestLinks(unittest.TestCase):
     def missing(self, *blocks):
-        return docx_filter.transform(
-            list(blocks), character_styles=True, root=self.root
-        )[2]
+        return docx_filter.transform(list(blocks), character_styles=True)[2]
 
     def test_refuses_a_link_to_an_id_nothing_carries(self):
         heading = element("Header", 1, ["intro", [], []], [WORD])
@@ -308,20 +312,42 @@ class TestLinks(temp_tree.TempTreeTestCase):
         )
         self.assertEqual(self.missing(heading, para), ["#x", "#"])
 
-    def test_refuses_a_link_to_a_file_missing_from_the_root(self):
-        self.write("a b.md", "")
+    def test_writes_a_link_to_a_markdown_document_as_its_text(self):
         para = element(
             "Para",
-            link(WORD, target="a%20b.md?q#part"),
-            link(WORD, target="c.md#part"),
+            link(WORD, target="Other.md"),
+            link(WORD, target="../a%20b.md?q#part"),
         )
-        self.assertEqual(self.missing(para), ["c.md#part"])
+        document, _, missing, _, unlinked, files = docx_filter.transform(
+            para, character_styles=True
+        )
+        plain = {"t": "Span", "c": [["", [], []], [WORD]]}
+        self.assertEqual(document, element("Para", plain, plain))
+        self.assertEqual(
+            (missing, unlinked, files), ([], ["Other.md", "../a%20b.md?q#part"], [])
+        )
+
+    def test_refuses_a_relative_link_to_any_other_file(self):
+        para = element(
+            "Para",
+            link(WORD, target="../src/x.yml"),
+            link(WORD, target="figure.png#a"),
+            link(WORD, target="https://example.com/x.yml"),
+            link(WORD, target="mailto:a@example.com"),
+            link(WORD, target="/src/x.yml"),
+            link(WORD, target="/docs/Other.md"),
+        )
+        _, _, _, _, unlinked, files = docx_filter.transform(para, character_styles=True)
+        self.assertEqual(
+            (unlinked, files),
+            (["/docs/Other.md"], ["../src/x.yml", "figure.png#a", "/src/x.yml"]),
+        )
 
     def test_decodes_a_link_to_an_id(self):
         heading = element("Header", 1, ["café", [], []], [WORD])
         para = element("Para", link(WORD, target="#caf%C3%A9"))
-        document, _, missing, _ = docx_filter.transform(
-            [heading, para], character_styles=True, root=self.root
+        document, _, missing, *_ = docx_filter.transform(
+            [heading, para], character_styles=True
         )
         self.assertEqual(missing, [])
         self.assertEqual(document[1]["c"][0]["c"][2][0], "#café")
@@ -346,9 +372,7 @@ class TestWalk(unittest.TestCase):
             code_block(["sh"]),
             element("Para", element("Emph", WORD), raw("RawInline", "html", "<i>")),
         )
-        document, dropped, _, _ = docx_filter.transform(
-            node, character_styles=True, root="."
-        )
+        document, dropped, *_ = docx_filter.transform(node, character_styles=True)
         self.assertEqual(
             document,
             nested(
@@ -378,9 +402,9 @@ def text(*words, space=SPACE):
 
 
 def grouped(node):
-    return docx_filter.transform(
-        node, character_styles=False, root=".", nbsp_digit_groups=True
-    )[0]
+    return docx_filter.transform(node, character_styles=False, nbsp_digit_groups=True)[
+        0
+    ]
 
 
 class TestDigitGroups(unittest.TestCase):

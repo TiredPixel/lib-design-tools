@@ -1001,21 +1001,41 @@ class EndToEndTest(Repository):
             (1, b"", message),
         )
 
-    def test_refuses_a_link_to_a_missing_heading_or_file(self):
+    def test_refuses_a_link_to_a_missing_heading_or_a_file_that_does_not_ship(self):
+        self.write("src/x.yml", "")
         self.write(
             "docs/Example-Guide.md",
-            DOCUMENT + "\nSee [usage](#usage), [scope](#scopes) and [more](More.md).\n",
+            DOCUMENT
+            + "\nSee [usage](#usage), [scope](#scopes) and [x](../src/x.yml).\n",
         )
         result = self.build(*VERSION)
         prefix = "docx-render: docs/Example-Guide.md: a link to "
         message = (
             f"{prefix}#scopes, which does not exist\n"
-            f"{prefix}More.md, which does not exist\n"
+            f"{prefix}../src/x.yml, a file that does not ship with the DOCX\n"
         )
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr.decode()),
             (1, b"", message),
         )
+
+    def test_writes_a_link_to_another_document_as_its_text(self):
+        self.write(
+            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](Example-Setup.md).\n"
+        )
+        result = self.build(*VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(
+            "docx-render: docs/Example-Guide.md: a link to Example-Setup.md, another "
+            "document, written as text\n",
+            result.stderr.decode(),
+        )
+        with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
+            docx = tar.extractfile("./Example-Guide.docx").read()
+        with zipfile.ZipFile(io.BytesIO(docx)) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        [para] = [p for p in body.iter(f"{W}p") if "See the setup." in self.text(p)]
+        self.assertIsNone(para.find(f".//{W}hyperlink"))
 
     def test_renders_a_passage_tagged_with_its_language_in_it(self):
         self.write(

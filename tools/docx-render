@@ -524,10 +524,9 @@ def build_one(arguments, templates, build, built_from, root, name):
     document = read(src)
     if fields["smart"]:
         document = docx_filter.with_ids(read(src, "+smart"), document)
-    document, refused, missing, outstyled = docx_filter.transform(
+    document, refused, missing, outstyled, unlinked, files = docx_filter.transform(
         document,
         fields["character-styles"],
-        folder,
         nbsp_digit_groups=fields["nbsp-digit-groups"],
     )
     refuse(
@@ -535,7 +534,16 @@ def build_one(arguments, templates, build, built_from, root, name):
         + json.dumps(text, ensure_ascii=False)
         for raw_format, text in refused
     )
-    refuse(f"{src}: a link to {target}, which does not exist" for target in missing)
+    refuse(
+        [f"{src}: a link to {target}, which does not exist" for target in missing]
+        + [
+            f"{src}: a link to {target}, a file that does not ship with the DOCX"
+            for target in files
+        ]
+    )
+    for target in unlinked:
+        note = f"{PROG}: {src}: a link to {target}, another document, written as text"
+        print(cli.escaped(note), file=sys.stderr)
     refuse(
         f"{src}: a span styled {style} around {OUTSTYLED[inner]}, whose own style "
         "pandoc gives the text instead"
