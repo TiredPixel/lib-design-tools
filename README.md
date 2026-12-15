@@ -469,7 +469,6 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 | `UPGRADE_PIN_ARGS` with `--workflows`                                          | nothing where it named the workflows; else the files                                                                                                                                                                                                |
 | `UPGRADE_SUBMODULES`, default `lib/design-tools`                               | now every submodule checked out                                                                                                                                                                                                                     |
 | `UPGRADE_STEPS`, default none, then `dotx` where `DOTX` was set                | nothing where it added only `upgrade-fonts`, now a default step with `dotx` where their inputs exist; else each other step it added, with `+=`                                                                                                      |
-| `make workflows-approve`                                                       | nothing; a proposal in `.github/workflows.new/` is moved by hand                                                                                                                                                                                    |
 | `lib/design-tools/bin/NAME` linked as `bin/NAME` and run by a target or script | `lib/design-tools/bin/NAME`, or `$(DESIGN_TOOLS)/bin/NAME` in the `Makefile`                                                                                                                                                                        |
 | `docker/build-dev-latest-nopush` and `docker/build-dev-latest` in CI           | `make dev` and `make dev-push`                                                                                                                                                                                                                      |
 | this repository's `.hadolint.yaml`, ignoring the package-pin rules             | nothing ignored: a `Dockerfile` of the repository's own locks its packages (lib-shell-common's *Locking distribution packages*) or keeps a `.hadolint.yaml` of its own                                                                              |
@@ -536,10 +535,6 @@ make upgrade
 ```
 
 Where the build or tests fail, fix them, then finish with `make upgrade-post`; to abandon the upgrade instead, run `make upgrade-discard`.
-
-### Changing the workflows
-
-A change to a workflow is proposed as the whole file under `.github/workflows.new/`, for a maintainer to move into `.github/workflows/`; `make lint` checks it there.
 
 ### Reviewing pull requests
 
