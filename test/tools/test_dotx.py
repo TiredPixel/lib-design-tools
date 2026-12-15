@@ -161,6 +161,18 @@ class Template(temp_tree.TempTreeTestCase):
             ),
         )
 
+    def titled(self, element="<dc:title></dc:title>"):
+        """docProps/core.xml holding ELEMENT, by default an empty dc:title."""
+        self.write(
+            "src/docProps__core.xml",
+            PARTS["docProps__core.xml"]
+            .replace("<dcterms:modified>", f"{element}<dcterms:modified>")
+            .replace(
+                'xmlns:cp="urn:cp"',
+                'xmlns:cp="urn:cp" xmlns:dc="http://purl.org/dc/elements/1.1/"',
+            ),
+        )
+
 
 class BuildTest(Template):
     def test_resolves_colour_and_spacing_tokens(self):
@@ -542,6 +554,35 @@ class BuildTest(Template):
         self.assertIn('w:val="en-GB"', self.part(base, "word/styles.xml"))
         self.assertIn('w:val="cs-CZ"', self.part(variant, "word/styles.xml"))
 
+    def test_sets_the_title_as_text(self):
+        self.titled()
+        for title, written in (
+            ("Invoice", "Invoice"),
+            ("Q&A <draft>", "Q&amp;A &lt;draft&gt;"),
+            ("{--ink}", "{--ink}"),
+        ):
+            with self.subTest(title=title):
+                self.assertIn(
+                    f"<dc:title>{written}</dc:title>",
+                    self.part(self.built(title=title), "docProps/core.xml"),
+                )
+
+    def test_replaces_the_title_the_core_properties_hold(self):
+        self.titled("<dc:title>House</dc:title>")
+        core = self.part(self.built(title="Invoice"), "docProps/core.xml")
+        self.assertIn("<dc:title>Invoice</dc:title>", core)
+        self.assertNotIn("House", core)
+
+    def test_titles_a_variant_its_base_leaves_untitled(self):
+        self.titled()
+        self.write("cs/word__document.xml", PARTS["word__document.xml"])
+        base = self.built()
+        variant = self.built(layers=("src", "cs"), title="Faktura")
+        self.assertIn("<dc:title></dc:title>", self.part(base, "docProps/core.xml"))
+        self.assertIn(
+            "<dc:title>Faktura</dc:title>", self.part(variant, "docProps/core.xml")
+        )
+
     def test_an_exempt_literal_passes(self):
         self.write(
             "src/word__document.xml",
@@ -688,6 +729,14 @@ class RefusalTest(Template):
                 self.write(f"src/{part}", text)
                 self.assertRefused(message, lang="cs-CZ")
                 self.write(f"src/{part}", kept)
+
+    def test_a_title_with_nowhere_to_go(self):
+        self.assertRefused("docProps/core.xml: no dc:title", title="Invoice")
+        self.titled("<dc:title/>")
+        self.assertRefused(
+            "docProps/core.xml: dc:title is self-closing, so has no content to replace",
+            title="Invoice",
+        )
 
     def test_a_colour_literal(self):
         self.write(
@@ -1052,6 +1101,7 @@ class SettingsTest(Template):
                 "fonts: fonts\n"
                 "literal: [word/document.xml=abcdef]\n"
                 "lang: cs-CZ\n"
+                "title: Faktura\n"
                 "check-fonts: fonts/check\n"
                 "pandoc: false\n"
                 "glyphs: true\n"
@@ -1063,6 +1113,7 @@ class SettingsTest(Template):
                 logo="logo.svg",
                 fonts="fonts",
                 lang="cs-CZ",
+                title="Faktura",
                 literal=[("word/document.xml", "ABCDEF")],
             ),
         )
@@ -1077,6 +1128,7 @@ class SettingsTest(Template):
                 logo=None,
                 fonts=None,
                 lang=None,
+                title=None,
                 literal=[],
             ),
         )

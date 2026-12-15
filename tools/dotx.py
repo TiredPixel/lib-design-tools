@@ -70,12 +70,13 @@ LANGUAGE_ELEMENTS = {
     "word/glossary/settings.xml": f"{W[1:]}themeFontLang",
 }
 DC_LANGUAGE = "http://purl.org/dc/elements/1.1/}language"
+DC_TITLE = "http://purl.org/dc/elements/1.1/}title"
 DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "rPr")]
 
 # A template source's keys: those the build reads, taking a list or one value, then one
 # value; then those lint alone reads, of which the switches take true or false.
 LISTS = ("source", "tokens", "literal")
-SINGLES = ("design-system", "logo", "fonts", "lang")
+SINGLES = ("design-system", "logo", "fonts", "lang", "title")
 LINT = ("check-fonts", "pandoc", "glyphs")
 SWITCHES = ("pandoc", "glyphs")
 
@@ -997,6 +998,40 @@ def set_language(path: str, source: bytes, tag: str) -> bytes:
     return b"".join(pieces)
 
 
+def set_title(core: bytes, title: str) -> bytes:
+    """docProps/core.xml ``core`` with ``title`` as its dc:title, which it must hold."""
+    spans = []
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start_element(name: str, _attributes: dict[str, str]) -> None:
+        if name == DC_TITLE:
+            end = _START_TAG.match(core, parser.CurrentByteIndex).end()
+            if core.startswith(b"/>", end - 2):
+                raise BuildError(
+                    "docProps/core.xml: dc:title is self-closing, so has no content to "
+                    "replace"
+                )
+            spans.append([end, None])
+
+    def end_element(name: str) -> None:
+        if name == DC_TITLE:
+            spans[-1][1] = parser.CurrentByteIndex
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.Parse(core, True)
+    if not spans:
+        raise BuildError("docProps/core.xml: no dc:title")
+    value = escape(title).encode()
+    pieces = []
+    position = 0
+    for begin, end in spans:
+        pieces += [core[position:begin], value]
+        position = end
+    pieces.append(core[position:])
+    return b"".join(pieces)
+
+
 def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
     """Each source part, by path, a later layer's replacing or merging into the last."""
     found = {}
@@ -1022,11 +1057,14 @@ def parts(
     logo: tuple[bytes, bytes] | None,
     fonts: pathlib.Path | None,
     lang: str | None,
+    title: str | None,
 ) -> dict[str, bytes]:
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
 
     ``fonts`` is the directory of TrueType files a multiple line's face is read from,
-    and ``lang`` the language tag the parts name, where given.
+    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title,
+    each where given, the title set once tokens are resolved, so a {--name} in it stays
+    text.
     """
     built = {}
     written_literals = {}
@@ -1043,6 +1081,8 @@ def parts(
     ]
     if unused:
         raise BuildError(f"unused literal {', '.join(unused)}")
+    if title is not None:
+        built["docProps/core.xml"] = set_title(built["docProps/core.xml"], title)
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
             built[f"word/glossary/{twin}"] = built[f"word/{twin}"]
@@ -1072,6 +1112,7 @@ class Settings:
     logo: str | None
     fonts: str | None
     lang: str | None
+    title: str | None
     literal: list[tuple[str, str]]
 
 
@@ -1114,6 +1155,7 @@ def settings(path: pathlib.Path) -> Settings:
         logo=keys.get("logo"),
         fonts=keys.get("fonts"),
         lang=keys.get("lang"),
+        title=keys.get("title"),
         literal=literals,
     )
 
@@ -1147,7 +1189,9 @@ def build(options: Settings) -> bytes:
     fonts = None
     if options.fonts is not None:
         fonts = options.design_system / options.fonts
-    built = parts(options.source, declared, literals, logo, fonts, options.lang)
+    built = parts(
+        options.source, declared, literals, logo, fonts, options.lang, options.title
+    )
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 
