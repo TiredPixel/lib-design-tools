@@ -94,7 +94,7 @@ Most defaults change in one of three ways; the rest by a file the repository own
 
 - **A Makefile variable,** set after `include lib/design-tools/common.mk`: `=` replaces, `+=` extends, `NAME =` empties; `make NAME=value` overrides for one run. A path in a variable takes no spaces.
 
-- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays and sets; `found FIND-TEST...`, `files_sorted`, `check`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
+- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays, sets and helpers; `found FIND-TEST...`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available too. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
 
   ```bash
   # shellcheck shell=bash
@@ -179,7 +179,7 @@ A plain `docker compose run` reads none of the Makefile's settings and stops, so
 - `make dotx` – *Building a Word template*; `make dotx TEMPLATE=NAME` builds `NAME.dotx` alone, adding it and removing nothing.
 - `make dev` – the `.dev` image, under `.dockerrepo`'s name, its cache taken from the registry; `make dev-push` pushes it.
 - `make upgrade-fonts` – *Upgrading fonts*.
-- `make upgrade` – lib-shell-common's *Upgrading the library*: moves the submodules, re-pins what `UPGRADE_PIN_ARGS` names, the workflows by default, runs each of `UPGRADE_STEPS`, builds, formats, tests and commits as `Upgrade pins`; it never pushes.
+- `make upgrade` – lib-shell-common's *Upgrading the library*, its `UPGRADE_PIN_ARGS` the workflows by default.
 
 Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing each new file added to the index, `git add -N` included; an untracked file nothing added stays.
 
@@ -203,7 +203,7 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 ## Checking a repository
 
-`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts; what it writes anywhere else stays in the container's copy. `make lint` checks and never writes; `make format` applies each tool's safe fixes.
+`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts (lib-shell-common's *Linting and formatting a repository*).
 
 | Set          | Files                                                                                                    | Checked by                                                                            |
 | ------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -286,7 +286,7 @@ Each value is read as the text written, so `pandoc: no` fails rather than reads 
 
 The keys:
 
-- `source` lists layers of parts from the base. Each file in a layer is a part, its package path flattened, so `word__styles.xml` is `word/styles.xml` and `-Content_Types-.xml` is `[Content_Types].xml`; a subdirectory fails the build. A later layer's part replaces the one below whole, but for `word/styles.xml` and `word/numbering.xml`, whose root holds only the layer's own `w:style` elements, or its own `w:abstractNum` and `w:num` elements, each added after the last of its kind below, else at the root's end, and anything else there failing the build; that root declares only namespaces the root below declares, with the same prefixes. No layer holds the glossary's styles, numbering and font table, which are built from the template's where the parts hold `word__glossary__document.xml`.
+- `source` lists layers of parts from the base. Each file in a layer is a part, its package path flattened, so `word__styles.xml` is `word/styles.xml` and `-Content_Types-.xml` is `[Content_Types].xml`; a subdirectory fails the build. A later layer's part replaces the one below whole, but for `word/styles.xml` and `word/numbering.xml`, whose root holds only the layer's own `w:style` elements, or its own `w:abstractNum` and `w:num` elements, each added after the last of its kind below, else at the root's end, and anything else there failing the build; and for a `word/document.xml` whose `w:body` holds no `w:sectPr` of its own, that body's content going before the `w:sectPr` ending the body below, else at that body's end, so a layer builds on the body below without copying it, its root holding only that one body, which declares no namespace, and anything else there failing the build. Each such root declares only namespaces the root below declares, with the same prefixes. A layer adding to a body keeps the `w:id` of each bookmark and content control it adds clear of those below, which the build does not check. No layer holds the glossary's styles, numbering and font table, which are built from the template's where the parts hold `word__glossary__document.xml`.
 - `design-system` is the folder the `tokens`, `logo`, `fonts` and `check-fonts` paths are read from.
 - Each of `tokens` is a stylesheet whose custom properties, in a rule whose selector list holds a plain `:root`, at the top level or in `@layer` but in no other at-rule, are the tokens a part names as `{--name}`, a later file's winning and one declared more than once with `@layer` or `!important` failing the build. A token is a colour, a hex colour, a `var()` of another token or a `color-mix()` in `srgb`, its alpha flattened over white, wherever a part names it but in a `w:spacing` of `word/styles.xml`.
 - In `word/styles.xml`, a token as a `w:spacing`'s only attribute, `w:val`, in the `w:rPr` of a style or its `w:tblStylePr` is a letter-spacing in `em`, worked out from the style's size, and a token as `w:line` in the `w:pPr` of a style, its `w:tblStylePr` or `w:pPrDefault` is a leading, a plain number. An exact or at-least line takes the leading times the style's size, and a multiple line, whose `w:lineRule` as the style inherits it is `auto` or absent, the leading over the single line of the `w:rFonts` `w:ascii` face the style takes, read from `fonts`; a face whose hhea, OS/2 typographic and OS/2 Windows lines differ, or a family whose faces differ, fails the build. So does a style inheriting a spacing or line worked out for another face, size or line rule, and a table style whose conditional formatting would put such a token in a cell of another.
@@ -523,7 +523,7 @@ make build
 
 ### Upgrading
 
-`make upgrade` is lib-shell-common's *Upgrading the library*: it refuses a tree with changes, moves `lib/shell-common`, re-pins each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*), then builds, formats, tests and commits the result as `Upgrade pins`, and never pushes. A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
+`make upgrade` is lib-shell-common's *Upgrading the library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.build.yml` (lib-shell-common's *Pinning versions*). A workflow with a proposal in `.github/workflows.new/` is re-pinned there alone.
 
 ```sh
 make upgrade

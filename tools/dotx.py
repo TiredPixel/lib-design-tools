@@ -35,6 +35,7 @@ LOGO_PNG_WIDTH = 1600
 # borders opaque: the one colour a part may write as a literal without an exemption.
 PAGE = "FFFFFF"
 
+DOCUMENT = "word/document.xml"
 GLOSSARY_DOCUMENT = "word/glossary/document.xml"
 GLOSSARY_TWINS = ("styles.xml", "numbering.xml", "fontTable.xml")
 # The parts a later layer adds its elements to, rather than replacing, and the elements
@@ -45,6 +46,11 @@ MERGED = {
 }
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# A layer's word/document.xml whose body holds no w:sectPr of its own adds that body's
+# content to the body below, before the w:sectPr ending it or else at its end, rather
+# than replacing the part.
+BODY = f"{W[1:]}body"
+SECTION = f"{W[1:]}sectPr"
 # The w:spacing attributes a token can give: the character spacing in a w:rPr and the
 # line in a w:pPr.
 _SPACING = {"val": "rPr", "line": "pPr"}
@@ -761,46 +767,112 @@ def modified_date(core: str) -> datetime.date:
 
 
 def outline(
-    part: bytes,
-) -> tuple[int, dict[str | None, str], int, list[tuple[str, int, int]]]:
-    """A part's root as (start byte, namespace declarations, content end, children).
+    part: bytes, within: str | None = None
+) -> tuple[int | None, dict[str | None, str], int | None, list[tuple[str, int, int]]]:
+    """A part's root, or its first child named ``within``, outlined.
 
-    Its content ends where its end tag starts, or at the ``/>`` of an empty root, as
-    ``<w:numbering/>``. Each child is (tag, start byte, start byte of what follows).
+    The outline is (start byte, the namespaces its start tag declares, content end,
+    children). The content ends where the end tag starts, or at the ``/>`` of an empty
+    element, as ``<w:numbering/>``. Each child is (tag, start byte, start byte of what
+    follows). The start and end are None where the root holds no ``within``.
     """
+    level = 1 if within is None else 2
     start = None
+    inside = False
+    empty = False
     namespaces = {}
+    # Those declared by the start tag the parser reports next.
+    pending = {}
     starts = []
     depth = 0
     parser = expat.ParserCreate(namespace_separator="}")
 
     def start_namespace(prefix: str | None, uri: str) -> None:
-        if depth == 0:
-            namespaces[prefix] = uri
+        pending[prefix] = uri
 
     def start_element(name: str, _attributes: dict[str, str]) -> None:
-        nonlocal depth, start
+        nonlocal depth, start, inside, empty
         depth += 1
-        if depth == 1:
+        if depth == level and start is None and within in (None, name):
             start = parser.CurrentByteIndex
-        elif depth == 2:
+            inside = True
+            empty = _START_TAG.match(part, start)[0].endswith(b"/>")
+            namespaces.update(pending)
+        elif inside and depth == level + 1:
             starts.append((name, parser.CurrentByteIndex))
+        pending.clear()
 
     def end_element(_name: str) -> None:
-        nonlocal depth
+        nonlocal depth, inside
+        if inside and depth == level:
+            inside = False
+            # An empty element ends after its /> rather than where an end tag starts.
+            starts.append((None, parser.CurrentByteIndex - (2 if empty else 0)))
         depth -= 1
-        if depth == 0:
-            end = parser.CurrentByteIndex
-            starts.append((None, end if part.startswith(b"</", end) else end - 2))
 
     parser.StartNamespaceDeclHandler = start_namespace
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
     parser.Parse(part, True)
+    if start is None:
+        return None, {}, None, []
     elements = [
         (tag, begin, after) for (tag, begin), (_, after) in itertools.pairwise(starts)
     ]
     return start, namespaces, starts[-1][1], elements
+
+
+def check_declared(
+    path: str, namespaces: dict[str | None, str], declared: dict[str | None, str]
+) -> None:
+    """Refuse a layer's root declaring what the root below's ``namespaces`` do not.
+
+    So each prefix keeps its namespace.
+    """
+    undeclared = [
+        f"xmlns:{prefix}" if prefix else "xmlns"
+        for prefix, uri in declared.items()
+        if namespaces.get(prefix) != uri
+    ]
+    if undeclared:
+        raise BuildError(
+            f"{path}: a layer's root declares {', '.join(undeclared)} other than the "
+            "root below"
+        )
+
+
+def check_holds(
+    path: str, held: list[tuple[str, int, int]], allowed: list[str]
+) -> None:
+    """Refuse a layer's root holding children ``held`` other than ``allowed``."""
+    others = sorted({tag for tag, _, _ in held} - set(allowed))
+    if others:
+        raise BuildError(
+            f"{path}: a layer's root holds {', '.join(map(prefixed, others))}, where "
+            f"a layer adds only {', '.join(map(prefixed, allowed))}"
+        )
+
+
+def opened(part: bytes, start: int, end: int) -> tuple[bytes, int]:
+    """``part`` with the element at ``start`` given an end tag, and its content end.
+
+    Only an empty element, whose ``/>`` is at ``end``, changes.
+    """
+    if not part.startswith(b"/>", end):
+        return part, end
+    name = re.match(rb"<([^\s/>]+)", part[start:])[1]
+    return b"%s></%s>%s" % (part[:end], name, part[end + 2 :]), end + 1
+
+
+def inserted(part: bytes, insertions: list[tuple[int, bytes]]) -> bytes:
+    """``part`` with each (byte, bytes) of ``insertions``, in byte order, put in."""
+    pieces = []
+    position = 0
+    for at, piece in sorted(insertions, key=lambda insertion: insertion[0]):
+        pieces += [part[position:at], piece]
+        position = at
+    pieces.append(part[position:])
+    return b"".join(pieces)
 
 
 def prefixed(tag: str) -> str:
@@ -818,39 +890,50 @@ def merged(path: str, below: bytes, layer: bytes) -> bytes:
     """
     start, namespaces, end, elements = outline(below)
     _, declared, _, added = outline(layer)
-    allowed = [f"{W[1:]}{name}" for name in MERGED[path]]
-    others = sorted({tag for tag, _, _ in added} - set(allowed))
-    if others:
-        raise BuildError(
-            f"{path}: a layer's root holds {', '.join(map(prefixed, others))}, where "
-            f"a layer adds only {', '.join(map(prefixed, allowed))}"
-        )
-    undeclared = [
-        f"xmlns:{prefix}" if prefix else "xmlns"
-        for prefix, uri in declared.items()
-        if namespaces.get(prefix) != uri
-    ]
-    if undeclared:
-        raise BuildError(
-            f"{path}: a layer's root declares {', '.join(undeclared)} other than the "
-            "root below"
-        )
-    if not below.startswith(b"</", end):
-        name = re.match(rb"<([^\s/>]+)", below[start:])[1]
-        below = b"%s></%s>%s" % (below[:end], name, below[end + 2 :])
-        end += 1
+    check_holds(path, added, [f"{W[1:]}{name}" for name in MERGED[path]])
+    check_declared(path, namespaces, declared)
+    below, end = opened(below, start, end)
     ends = {tag: after for tag, _, after in elements}
-    insertions = sorted(
-        ((ends.get(tag, end), layer[begin:after]) for tag, begin, after in added),
-        key=lambda insertion: insertion[0],
+    return inserted(
+        below, [(ends.get(tag, end), layer[begin:after]) for tag, begin, after in added]
     )
-    pieces = []
-    position = 0
-    for at, element in insertions:
-        pieces += [below[position:at], element]
-        position = at
-    pieces.append(below[position:])
-    return b"".join(pieces)
+
+
+def adds_to_body(layer: bytes) -> bool:
+    """Whether ``layer``, word/document.xml, has a body with no w:sectPr of its own."""
+    start, _, _, children = outline(layer, BODY)
+    return start is not None and all(tag != SECTION for tag, _, _ in children)
+
+
+def body_added(below: bytes, layer: bytes) -> bytes:
+    """word/document.xml ``below`` with the content of ``layer``'s body added.
+
+    It goes before the w:sectPr ending the body below, or at that body's end where it
+    has none, and runs from the layer body's first child to its end tag. The layer's
+    root may hold only that one body, declaring only what the root below does, and the
+    body, whose start tag is left behind, nothing.
+    """
+    _, namespaces, _, _ = outline(below)
+    _, declared, _, held = outline(layer)
+    check_holds(DOCUMENT, held, [BODY])
+    if len(held) > 1:
+        raise BuildError(f"{DOCUMENT}: a layer's root holds w:body more than once")
+    check_declared(DOCUMENT, namespaces, declared)
+    start, _, end, children = outline(below, BODY)
+    if start is None:
+        raise BuildError(f"{DOCUMENT}: a layer adds to a body the part below lacks")
+    _, body_declared, layer_end, added = outline(layer, BODY)
+    if body_declared:
+        raise BuildError(
+            f"{DOCUMENT}: a layer's w:body declares "
+            f"{', '.join(f'xmlns:{p}' if p else 'xmlns' for p in body_declared)}, "
+            "which only its root may"
+        )
+    if not added:
+        return below
+    below, end = opened(below, start, end)
+    at = next((begin for tag, begin, _ in children if tag == SECTION), end)
+    return inserted(below, [(at, layer[added[0][1] : layer_end])])
 
 
 def set_language(path: str, source: bytes, tag: str) -> bytes:
@@ -926,6 +1009,8 @@ def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
             part = file.read_bytes()
             if path in MERGED and path in found:
                 part = merged(path, found[path], part)
+            elif path == DOCUMENT and path in found and adds_to_body(part):
+                part = body_added(found[path], part)
             found[path] = part
     return found
 

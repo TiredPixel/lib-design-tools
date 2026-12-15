@@ -71,6 +71,9 @@ LOGO = (
 )
 
 
+SECTION = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>'
+
+
 def lists(*ids):
     """numbering.xml's abstractNum and num elements for list IDS."""
     return "".join(f'<w:abstractNum w:abstractNumId="{i}"/>' for i in ids) + "".join(
@@ -425,6 +428,81 @@ class BuildTest(Template):
             f"<w:numbering {W}>{lists(1)}</w:numbering>",
         )
 
+    def body(self, path, content):
+        """word/document.xml at PATH, its body holding CONTENT."""
+        self.write(
+            path,
+            f'<?xml version="1.0"?>\n<w:document {W}><w:body>{content}</w:body>'
+            "</w:document>\n",
+        )
+
+    def document(self, *layers):
+        """The body content of word/document.xml built from LAYERS."""
+        built = self.part(self.built(layers=layers), "word/document.xml")
+        return built.split("<w:body>")[1].split("</w:body>")[0]
+
+    def test_a_layer_without_a_section_adds_to_the_body_below(self):
+        self.body("src/word__document.xml", f"<w:p>head</w:p>{SECTION}")
+        self.body(
+            "layer/word__document.xml", '<w:p><w:color w:val="{--alias}"/></w:p>\n'
+        )
+        self.assertEqual(
+            self.document("src", "layer"),
+            f'<w:p>head</w:p><w:p><w:color w:val="112233"/></w:p>\n{SECTION}',
+        )
+
+    def test_a_body_split_into_layers_builds_the_same_bytes(self):
+        self.body(
+            "src/word__document.xml", f"\n<w:p>a</w:p>\n<w:p>b</w:p>\n{SECTION}\n"
+        )
+        whole = self.build()
+        self.body("src/word__document.xml", f"\n<w:p>a</w:p>\n{SECTION}\n")
+        self.body("layer/word__document.xml", "\n<w:p>b</w:p>\n")
+        self.assertEqual(self.build(layers=("src", "layer")), whole)
+
+    def test_layers_without_a_section_add_in_order(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p>{SECTION}")
+        self.body("one/word__document.xml", "<w:p>b</w:p>")
+        self.body("two/word__document.xml", "<w:p>c</w:p>")
+        self.assertEqual(
+            self.document("src", "one", "two"),
+            f"<w:p>a</w:p><w:p>b</w:p><w:p>c</w:p>{SECTION}",
+        )
+
+    def test_a_layer_with_a_section_replaces_the_body(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p>{SECTION}")
+        self.body("layer/word__document.xml", f"<w:p>b</w:p>{SECTION}")
+        self.assertEqual(self.document("src", "layer"), f"<w:p>b</w:p>{SECTION}")
+
+    def test_a_section_in_a_paragraph_is_content(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p>{SECTION}")
+        own = f"<w:p><w:pPr>{SECTION}</w:pPr></w:p>"
+        self.body("layer/word__document.xml", own)
+        self.assertEqual(self.document("src", "layer"), f"<w:p>a</w:p>{own}{SECTION}")
+
+    def test_a_layer_adds_at_the_end_of_a_body_without_a_section(self):
+        for below, expected in (
+            ("<w:p>a</w:p>", "<w:p>a</w:p><w:p>b</w:p>"),
+            ("", "<w:p>b</w:p>"),
+        ):
+            with self.subTest(below=below):
+                self.write(
+                    "src/word__document.xml",
+                    f"<w:document {W}><w:body>{below}</w:body></w:document>"
+                    if below
+                    else f"<w:document {W}><w:body/></w:document>",
+                )
+                self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                self.assertEqual(self.document("src", "layer"), expected)
+
+    def test_an_empty_layer_body_adds_nothing(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p>{SECTION}")
+        whole = self.build()
+        self.write(
+            "layer/word__document.xml", f"<w:document {W}><w:body/></w:document>"
+        )
+        self.assertEqual(self.build(layers=("src", "layer")), whole)
+
     def test_names_the_language_in_its_slot(self):
         self.languages()
         for tag, slot, names in (
@@ -516,6 +594,62 @@ class RefusalTest(Template):
                     layers=("src", "layer"),
                 )
                 (self.root / "layer" / part).unlink()
+
+    def test_a_layer_body_beside_more_than_it_may_add(self):
+        self.write(
+            "layer/word__document.xml",
+            f"<w:document {W}><w:background/><w:body><w:p/></w:body></w:document>",
+        )
+        self.assertRefused(
+            "word/document.xml: a layer's root holds w:background, where a layer adds "
+            "only w:body",
+            layers=("src", "layer"),
+        )
+
+    def test_a_layer_body_declaring_a_namespace_the_base_does_not(self):
+        self.write(
+            "layer/word__document.xml",
+            f'<w:document {W} xmlns:x="urn:x"><w:body><w:p/></w:body></w:document>',
+        )
+        self.assertRefused(
+            "word/document.xml: a layer's root declares xmlns:x other than the root "
+            "below",
+            layers=("src", "layer"),
+        )
+
+    def test_a_layer_root_holding_two_bodies(self):
+        self.write(
+            "layer/word__document.xml",
+            f"<w:document {W}><w:body><w:p/></w:body><w:body><w:p/></w:body>"
+            "</w:document>",
+        )
+        self.assertRefused(
+            "word/document.xml: a layer's root holds w:body more than once",
+            layers=("src", "layer"),
+        )
+
+    def test_a_layer_body_declaring_a_namespace(self):
+        self.write(
+            "layer/word__document.xml",
+            f'<w:document {W}><w:body xmlns:x="urn:x"><w:p x:a="1"/></w:body>'
+            "</w:document>",
+        )
+        self.assertRefused(
+            "word/document.xml: a layer's w:body declares xmlns:x, which only its root "
+            "may",
+            layers=("src", "layer"),
+        )
+
+    def test_a_layer_body_over_a_part_without_one(self):
+        self.name_colour("--ink")
+        self.write(
+            "layer/word__document.xml",
+            f"<w:document {W}><w:body><w:p/></w:body></w:document>",
+        )
+        self.assertRefused(
+            "word/document.xml: a layer adds to a body the part below lacks",
+            layers=("src", "layer"),
+        )
 
     def test_a_language_with_nowhere_to_go(self):
         self.languages()
