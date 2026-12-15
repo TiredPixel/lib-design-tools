@@ -6,16 +6,18 @@ without warning. A style may set text in capitals, so each character's upper cas
 too. Control and format characters, Unicode's categories Cc and Cf, are skipped.
 
 A .xml file is a Word part, whose text is that of its w:t elements; any other file is
-read whole as UTF-8 text. A .md file also uses what tools/docx-render's --smart and
---nbsp-digit-groups may make of it: curly quotes where it holds a straight one, an en
-dash for --, an em dash for ---, an ellipsis for ... and a no-break space between digits
-parted by a space or line break.
+read whole as UTF-8 text. A .md or .html file also uses the characters its HTML
+character references, as &nbsp; or &#xA0;, stand for. A .md file also uses what
+tools/docx-render's --smart and --nbsp-digit-groups may make of it: curly quotes where
+it holds a straight one, an en dash for --, an em dash for ---, an ellipsis for ... and
+a no-break space between digits parted by a space or line break.
 
 Exit status: 0 when every face maps every character, 1 when any face lacks one, and 2 on
 a usage error.
 """
 
 import argparse
+import html
 import pathlib
 import re
 import sys
@@ -43,6 +45,8 @@ def text(path: pathlib.Path) -> str:
     if path.suffix == ".xml":
         return "".join(t.text or "" for t in ET.parse(path).iter(W + "t"))
     content = path.read_text(encoding="utf-8")
+    if path.suffix in {".md", ".html"}:
+        content += html.unescape(content)
     if path.suffix == ".md":
         content += "".join(made for mark, made in SMART.items() if mark in content)
         if GROUPS.search(content):

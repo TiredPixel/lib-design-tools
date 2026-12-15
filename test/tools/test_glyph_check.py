@@ -89,3 +89,22 @@ class GlyphCheckTest(temp_tree.TempTreeTestCase):
         self.face("A.ttf", "\"'-. 0")
         self.write("a.yml", "\"'--- ...\n0 0")
         self.assertEqual(self.run_main("a.yml"), (0, ""))
+
+    def test_counts_what_character_references_stand_for(self):
+        """As pandoc and a browser read them."""
+        for name in ("a.md", "a.html"):
+            with self.subTest(name):
+                self.face("A.ttf", "&#;0123456789ABCDEFXabcdefnbspxNBSP")
+                self.write(name, "&nbsp;&#8211;&#xA0;")
+                status, output = self.run_main(name)
+                self.assertEqual(status, 1)
+                self.assertEqual(
+                    output,
+                    "glyph-check: U+00A0 NO-BREAK SPACE: lacking in A.ttf\n"
+                    "glyph-check: U+2013 EN DASH: lacking in A.ttf\n",
+                )
+
+    def test_reads_a_reference_elsewhere_as_written(self):
+        self.face("A.ttf", "&;nbspNBSP")
+        self.write("a.yml", "&nbsp;")
+        self.assertEqual(self.run_main("a.yml"), (0, ""))
