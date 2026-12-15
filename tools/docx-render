@@ -308,19 +308,19 @@ def refuse(problems):
 def missing_style(template, kind, names):
     """The first of `names` the template holds no style of type `kind` named, else None.
 
-    pandoc finds a span's or div's style by name, whatever its id, and adds an empty
-    style where the template holds none of that name and type, so its look would be lost
-    unseen.
+    pandoc finds a span's or div's style by name, whatever its id or the name's case, as
+    Word saves some built-in styles' names in lowercase, and adds an empty style where
+    the template holds none of that name and type, so its look would be lost unseen.
     """
     with zipfile.ZipFile(template) as z:
         styles = ET.fromstring(z.read("word/styles.xml"))
     held = {
-        name.get(f"{W}val")
+        name.get(f"{W}val").casefold()
         for style in styles.iter(f"{W}style")
         if style.get(f"{W}type") == kind
         for name in style.iterfind(f"{W}name")
     }
-    return next((s for s in names if s not in held), None)
+    return next((s for s in names if s.casefold() not in held), None)
 
 
 def pointers(docx):

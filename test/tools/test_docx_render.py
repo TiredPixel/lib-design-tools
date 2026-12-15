@@ -1206,6 +1206,13 @@ class TestCustomStyle(Case):
             self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
         )
 
+    def test_finds_the_style_whatever_the_case_of_its_name(self):
+        self.styled(WORD)
+        self.write(
+            "repo/Template.dotx", styles(("character", "PlainLink", "plain link"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+
     def test_refuses_a_style_the_template_lacks_before_writing(self):
         self.styled(WORD)
         for held in ([], [("paragraph", "PlainLink", "Plain Link")]):
@@ -1262,6 +1269,13 @@ class TestParagraphStyle(Case):
         self.assertEqual(self.docx().returncode, 0)
         attr = ["", [], [["custom-style", "Block Text"]]]
         self.assertEqual(self.handed(), [{"t": "Div", "c": [attr, [para]]}])
+
+    def test_finds_the_style_whatever_the_case_of_its_name(self):
+        self.styled({"t": "Para", "c": [WORD]})
+        self.write(
+            "repo/Template.dotx", styles(("paragraph", "BlockText", "block text"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
 
     def test_refuses_a_style_the_template_lacks_before_writing(self):
         self.styled({"t": "Para", "c": [WORD]})
