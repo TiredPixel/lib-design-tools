@@ -12,14 +12,18 @@ val alone, so Word checks the spelling in X of all but its East Asian and comple
 text, whose languages, w:eastAsia and w:bidi, stay unset. Inlines between <span
 custom-style="NAME"> and </span> in one inline list become a Span in the character style
 NAME, which tools/docx-render requires the template to name; one holding a link, code or
-another such span, whose own style would take its place, is refused. Raw markup the
-writer drops without a warning, any but openxml, is refused, but for html holding only
-comments and whitespace. A link to an id no element carries is refused too, as pandoc
-writes it without a warning. Only the DOCX ships, so a link to a Markdown document in
-the repository becomes its text, and one to any other file in it is refused. Under
---nbsp-digit-groups, a space or line break between a group of one to three digits and
-one of three, as in 260 000, becomes a no-break space, so Word keeps the number on one
-line.
+another such span, whose own style would take its place, is refused. Paragraphs between
+<div custom-style="NAME"> and </div> in the body's own block list become a Div in the
+paragraph style NAME, which tools/docx-render requires the template to name; one holding
+anything but paragraphs, or inside any other element, is refused. Each div tag stands on
+a line of its own between blank lines, since pandoc reads the lines after one, up to a
+blank line, as raw markup with it. Raw markup the writer drops without a warning, any
+but openxml, is refused, but for html holding only comments and whitespace. A link to an
+id no element carries is refused too, as pandoc writes it without a warning. Only the
+DOCX ships, so a link to a Markdown document in the repository becomes its text, and one
+to any other file in it is refused. Under --nbsp-digit-groups, a space or line break
+between a group of one to three digits and one of three, as in 260 000, becomes a
+no-break space, so Word keeps the number on one line.
 """
 
 import re
@@ -40,7 +44,7 @@ ATTRIBUTED = {"Header": 1} | dict.fromkeys(
 # An HTML comment, ended as HTML5 and pandoc's reader end it, so <!--> and <!---> are
 # whole comments and --!> ends one.
 COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
-# The opening and closing tags of a passage in another language or a character style, as
+# The opening and closing tags of a passage in another language or a custom style, as
 # pandoc's gfm reader gives each, and the element a pair of them makes.
 PAIRS = {
     "RawInline": (
@@ -48,7 +52,11 @@ PAIRS = {
         "</span>",
         "Span",
     ),
-    "RawBlock": (re.compile(r'<div (lang)="([^"]+)">\n'), "</div>\n", "Div"),
+    "RawBlock": (
+        re.compile(r'<div (lang|custom-style)="([^"]+)">\n'),
+        "</div>\n",
+        "Div",
+    ),
 }
 
 # Each end of a space between digit groups: the last group, of one to three digits, of
@@ -59,7 +67,7 @@ SPACES = {"Space", "SoftBreak"}
 
 
 def custom_style(node):
-    """The character style the Span `node` names, else None."""
+    """The style the Span or Div `node` names, else None."""
     return next(
         (value for key, value in node["c"][0][2] if key == "custom-style"), None
     )
@@ -72,14 +80,14 @@ def styled(tag, node):
     return tag in STYLED
 
 
-def span_styles(node):
-    """The name of each character style a Span in `node` takes."""
+def custom_styles(node, tag):
+    """The name of each style an element in `node` tagged `tag`, Span or Div, takes."""
     if isinstance(node, list):
-        return set().union(*map(span_styles, node))
+        return set().union(*(custom_styles(item, tag) for item in node))
     if not isinstance(node, dict):
         return set()
-    found = set().union(*map(span_styles, node.values()))
-    if node.get("t") == "Span" and (style := custom_style(node)) is not None:
+    found = set().union(*(custom_styles(value, tag) for value in node.values()))
+    if node.get("t") == tag and (style := custom_style(node)) is not None:
         found.add(style)
     return found
 
@@ -170,25 +178,29 @@ def transform(document, character_styles, nbsp_digit_groups=False):
     That is the raw markup the writer drops, checked last at each element so it is what
     the writer is handed; the target of each link to an id nothing in the document
     carries; for each Span whose character style a link, code or styled span it holds
-    outstyles, that style and the inline's tag; the target of each link to a Markdown
+    outstyles, that style and the inline's tag; for each Div in a paragraph style that
+    holds other than paragraphs or stands inside another element, that style, "holding"
+    or "inside", and the other element's tag; the target of each link to a Markdown
     document in the repository, made its text; and the target of each link to any other
     file in it. Under `nbsp_digit_groups`, each space between digit groups is a no-break
     space.
     """
-    refused, ids, targets, outstyled, unlinked, files = [], set(), [], [], [], []
+    refused, ids, targets, outstyled = [], set(), [], []
+    misplaced, unlinked, files = [], [], []
 
-    def walk(node, around):
+    def walk(node, around, within):
         """`node` transformed, and the tag of each styled inline it is or holds.
 
-        `around` holds the tag of each styled inline enclosing it. A dict is an element
-        only where its "t" is a string, since metadata maps are keyed by the document's
-        own names.
+        `around` holds the tag of each styled inline enclosing it, and `within` that of
+        the innermost element enclosing it, None in the body's own list. A dict is an
+        element only where its "t" is a string, since metadata maps are keyed by the
+        document's own names.
         """
         if isinstance(node, list):
             items = tagged(node)
             if nbsp_digit_groups:
                 items = grouped(items)
-            pairs = [walk(item, around) for item in items]
+            pairs = [walk(item, around, within) for item in items]
             return [n for n, _ in pairs], frozenset().union(*(h for _, h in pairs))
         if not isinstance(node, dict):
             return node, frozenset()
@@ -212,12 +224,17 @@ def transform(document, character_styles, nbsp_digit_groups=False):
                     tag = "Span"
         if tag == "Note":
             # Its text is styled as a story of its own, bearing on nothing around.
-            return {k: walk(v, frozenset())[0] for k, v in node.items()}, frozenset()
+            return {
+                k: walk(v, frozenset(), tag)[0] for k, v in node.items()
+            }, frozenset()
         if tag == "Image":
             # pandoc writes its alt text as the descr attribute, not as runs.
-            return {k: walk(v, around)[0] for k, v in node.items()}, frozenset()
+            return {k: walk(v, around, tag)[0] for k, v in node.items()}, frozenset()
         own = frozenset({tag}) if tag is not None and styled(tag, node) else frozenset()
-        pairs = {key: walk(value, around | own) for key, value in node.items()}
+        enclosing = within if tag is None else tag
+        pairs = {
+            key: walk(value, around | own, enclosing) for key, value in node.items()
+        }
         node = {key: n for key, (n, _) in pairs.items()}
         held = frozenset().union(*(h for _, h in pairs.values()))
         if tag == "CodeBlock":
@@ -231,14 +248,20 @@ def transform(document, character_styles, nbsp_digit_groups=False):
         elif tag == "Span" and own:
             style = custom_style(node)
             outstyled.extend((style, inner) for inner in sorted(held & OUTSTYLED))
+        elif tag == "Div" and (style := custom_style(node)) is not None:
+            if within is not None:
+                misplaced.append((style, "inside", within))
+            blocks = {block["t"] for block in node["c"][1]} - {"Para"}
+            misplaced.extend((style, "holding", block) for block in sorted(blocks))
         return node, own | held
 
-    document = walk(document, frozenset())[0]
+    document = walk(document, frozenset(), None)[0]
     return (
         document,
         refused,
         [target for target in targets if target[1:] not in ids],
         outstyled,
+        misplaced,
         unlinked,
         files,
     )

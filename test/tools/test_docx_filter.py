@@ -161,6 +161,7 @@ class TestLanguage(unittest.TestCase):
                 [],
                 [],
                 [],
+                [],
             ),
         )
 
@@ -172,7 +173,15 @@ class TestLanguage(unittest.TestCase):
         ]
         self.assertEqual(
             docx_filter.transform(node, character_styles=True),
-            ([self.tagged("Div", "de", element("Para", WORD))], [], [], [], [], []),
+            (
+                [self.tagged("Div", "de", element("Para", WORD))],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+            ),
         )
 
     def test_refuses_a_tag_without_its_pair(self):
@@ -201,7 +210,15 @@ class TestCustomStyle(unittest.TestCase):
         node = link(WORD, self.opening(), WORD, self.closing(), target=target)
         self.assertEqual(
             docx_filter.transform(node, character_styles=True),
-            (link(WORD, span("Plain Link", WORD), target=target), [], [], [], [], []),
+            (
+                link(WORD, span("Plain Link", WORD), target=target),
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+            ),
         )
 
     def test_pairs_tags_nested_in_another_language(self):
@@ -298,6 +315,80 @@ class TestCustomStyle(unittest.TestCase):
         self.assertEqual(self.outstyled(node), [])
 
 
+class TestParagraphStyle(unittest.TestCase):
+    def opening(self, style="Quote"):
+        return raw("RawBlock", "html", f'<div custom-style="{style}">\n')
+
+    def closing(self):
+        return raw("RawBlock", "html", "</div>\n")
+
+    def misplaced(self, node):
+        return docx_filter.transform(node, character_styles=True)[4]
+
+    def test_makes_a_div_of_paragraphs_between_div_tags(self):
+        para = element("Para", WORD)
+        node = [self.opening(), para, para, self.closing()]
+        div = {"t": "Div", "c": [["", [], [["custom-style", "Quote"]]], [para, para]]}
+        self.assertEqual(
+            docx_filter.transform(node, character_styles=True),
+            ([div], [], [], [], [], [], []),
+        )
+
+    def test_refuses_one_holding_anything_but_paragraphs(self):
+        node = [
+            self.opening(),
+            element("Para", WORD),
+            element("Header", 1, ["", [], []], [WORD]),
+            element("BulletList", [element("Plain", WORD)]),
+            code_block([]),
+            element("BlockQuote", element("Para", WORD)),
+            element("HorizontalRule"),
+            self.closing(),
+        ]
+        self.assertEqual(
+            self.misplaced(node),
+            [
+                ("Quote", "holding", tag)
+                for tag in (
+                    "BlockQuote",
+                    "BulletList",
+                    "CodeBlock",
+                    "Header",
+                    "HorizontalRule",
+                )
+            ],
+        )
+
+    def test_refuses_one_inside_any_other_element(self):
+        def blocks():
+            return [self.opening(), element("Para", WORD), self.closing()]
+
+        lang = raw("RawBlock", "html", '<div lang="de">\n')
+        for case, (node, tag) in {
+            "list item": (element("BulletList", blocks()), "BulletList"),
+            "block quote": (element("BlockQuote", *blocks()), "BlockQuote"),
+            "footnote": (element("Para", element("Note", *blocks())), "Note"),
+            # A stand-in for a table, its blocks nested in bare lists as a cell's are.
+            "table cell": (element("Table", ["", [], []], [[blocks()]]), "Table"),
+            "div in another language": ([lang, *blocks(), self.closing()], "Div"),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(self.misplaced(node), [("Quote", "inside", tag)])
+
+    def test_refuses_one_inside_another_and_the_other_holding_it(self):
+        node = [
+            self.opening("Outer"),
+            self.opening(),
+            element("Para", WORD),
+            self.closing(),
+            self.closing(),
+        ]
+        self.assertEqual(
+            self.misplaced(node),
+            [("Quote", "inside", "Div"), ("Outer", "holding", "Div")],
+        )
+
+
 class TestLinks(unittest.TestCase):
     def missing(self, *blocks):
         return docx_filter.transform(list(blocks), character_styles=True)[2]
@@ -318,7 +409,7 @@ class TestLinks(unittest.TestCase):
             link(WORD, target="Other.md"),
             link(WORD, target="../a%20b.md?q#part"),
         )
-        document, _, missing, _, unlinked, files = docx_filter.transform(
+        document, _, missing, _, _, unlinked, files = docx_filter.transform(
             para, character_styles=True
         )
         plain = {"t": "Span", "c": [["", [], []], [WORD]]}
@@ -337,7 +428,7 @@ class TestLinks(unittest.TestCase):
             link(WORD, target="/src/x.yml"),
             link(WORD, target="/docs/Other.md"),
         )
-        _, _, _, _, unlinked, files = docx_filter.transform(para, character_styles=True)
+        *_, unlinked, files = docx_filter.transform(para, character_styles=True)
         self.assertEqual(
             (unlinked, files),
             (["/docs/Other.md"], ["../src/x.yml", "figure.png#a", "/src/x.yml"]),
