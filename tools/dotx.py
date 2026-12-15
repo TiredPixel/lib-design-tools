@@ -51,6 +51,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # than replacing the part.
 BODY = f"{W[1:]}body"
 SECTION = f"{W[1:]}sectPr"
+PARAGRAPH = f"{W[1:]}p"
 # The w:spacing attributes a token can give: the character spacing in a w:rPr and the
 # line in a w:pPr.
 _SPACING = {"val": "rPr", "line": "pPr"}
@@ -60,6 +61,9 @@ _NAME = r"--[-0-9A-Za-z_\u0080-\U0010FFFF]+"
 _TOKEN = re.compile(rf"\{{({_NAME})\}}")
 # A start tag the XML parser has accepted, so each quote in it opens or closes a value.
 _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
+# An element the XML parser has accepted holding no attribute and no content, then only
+# whitespace.
+_EMPTY_ELEMENT = re.compile(rb"<([^\s/>]+)\s*(?:/>|></\1\s*>)\s*")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
@@ -910,9 +914,12 @@ def body_added(below: bytes, layer: bytes) -> bytes:
     """word/document.xml ``below`` with the content of ``layer``'s body added.
 
     It goes before the w:sectPr ending the body below, or at that body's end where it
-    has none, and runs from the layer body's first child to its end tag. The layer's
-    root may hold only that one body, declaring only what the root below does, and the
-    body, whose start tag is left behind, nothing.
+    has none, and runs from the layer body's first child to its end tag. Where a wholly
+    empty paragraph, as <w:p/>, comes just before that point, as where a new document's
+    text starts, it goes at that paragraph's start, and the paragraph is dropped only
+    where the layer body's last child is a paragraph, so the body ends on a paragraph as
+    Word saves it. The layer's root may hold only that one body, declaring only what the
+    root below does, and the body, whose start tag is left behind, nothing.
     """
     _, namespaces, _, _ = outline(below)
     _, declared, _, held = outline(layer)
@@ -934,7 +941,14 @@ def body_added(below: bytes, layer: bytes) -> bytes:
         return below
     below, end = opened(below, start, end)
     at = next((begin for tag, begin, _ in children if tag == SECTION), end)
-    return inserted(below, [(at, layer[added[0][1] : layer_end])])
+    resume = at
+    preceding = [child for child in children if child[1] < at]
+    if preceding:
+        tag, begin, after = preceding[-1]
+        if tag == PARAGRAPH and _EMPTY_ELEMENT.fullmatch(below, begin, after):
+            at = begin
+            resume = after if added[-1][0] == PARAGRAPH else begin
+    return below[:at] + layer[added[0][1] : layer_end] + below[resume:]
 
 
 def set_language(path: str, source: bytes, tag: str) -> bytes:

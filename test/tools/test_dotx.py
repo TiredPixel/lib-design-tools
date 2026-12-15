@@ -463,6 +463,75 @@ class BuildTest(Template):
             f'<w:p>head</w:p><w:p><w:color w:val="112233"/></w:p>\n{SECTION}',
         )
 
+    def test_a_layer_takes_the_place_of_a_last_empty_paragraph(self):
+        for empty in ("<w:p/>", "<w:p></w:p>", "<w:p />"):
+            for after in (SECTION, ""):
+                with self.subTest(empty=empty, after=after):
+                    self.body("src/word__document.xml", f"<w:p>a</w:p>{empty}{after}")
+                    self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                    self.assertEqual(
+                        self.document("src", "layer"),
+                        f"<w:p>a</w:p><w:p>b</w:p>{after}",
+                    )
+
+    def test_a_layer_takes_the_place_of_an_empty_paragraph_and_whitespace(self):
+        for after in (SECTION, ""):
+            with self.subTest(after=after):
+                self.body("src/word__document.xml", f"<w:p>a</w:p><w:p/>\n\n{after}")
+                self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                self.assertEqual(
+                    self.document("src", "layer"), f"<w:p>a</w:p><w:p>b</w:p>{after}"
+                )
+
+    def test_a_layer_takes_the_place_of_a_body_holding_only_an_empty_paragraph(self):
+        self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+        self.body("layer/word__document.xml", "<w:p>b</w:p>")
+        self.assertEqual(self.document("src", "layer"), f"<w:p>b</w:p>{SECTION}")
+
+    def test_a_layer_keeps_a_last_paragraph_holding_anything(self):
+        for kept in (
+            '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr></w:p>',
+            f"<w:p><w:pPr>{SECTION}</w:pPr></w:p>",
+            "<w:p><w:r><w:t>a</w:t></w:r></w:p>",
+            '<w:p w:rsidR="00A1"/>',
+        ):
+            with self.subTest(kept=kept):
+                self.body("src/word__document.xml", f"{kept}{SECTION}")
+                self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                self.assertEqual(
+                    self.document("src", "layer"), f"{kept}<w:p>b</w:p>{SECTION}"
+                )
+
+    def test_a_layer_ending_on_a_paragraph_and_a_comment_takes_its_place(self):
+        self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+        self.body("layer/word__document.xml", "<w:p>b</w:p><!-- c -->\n")
+        self.assertEqual(
+            self.document("src", "layer"), f"<w:p>b</w:p><!-- c -->\n{SECTION}"
+        )
+
+    def test_a_layer_ending_on_other_than_a_paragraph_goes_before_an_empty_one(self):
+        for added in (
+            "<w:p>b</w:p><w:tbl/>",
+            "<w:p>b</w:p><w:sdt/>",
+            '<w:p>b</w:p><w:bookmarkEnd w:id="0"/>',
+            '<w:bookmarkStart w:id="0" w:name="b"/><w:bookmarkEnd w:id="0"/>',
+        ):
+            with self.subTest(added=added):
+                self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+                self.body("layer/word__document.xml", added)
+                self.assertEqual(
+                    self.document("src", "layer"), f"{added}<w:p/>{SECTION}"
+                )
+
+    def test_a_layer_takes_the_place_of_the_empty_paragraph_a_layer_ends_on(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p><w:p/>{SECTION}")
+        self.body("one/word__document.xml", "<w:p>b</w:p><w:p/>")
+        self.body("two/word__document.xml", "<w:p>c</w:p><w:p/>")
+        self.assertEqual(
+            self.document("src", "one", "two"),
+            f"<w:p>a</w:p><w:p>b</w:p><w:p>c</w:p><w:p/>{SECTION}",
+        )
+
     def test_a_body_split_into_layers_builds_the_same_bytes(self):
         self.body(
             "src/word__document.xml", f"\n<w:p>a</w:p>\n<w:p>b</w:p>\n{SECTION}\n"
