@@ -180,7 +180,7 @@ class DesignPassTest(Repository):
         result = self.run_bin("lint", DOCX_ROOTS="docs alpha/*/docs gone")
         self.assertFails(result, "ooxml-check: dist/House.dotx: No such file")
         self.assertIn("ooxml-check: design/f: No such file", result.stderr)
-        self.assertIn("lint: checking the glyphs of 5 file(s) for House", result.stderr)
+        self.assertIn("lint: checking the glyphs of 6 file(s) for House", result.stderr)
         self.assertIn(
             "glyph-check: error: --fonts design/f holds no .ttf", result.stderr
         )

@@ -129,15 +129,17 @@ docx_templates() (
     done
 )
 
-# What glyph-check reads for template source $1: the *.xml in its source
-# folders, and the documents and translations, *.md and */*.md, in each document
-# root that exists, each with its sidecar, whose text the cover shows.
+# What glyph-check reads for template source $1: the source itself, whose title
+# the template's properties hold, the *.xml in its source folders, and the
+# documents and translations, *.md and */*.md, in each document root that
+# exists, each with its sidecar, whose text the cover shows.
 template_glyph_files() (
     local -a folders
     local folder root file
 
     shopt -s nullglob
     shopt -u failglob
+    printf '%s\0' "$1"
     collect folders yq -0 '[.source // "src"] | flatten | .[]' "$1"
     for folder in "${folders[@]}"; do
         for file in "$folder"/*.xml; do
