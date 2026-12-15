@@ -9,7 +9,8 @@
 # nested repository's .git with it, and those the image reads are let back in by
 # name: .gitmodules, which names the paths the checks skip, and each config name
 # the tools read. Letting .github in lets in all it holds, so a dot path below
-# it is kept out again last. Compose overrides and tmp/ are a checkout's.
+# it is kept out again last. Compose overrides and tmp/ are a checkout's, the
+# nested lib-shell-common checkout let back in above included.
 **/.*
 /compose.*.yml
 /docker-compose.*.yml
@@ -17,6 +18,9 @@
 /lib/*/compose.*.yml
 /lib/*/docker-compose.*.yml
 /lib/*/tmp/
+/lib/*/lib/shell-common/compose.*.yml
+/lib/*/lib/shell-common/docker-compose.*.yml
+/lib/*/lib/shell-common/tmp/
 
 !/.env.example
 !/.github

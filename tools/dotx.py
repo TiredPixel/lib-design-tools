@@ -51,6 +51,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # than replacing the part.
 BODY = f"{W[1:]}body"
 SECTION = f"{W[1:]}sectPr"
+PARAGRAPH = f"{W[1:]}p"
 # The w:spacing attributes a token can give: the character spacing in a w:rPr and the
 # line in a w:pPr.
 _SPACING = {"val": "rPr", "line": "pPr"}
@@ -60,6 +61,9 @@ _NAME = r"--[-0-9A-Za-z_\u0080-\U0010FFFF]+"
 _TOKEN = re.compile(rf"\{{({_NAME})\}}")
 # A start tag the XML parser has accepted, so each quote in it opens or closes a value.
 _START_TAG = re.compile(rb"""<(?:[^"'>]|"[^"]*"|'[^']*')*>""")
+# An element the XML parser has accepted holding no attribute and no content, then only
+# whitespace.
+_EMPTY_ELEMENT = re.compile(rb"<([^\s/>]+)\s*(?:/>|></\1\s*>)\s*")
 _HEX = re.compile(r"[0-9A-Fa-f]{6}")
 _SVG_SEPARATOR = re.compile(r"[ \t\r\n]*,[ \t\r\n]*|[ \t\r\n]+")
 DCTERMS_MODIFIED = "{http://purl.org/dc/terms/}modified"
@@ -70,12 +74,13 @@ LANGUAGE_ELEMENTS = {
     "word/glossary/settings.xml": f"{W[1:]}themeFontLang",
 }
 DC_LANGUAGE = "http://purl.org/dc/elements/1.1/}language"
+DC_TITLE = "http://purl.org/dc/elements/1.1/}title"
 DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "rPr")]
 
 # A template source's keys: those the build reads, taking a list or one value, then one
 # value; then those lint alone reads, of which the switches take true or false.
 LISTS = ("source", "tokens", "literal")
-SINGLES = ("design-system", "logo", "fonts", "lang")
+SINGLES = ("design-system", "logo", "fonts", "lang", "title")
 LINT = ("check-fonts", "pandoc", "glyphs")
 SWITCHES = ("pandoc", "glyphs")
 
@@ -909,9 +914,12 @@ def body_added(below: bytes, layer: bytes) -> bytes:
     """word/document.xml ``below`` with the content of ``layer``'s body added.
 
     It goes before the w:sectPr ending the body below, or at that body's end where it
-    has none, and runs from the layer body's first child to its end tag. The layer's
-    root may hold only that one body, declaring only what the root below does, and the
-    body, whose start tag is left behind, nothing.
+    has none, and runs from the layer body's first child to its end tag. Where a wholly
+    empty paragraph, as <w:p/>, comes just before that point, as where a new document's
+    text starts, it goes at that paragraph's start, and the paragraph is dropped only
+    where the layer body's last child is a paragraph, so the body ends on a paragraph as
+    Word saves it. The layer's root may hold only that one body, declaring only what the
+    root below does, and the body, whose start tag is left behind, nothing.
     """
     _, namespaces, _, _ = outline(below)
     _, declared, _, held = outline(layer)
@@ -933,7 +941,14 @@ def body_added(below: bytes, layer: bytes) -> bytes:
         return below
     below, end = opened(below, start, end)
     at = next((begin for tag, begin, _ in children if tag == SECTION), end)
-    return inserted(below, [(at, layer[added[0][1] : layer_end])])
+    resume = at
+    preceding = [child for child in children if child[1] < at]
+    if preceding:
+        tag, begin, after = preceding[-1]
+        if tag == PARAGRAPH and _EMPTY_ELEMENT.fullmatch(below, begin, after):
+            at = begin
+            resume = after if added[-1][0] == PARAGRAPH else begin
+    return below[:at] + layer[added[0][1] : layer_end] + below[resume:]
 
 
 def set_language(path: str, source: bytes, tag: str) -> bytes:
@@ -997,6 +1012,40 @@ def set_language(path: str, source: bytes, tag: str) -> bytes:
     return b"".join(pieces)
 
 
+def set_title(core: bytes, title: str) -> bytes:
+    """docProps/core.xml ``core`` with ``title`` as its dc:title, which it must hold."""
+    spans = []
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start_element(name: str, _attributes: dict[str, str]) -> None:
+        if name == DC_TITLE:
+            end = _START_TAG.match(core, parser.CurrentByteIndex).end()
+            if core.startswith(b"/>", end - 2):
+                raise BuildError(
+                    "docProps/core.xml: dc:title is self-closing, so has no content to "
+                    "replace"
+                )
+            spans.append([end, None])
+
+    def end_element(name: str) -> None:
+        if name == DC_TITLE:
+            spans[-1][1] = parser.CurrentByteIndex
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.Parse(core, True)
+    if not spans:
+        raise BuildError("docProps/core.xml: no dc:title")
+    value = escape(title).encode()
+    pieces = []
+    position = 0
+    for begin, end in spans:
+        pieces += [core[position:begin], value]
+        position = end
+    pieces.append(core[position:])
+    return b"".join(pieces)
+
+
 def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
     """Each source part, by path, a later layer's replacing or merging into the last."""
     found = {}
@@ -1022,11 +1071,14 @@ def parts(
     logo: tuple[bytes, bytes] | None,
     fonts: pathlib.Path | None,
     lang: str | None,
+    title: str | None,
 ) -> dict[str, bytes]:
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
 
     ``fonts`` is the directory of TrueType files a multiple line's face is read from,
-    and ``lang`` the language tag the parts name, where given.
+    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title,
+    each where given, the title set once tokens are resolved, so a {--name} in it stays
+    text.
     """
     built = {}
     written_literals = {}
@@ -1043,6 +1095,8 @@ def parts(
     ]
     if unused:
         raise BuildError(f"unused literal {', '.join(unused)}")
+    if title is not None:
+        built["docProps/core.xml"] = set_title(built["docProps/core.xml"], title)
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
             built[f"word/glossary/{twin}"] = built[f"word/{twin}"]
@@ -1072,6 +1126,7 @@ class Settings:
     logo: str | None
     fonts: str | None
     lang: str | None
+    title: str | None
     literal: list[tuple[str, str]]
 
 
@@ -1114,6 +1169,7 @@ def settings(path: pathlib.Path) -> Settings:
         logo=keys.get("logo"),
         fonts=keys.get("fonts"),
         lang=keys.get("lang"),
+        title=keys.get("title"),
         literal=literals,
     )
 
@@ -1147,7 +1203,9 @@ def build(options: Settings) -> bytes:
     fonts = None
     if options.fonts is not None:
         fonts = options.design_system / options.fonts
-    built = parts(options.source, declared, literals, logo, fonts, options.lang)
+    built = parts(
+        options.source, declared, literals, logo, fonts, options.lang, options.title
+    )
     date = modified_date(built["docProps/core.xml"].decode())
     return package(built, date)
 

@@ -161,6 +161,18 @@ class Template(temp_tree.TempTreeTestCase):
             ),
         )
 
+    def titled(self, element="<dc:title></dc:title>"):
+        """docProps/core.xml holding ELEMENT, by default an empty dc:title."""
+        self.write(
+            "src/docProps__core.xml",
+            PARTS["docProps__core.xml"]
+            .replace("<dcterms:modified>", f"{element}<dcterms:modified>")
+            .replace(
+                'xmlns:cp="urn:cp"',
+                'xmlns:cp="urn:cp" xmlns:dc="http://purl.org/dc/elements/1.1/"',
+            ),
+        )
+
 
 class BuildTest(Template):
     def test_resolves_colour_and_spacing_tokens(self):
@@ -451,6 +463,75 @@ class BuildTest(Template):
             f'<w:p>head</w:p><w:p><w:color w:val="112233"/></w:p>\n{SECTION}',
         )
 
+    def test_a_layer_takes_the_place_of_a_last_empty_paragraph(self):
+        for empty in ("<w:p/>", "<w:p></w:p>", "<w:p />"):
+            for after in (SECTION, ""):
+                with self.subTest(empty=empty, after=after):
+                    self.body("src/word__document.xml", f"<w:p>a</w:p>{empty}{after}")
+                    self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                    self.assertEqual(
+                        self.document("src", "layer"),
+                        f"<w:p>a</w:p><w:p>b</w:p>{after}",
+                    )
+
+    def test_a_layer_takes_the_place_of_an_empty_paragraph_and_whitespace(self):
+        for after in (SECTION, ""):
+            with self.subTest(after=after):
+                self.body("src/word__document.xml", f"<w:p>a</w:p><w:p/>\n\n{after}")
+                self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                self.assertEqual(
+                    self.document("src", "layer"), f"<w:p>a</w:p><w:p>b</w:p>{after}"
+                )
+
+    def test_a_layer_takes_the_place_of_a_body_holding_only_an_empty_paragraph(self):
+        self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+        self.body("layer/word__document.xml", "<w:p>b</w:p>")
+        self.assertEqual(self.document("src", "layer"), f"<w:p>b</w:p>{SECTION}")
+
+    def test_a_layer_keeps_a_last_paragraph_holding_anything(self):
+        for kept in (
+            '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr></w:p>',
+            f"<w:p><w:pPr>{SECTION}</w:pPr></w:p>",
+            "<w:p><w:r><w:t>a</w:t></w:r></w:p>",
+            '<w:p w:rsidR="00A1"/>',
+        ):
+            with self.subTest(kept=kept):
+                self.body("src/word__document.xml", f"{kept}{SECTION}")
+                self.body("layer/word__document.xml", "<w:p>b</w:p>")
+                self.assertEqual(
+                    self.document("src", "layer"), f"{kept}<w:p>b</w:p>{SECTION}"
+                )
+
+    def test_a_layer_ending_on_a_paragraph_and_a_comment_takes_its_place(self):
+        self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+        self.body("layer/word__document.xml", "<w:p>b</w:p><!-- c -->\n")
+        self.assertEqual(
+            self.document("src", "layer"), f"<w:p>b</w:p><!-- c -->\n{SECTION}"
+        )
+
+    def test_a_layer_ending_on_other_than_a_paragraph_goes_before_an_empty_one(self):
+        for added in (
+            "<w:p>b</w:p><w:tbl/>",
+            "<w:p>b</w:p><w:sdt/>",
+            '<w:p>b</w:p><w:bookmarkEnd w:id="0"/>',
+            '<w:bookmarkStart w:id="0" w:name="b"/><w:bookmarkEnd w:id="0"/>',
+        ):
+            with self.subTest(added=added):
+                self.body("src/word__document.xml", f"<w:p/>{SECTION}")
+                self.body("layer/word__document.xml", added)
+                self.assertEqual(
+                    self.document("src", "layer"), f"{added}<w:p/>{SECTION}"
+                )
+
+    def test_a_layer_takes_the_place_of_the_empty_paragraph_a_layer_ends_on(self):
+        self.body("src/word__document.xml", f"<w:p>a</w:p><w:p/>{SECTION}")
+        self.body("one/word__document.xml", "<w:p>b</w:p><w:p/>")
+        self.body("two/word__document.xml", "<w:p>c</w:p><w:p/>")
+        self.assertEqual(
+            self.document("src", "one", "two"),
+            f"<w:p>a</w:p><w:p>b</w:p><w:p>c</w:p><w:p/>{SECTION}",
+        )
+
     def test_a_body_split_into_layers_builds_the_same_bytes(self):
         self.body(
             "src/word__document.xml", f"\n<w:p>a</w:p>\n<w:p>b</w:p>\n{SECTION}\n"
@@ -541,6 +622,35 @@ class BuildTest(Template):
         variant = self.built(layers=("src", "cs"), lang="cs-CZ")
         self.assertIn('w:val="en-GB"', self.part(base, "word/styles.xml"))
         self.assertIn('w:val="cs-CZ"', self.part(variant, "word/styles.xml"))
+
+    def test_sets_the_title_as_text(self):
+        self.titled()
+        for title, written in (
+            ("Invoice", "Invoice"),
+            ("Q&A <draft>", "Q&amp;A &lt;draft&gt;"),
+            ("{--ink}", "{--ink}"),
+        ):
+            with self.subTest(title=title):
+                self.assertIn(
+                    f"<dc:title>{written}</dc:title>",
+                    self.part(self.built(title=title), "docProps/core.xml"),
+                )
+
+    def test_replaces_the_title_the_core_properties_hold(self):
+        self.titled("<dc:title>House</dc:title>")
+        core = self.part(self.built(title="Invoice"), "docProps/core.xml")
+        self.assertIn("<dc:title>Invoice</dc:title>", core)
+        self.assertNotIn("House", core)
+
+    def test_titles_a_variant_its_base_leaves_untitled(self):
+        self.titled()
+        self.write("cs/word__document.xml", PARTS["word__document.xml"])
+        base = self.built()
+        variant = self.built(layers=("src", "cs"), title="Faktura")
+        self.assertIn("<dc:title></dc:title>", self.part(base, "docProps/core.xml"))
+        self.assertIn(
+            "<dc:title>Faktura</dc:title>", self.part(variant, "docProps/core.xml")
+        )
 
     def test_an_exempt_literal_passes(self):
         self.write(
@@ -688,6 +798,14 @@ class RefusalTest(Template):
                 self.write(f"src/{part}", text)
                 self.assertRefused(message, lang="cs-CZ")
                 self.write(f"src/{part}", kept)
+
+    def test_a_title_with_nowhere_to_go(self):
+        self.assertRefused("docProps/core.xml: no dc:title", title="Invoice")
+        self.titled("<dc:title/>")
+        self.assertRefused(
+            "docProps/core.xml: dc:title is self-closing, so has no content to replace",
+            title="Invoice",
+        )
 
     def test_a_colour_literal(self):
         self.write(
@@ -1052,6 +1170,7 @@ class SettingsTest(Template):
                 "fonts: fonts\n"
                 "literal: [word/document.xml=abcdef]\n"
                 "lang: cs-CZ\n"
+                "title: Faktura\n"
                 "check-fonts: fonts/check\n"
                 "pandoc: false\n"
                 "glyphs: true\n"
@@ -1063,6 +1182,7 @@ class SettingsTest(Template):
                 logo="logo.svg",
                 fonts="fonts",
                 lang="cs-CZ",
+                title="Faktura",
                 literal=[("word/document.xml", "ABCDEF")],
             ),
         )
@@ -1077,6 +1197,7 @@ class SettingsTest(Template):
                 logo=None,
                 fonts=None,
                 lang=None,
+                title=None,
                 literal=[],
             ),
         )

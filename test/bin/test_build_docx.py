@@ -31,13 +31,15 @@ USAGE = (
 )
 SETTINGS = "docx_templates() {\n    printf '%s\\0' Template.dotx\n}\n"
 
-# The character styles --character-styles needs, which pandoc's reference document
-# lacks.
+# The character styles --character-styles needs, and one the document names, which
+# pandoc's reference document lacks.
 CHARACTER_STYLES = (
     '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/>'
     "<w:rPr><w:b/></w:rPr></w:style>"
     '<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/>'
     "<w:rPr><w:i/></w:rPr></w:style>"
+    '<w:style w:type="character" w:styleId="PlainLink"><w:name w:val="Plain Link"/>'
+    "</w:style>"
 )
 
 # A style's base or next style named by its display name rather than its id, as in
@@ -75,7 +77,8 @@ DOCUMENT = """\
 # Introduction
 
 A paragraph, **bold** and *italic*, ***both***, **`code`** and
-[**linked**](https://example.com).
+[**linked**](https://example.com), and
+[<span custom-style="Plain Link">plain</span>](https://example.com/).
 
 ## Scope
 
@@ -724,6 +727,11 @@ class EndToEndTest(Repository):
                     {tag for tag in ("b", "i") if rpr.find(f"{W}{tag}") is not None},
                     set(direct),
                 )
+        # A span in the template's character style, in place of the link's around it.
+        [link] = [h for h in body.iter(f"{W}hyperlink") if self.text(h) == "plain"]
+        self.assertEqual(
+            [s.get(f"{W}val") for s in link.iter(f"{W}rStyle")], ["PlainLink"]
+        )
         # Each chapter on a new page, the plain chapter style left to nothing.
         self.assertIn(("Heading1NewPage", "Introduction"), paragraphs)
         self.assertIn(("Heading1NewPage", "Usage"), paragraphs)
@@ -993,21 +1001,41 @@ class EndToEndTest(Repository):
             (1, b"", message),
         )
 
-    def test_refuses_a_link_to_a_missing_heading_or_file(self):
+    def test_refuses_a_link_to_a_missing_heading_or_a_file_that_does_not_ship(self):
+        self.write("src/x.yml", "")
         self.write(
             "docs/Example-Guide.md",
-            DOCUMENT + "\nSee [usage](#usage), [scope](#scopes) and [more](More.md).\n",
+            DOCUMENT
+            + "\nSee [usage](#usage), [scope](#scopes) and [x](../src/x.yml).\n",
         )
         result = self.build(*VERSION)
         prefix = "docx-render: docs/Example-Guide.md: a link to "
         message = (
             f"{prefix}#scopes, which does not exist\n"
-            f"{prefix}More.md, which does not exist\n"
+            f"{prefix}../src/x.yml, a file that does not ship with the DOCX\n"
         )
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr.decode()),
             (1, b"", message),
         )
+
+    def test_writes_a_link_to_another_document_as_its_text(self):
+        self.write(
+            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](Example-Setup.md).\n"
+        )
+        result = self.build(*VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertIn(
+            "docx-render: docs/Example-Guide.md: a link to Example-Setup.md, another "
+            "document, written as text\n",
+            result.stderr.decode(),
+        )
+        with tarfile.open(fileobj=io.BytesIO(result.stdout)) as tar:
+            docx = tar.extractfile("./Example-Guide.docx").read()
+        with zipfile.ZipFile(io.BytesIO(docx)) as z:
+            body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
+        [para] = [p for p in body.iter(f"{W}p") if "See the setup." in self.text(p)]
+        self.assertIsNone(para.find(f".//{W}hyperlink"))
 
     def test_renders_a_passage_tagged_with_its_language_in_it(self):
         self.write(
@@ -1019,6 +1047,27 @@ class EndToEndTest(Repository):
             body = ET.fromstring(z.read("word/document.xml")).find(f"{W}body")
         [run] = [r for r in body.iter(f"{W}r") if self.text(r) == "Dvořák"]
         self.assertEqual(run.find(f"{W}rPr/{W}lang").get(f"{W}val"), "cs")
+
+    def test_renders_typographic_marks_and_whole_numbers_where_asked(self):
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nsmart: true\n"
+            "nbsp-digit-groups: true\n",
+        )
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT
+            + "\n## Before -- after\n\n[As GitHub links it](#before----after).\n"
+            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n',
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            text = self.text(ET.fromstring(z.read("word/document.xml")))
+        self.assertIn(
+            "\u201cPlain\u201d it\u2019s \u2018so\u2019 \u2013 2018\u20132020\u2026 "
+            '"x" -- 1 000 260\u00a0000.',
+            text,
+        )
 
     def test_renders_html_comments_as_nothing(self):
         self.write(

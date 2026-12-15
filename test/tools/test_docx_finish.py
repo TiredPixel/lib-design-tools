@@ -335,6 +335,16 @@ class TestOpenings(Case):
         )
         self.assertEqual(self.read("word/media/letterhead-1.png"), LOGO)
 
+    def test_puts_a_letterhead_holding_no_control_in_place(self):
+        company = "<w:p><w:r><w:t>Example Ltd</w:t></w:r></w:p>"
+        parts = template_parts()
+        parts["word/document.xml"] = (
+            f"<w:document {NAMESPACES}><w:body>{company}<w:p/>{SECT_BODY}</w:body>"
+            "</w:document>"
+        )
+        self.finish(template=parts, opening="letterhead")
+        self.assertEqual(self.cover(), canon(company))
+
     def test_puts_nothing_in_place_of_the_title_block_with_none(self):
         self.finish(opening="none")
         self.assertEqual(self.cover(), "")

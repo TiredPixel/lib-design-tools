@@ -3,9 +3,9 @@
 import unittest
 
 import docx_filter
-import temp_tree
 
 WORD = {"t": "Str", "c": "word"}
+SPACE = {"t": "Space"}
 
 
 def element(tag, *content):
@@ -29,11 +29,11 @@ def raw(tag, raw_format, text):
 
 
 def transformed(node, character_styles=True):
-    return docx_filter.transform(node, character_styles, root=".")[0]
+    return docx_filter.transform(node, character_styles)[0]
 
 
 def refused(node):
-    return docx_filter.transform(node, character_styles=True, root=".")[1]
+    return docx_filter.transform(node, character_styles=True)[1]
 
 
 class TestCode(unittest.TestCase):
@@ -153,8 +153,15 @@ class TestLanguage(unittest.TestCase):
             raw("RawInline", "html", "</span>"),
         )
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True, root="."),
-            (element("Para", WORD, self.tagged("Span", "cs", WORD)), [], []),
+            docx_filter.transform(node, character_styles=True),
+            (
+                element("Para", WORD, self.tagged("Span", "cs", WORD)),
+                [],
+                [],
+                [],
+                [],
+                [],
+            ),
         )
 
     def test_makes_a_div_of_blocks_between_div_tags(self):
@@ -164,8 +171,8 @@ class TestLanguage(unittest.TestCase):
             raw("RawBlock", "html", "</div>\n"),
         ]
         self.assertEqual(
-            docx_filter.transform(node, character_styles=True, root="."),
-            ([self.tagged("Div", "de", element("Para", WORD))], [], []),
+            docx_filter.transform(node, character_styles=True),
+            ([self.tagged("Div", "de", element("Para", WORD))], [], [], [], [], []),
         )
 
     def test_refuses_a_tag_without_its_pair(self):
@@ -179,11 +186,121 @@ class TestLanguage(unittest.TestCase):
         )
 
 
-class TestLinks(temp_tree.TempTreeTestCase):
+class TestCustomStyle(unittest.TestCase):
+    def opening(self, style="Plain Link"):
+        return raw("RawInline", "html", f'<span custom-style="{style}">')
+
+    def closing(self):
+        return raw("RawInline", "html", "</span>")
+
+    def outstyled(self, node):
+        return docx_filter.transform(node, character_styles=True)[3]
+
+    def test_makes_a_span_of_a_passage_between_span_tags(self):
+        target = "https://example.com/"
+        node = link(WORD, self.opening(), WORD, self.closing(), target=target)
+        self.assertEqual(
+            docx_filter.transform(node, character_styles=True),
+            (link(WORD, span("Plain Link", WORD), target=target), [], [], [], [], []),
+        )
+
+    def test_pairs_tags_nested_in_another_language(self):
+        node = element(
+            "Para",
+            raw("RawInline", "html", '<span lang="cs">'),
+            self.opening(),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(
+            transformed(node),
+            element(
+                "Para",
+                {
+                    "t": "Span",
+                    "c": [["", [], [["lang", "cs"]]], [span("Plain Link", WORD)]],
+                },
+            ),
+        )
+
+    def test_leaves_bold_and_italic_inside_or_around_it_direct(self):
+        for case, (node, expected) in {
+            "bold and italic inside": (
+                element(
+                    "Para",
+                    self.opening(),
+                    element("Strong", WORD),
+                    element("Emph", WORD),
+                    self.closing(),
+                ),
+                element(
+                    "Para",
+                    span("Plain Link", element("Strong", WORD), element("Emph", WORD)),
+                ),
+            ),
+            "bold around": (
+                element("Strong", self.opening(), WORD, self.closing()),
+                element("Strong", span("Plain Link", WORD)),
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(transformed(node), expected)
+
+    def test_refuses_one_around_a_link_or_code(self):
+        # pandoc gives a run only its innermost character style.
+        code = {"t": "Code", "c": [["", [], []], "x"]}
+        node = element(
+            "Para",
+            self.opening(),
+            link(WORD),
+            self.closing(),
+            self.opening("Mark"),
+            WORD,
+            code,
+            self.closing(),
+        )
+        self.assertEqual(
+            self.outstyled(node), [("Plain Link", "Link"), ("Mark", "Code")]
+        )
+
+    def test_refuses_one_around_another(self):
+        node = element(
+            "Para",
+            self.opening(),
+            self.opening("Mark"),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(self.outstyled(node), [("Plain Link", "Span")])
+
+    def test_passes_one_around_a_language(self):
+        node = element(
+            "Para",
+            self.opening(),
+            raw("RawInline", "html", '<span lang="cs">'),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(self.outstyled(node), [])
+
+    def test_passes_one_around_a_link_in_a_note(self):
+        note = element("Note", element("Para", link(WORD)))
+        node = element("Para", self.opening(), WORD, note, self.closing())
+        self.assertEqual(self.outstyled(node), [])
+
+    def test_passes_one_around_an_image_whose_alt_holds_a_link_or_code(self):
+        code = {"t": "Code", "c": [["", [], []], "x"]}
+        image = element("Image", ["", [], []], [link(WORD), code], ["i.png", ""])
+        node = element("Para", self.opening(), image, self.closing())
+        self.assertEqual(self.outstyled(node), [])
+
+
+class TestLinks(unittest.TestCase):
     def missing(self, *blocks):
-        return docx_filter.transform(
-            list(blocks), character_styles=True, root=self.root
-        )[2]
+        return docx_filter.transform(list(blocks), character_styles=True)[2]
 
     def test_refuses_a_link_to_an_id_nothing_carries(self):
         heading = element("Header", 1, ["intro", [], []], [WORD])
@@ -195,20 +312,42 @@ class TestLinks(temp_tree.TempTreeTestCase):
         )
         self.assertEqual(self.missing(heading, para), ["#x", "#"])
 
-    def test_refuses_a_link_to_a_file_missing_from_the_root(self):
-        self.write("a b.md", "")
+    def test_writes_a_link_to_a_markdown_document_as_its_text(self):
         para = element(
             "Para",
-            link(WORD, target="a%20b.md?q#part"),
-            link(WORD, target="c.md#part"),
+            link(WORD, target="Other.md"),
+            link(WORD, target="../a%20b.md?q#part"),
         )
-        self.assertEqual(self.missing(para), ["c.md#part"])
+        document, _, missing, _, unlinked, files = docx_filter.transform(
+            para, character_styles=True
+        )
+        plain = {"t": "Span", "c": [["", [], []], [WORD]]}
+        self.assertEqual(document, element("Para", plain, plain))
+        self.assertEqual(
+            (missing, unlinked, files), ([], ["Other.md", "../a%20b.md?q#part"], [])
+        )
+
+    def test_refuses_a_relative_link_to_any_other_file(self):
+        para = element(
+            "Para",
+            link(WORD, target="../src/x.yml"),
+            link(WORD, target="figure.png#a"),
+            link(WORD, target="https://example.com/x.yml"),
+            link(WORD, target="mailto:a@example.com"),
+            link(WORD, target="/src/x.yml"),
+            link(WORD, target="/docs/Other.md"),
+        )
+        _, _, _, _, unlinked, files = docx_filter.transform(para, character_styles=True)
+        self.assertEqual(
+            (unlinked, files),
+            (["/docs/Other.md"], ["../src/x.yml", "figure.png#a", "/src/x.yml"]),
+        )
 
     def test_decodes_a_link_to_an_id(self):
         heading = element("Header", 1, ["café", [], []], [WORD])
         para = element("Para", link(WORD, target="#caf%C3%A9"))
-        document, _, missing = docx_filter.transform(
-            [heading, para], character_styles=True, root=self.root
+        document, _, missing, *_ = docx_filter.transform(
+            [heading, para], character_styles=True
         )
         self.assertEqual(missing, [])
         self.assertEqual(document[1]["c"][0]["c"][2][0], "#café")
@@ -233,9 +372,7 @@ class TestWalk(unittest.TestCase):
             code_block(["sh"]),
             element("Para", element("Emph", WORD), raw("RawInline", "html", "<i>")),
         )
-        document, dropped, _ = docx_filter.transform(
-            node, character_styles=True, root="."
-        )
+        document, dropped, *_ = docx_filter.transform(node, character_styles=True)
         self.assertEqual(
             document,
             nested(
@@ -251,4 +388,83 @@ class TestWalk(unittest.TestCase):
         meta = {"t": {"t": "MetaInlines", "c": [element("Strong", WORD)]}}
         self.assertEqual(
             transformed(meta), {"t": {"t": "MetaInlines", "c": [span("Strong", WORD)]}}
+        )
+
+
+def text(*words, space=SPACE):
+    """A paragraph of `words` as Strs, each pair parted by `space`."""
+    inlines = []
+    for word in words:
+        if inlines:
+            inlines.append(space)
+        inlines.append({"t": "Str", "c": word})
+    return element("Para", *inlines)
+
+
+def grouped(node):
+    return docx_filter.transform(node, character_styles=False, nbsp_digit_groups=True)[
+        0
+    ]
+
+
+class TestDigitGroups(unittest.TestCase):
+    def test_makes_the_space_between_digit_groups_a_no_break_space(self):
+        for case, (words, expected) in {
+            "thousands": (["260", "000"], ["260 000"]),
+            "millions": (["1", "234", "567"], ["1 234 567"]),
+            "a currency and a full stop": (["£12", "500."], ["£12 500."]),
+            "words around": (
+                ["about", "260", "000", "people"],
+                ["about", "260 000", "people"],
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(grouped(text(*words)), text(*expected))
+
+    def test_joins_across_a_line_break_too(self):
+        self.assertEqual(
+            grouped(text("260", "000", space={"t": "SoftBreak"})),
+            text("260 000"),
+        )
+
+    def test_leaves_numbers_that_are_not_groups(self):
+        for case, words in {
+            "a year then a number": ["2018", "100"],
+            "a group of two after": ["260", "00"],
+            "a group of four after": ["260", "0000"],
+            "a word after": ["260", "people"],
+            "a word before": ["page", "260"],
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(grouped(text(*words)), text(*words))
+
+    def test_leaves_a_space_beside_other_inlines(self):
+        code = {"t": "Code", "c": [["", [], []], "000"]}
+        node = element("Para", {"t": "Str", "c": "260"}, SPACE, code)
+        self.assertEqual(grouped(node), node)
+
+    def test_reaches_groups_inside_other_inlines(self):
+        self.assertEqual(
+            grouped(element("Emph", *text("260", "000")["c"])),
+            element("Emph", *text("260 000")["c"]),
+        )
+
+    def test_leaves_the_space_unasked(self):
+        self.assertEqual(transformed(text("260", "000")), text("260", "000"))
+
+
+def header(identifier, *inlines):
+    return element("Header", 2, [identifier, [], []], list(inlines))
+
+
+class TestIds(unittest.TestCase):
+    def test_gives_each_heading_its_plain_reading_s_id_wherever_it_stands(self):
+        smart = [
+            header("before--after", WORD),
+            element("BlockQuote", header("a", WORD)),
+        ]
+        plain = [header("before----after", WORD), element("BlockQuote", header("b"))]
+        self.assertEqual(
+            docx_filter.with_ids(smart, plain),
+            [header("before----after", WORD), element("BlockQuote", header("b", WORD))],
         )

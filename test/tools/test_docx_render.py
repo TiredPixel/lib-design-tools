@@ -96,6 +96,11 @@ shift
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 WORD = {"t": "Str", "c": "word"}
+# A number in digit groups, as pandoc reads 260 000.
+GROUPS = {
+    "t": "Para",
+    "c": [{"t": "Str", "c": "260"}, {"t": "Space"}, {"t": "Str", "c": "000"}],
+}
 
 
 def styles(*held):
@@ -662,18 +667,10 @@ class TestSidecar(Case):
             self.out(), ["Guide.cs-CZ.docx", "Guide.docx", "Handbook.docx"]
         )
 
-    def test_resolves_a_translation_s_links_in_its_own_folder(self):
+    def test_runs_pandoc_in_a_translation_s_own_folder(self):
+        """From which alone its images are found, as GitHub finds them."""
         self.document("docs", title="Guide")
-        src = self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
-        link = {"t": "Link", "c": [["", [], []], [WORD], ["figure.png", ""]]}
-        self.read({"t": "Para", "c": [link]})
-        self.write("repo/docs/figure.png", "")
-        result = self.docx("Guide/cs-CZ")
-        self.assertEqual(
-            (result.returncode, result.stderr),
-            (1, f"docx-render: {src}: a link to figure.png, which does not exist\n"),
-        )
-        self.write("repo/docs/Guide/figure.png", "")
+        self.document("docs", title="Průvodce", lang="cs-CZ", name="Guide/cs-CZ")
         result = self.docx("Guide/cs-CZ")
         self.assertEqual(
             (result.returncode, result.stderr), (0, self.wrote("Guide.cs-CZ"))
@@ -1114,6 +1111,127 @@ class TestCharacterStyles(Case):
             (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
         )
         self.assertEqual(len(self.calls("finish")), 1)
+
+
+class TestTypography(Case):
+    """--smart and --nbsp-digit-groups, each overridden by its sidecar key."""
+
+    def setUp(self):
+        super().setUp()
+        self.read(GROUPS)
+
+    def read_from(self):
+        """The --from of each read of the document."""
+        return [call[1] for call in self.calls("read")]
+
+    def test_reads_plain_gfm_unasked(self):
+        self.document("docs", title="Guide")
+        self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(self.read_from(), ["--from=gfm"])
+
+    def test_reads_smart_gfm_from_its_option_or_key(self):
+        for case, (args, key) in {
+            "option": (["--smart"], None),
+            "key": ([], "true"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", smart=key)
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read_from(), ["--from=gfm", "--from=gfm+smart"])
+
+    def test_reads_plain_gfm_where_its_key_turns_the_option_off(self):
+        self.document("docs", title="Guide", smart="false")
+        self.assertEqual(self.docx("--smart").returncode, 0)
+        self.assertEqual(self.read_from(), ["--from=gfm"])
+
+    def test_leaves_the_space_between_digit_groups_unasked(self):
+        self.document("docs", title="Guide")
+        self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(self.handed(), [GROUPS])
+
+    def test_makes_it_a_no_break_space_from_its_option_or_key(self):
+        joined = [{"t": "Para", "c": [{"t": "Str", "c": "260\u00a0000"}]}]
+        for case, (args, key) in {
+            "option": (["--nbsp-digit-groups"], None),
+            "key": ([], "true"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", **{"nbsp-digit-groups": key})
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.handed(), joined)
+
+    def test_leaves_it_where_its_key_turns_the_option_off(self):
+        self.document("docs", title="Guide", **{"nbsp-digit-groups": "false"})
+        self.assertEqual(self.docx("--nbsp-digit-groups").returncode, 0)
+        self.assertEqual(self.handed(), [GROUPS])
+
+
+class TestCustomStyle(Case):
+    """A span in a character style of its own, which the template must name."""
+
+    def styled(self, *inlines):
+        """Have the stand-in pandoc read `inlines` between custom-style span tags."""
+        self.read(
+            {
+                "t": "Para",
+                "c": [
+                    {
+                        "t": "RawInline",
+                        "c": ["html", '<span custom-style="Plain Link">'],
+                    },
+                    *inlines,
+                    {"t": "RawInline", "c": ["html", "</span>"]},
+                ],
+            }
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.document("docs", title="Guide")
+
+    def test_hands_pandoc_a_span_in_a_style_the_template_names(self):
+        self.styled(WORD)
+        self.write(
+            "repo/Template.dotx", styles(("character", "PlainLink", "Plain Link"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+        attr = ["", [], [["custom-style", "Plain Link"]]]
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
+        )
+
+    def test_refuses_a_style_the_template_lacks_before_writing(self):
+        self.styled(WORD)
+        for held in ([], [("paragraph", "PlainLink", "Plain Link")]):
+            with self.subTest(held=held):
+                self.write("repo/Template.dotx", styles(*held))
+                result = self.docx()
+                message = (
+                    "docx-render: docs/Guide.md: custom-style: Template.dotx holds no "
+                    "character style named Plain Link\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (1, message))
+                self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_one_around_a_link_or_styled_span_before_writing(self):
+        link = {"t": "Link", "c": [["", [], []], [WORD], ["https://example.com/", ""]]}
+        span = {"t": "Span", "c": [["", [], [["custom-style", "Mark"]]], [WORD]]}
+        for inline, held in ((link, "a link"), (span, "another styled span")):
+            with self.subTest(held=held):
+                self.styled(inline)
+                result = self.docx()
+                message = (
+                    "docx-render: docs/Guide.md: a span styled Plain Link around "
+                    f"{held}, whose own style pandoc gives the text instead\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (1, message))
+                self.assertEqual(self.calls("pandoc"), [])
 
 
 class TestRaw(Case):
