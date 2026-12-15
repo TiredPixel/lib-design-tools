@@ -1,6 +1,6 @@
 # lib-design-tools
 
-Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, rendering Markdown to DOCX against one and diffing Word files, with the image, Compose services, runners and make targets that run them. A repository takes it as a submodule, includes its make and Compose files, and keeps eight small files of its own. Every convention is a default the repository can change (*Changing a default*), save the guards in *What stays fixed*. Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
+Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, rendering Markdown to DOCX against one and diffing Word files, with the image, Compose services, runners and make targets that run them. A repository takes it as a submodule, includes its make and Compose files, and keeps eight small files of its own. Every convention is a default the repository can change (*Changing a default*); the guards are the strictest, kept unless its own needs call for something else (*Changing a guard*). Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
 
 ## Adding the tools to a repository
 
@@ -160,13 +160,15 @@ services:
 
 A plain `docker compose run` reads none of the Makefile's settings and stops, so the checks run through make.
 
-## What stays fixed
+## Changing a guard
+
+These defaults guard the repository's secrets, token and tree. A repository keeps each as it is unless its own needs call for something else, and one departing from a guard keeps what it protects safe itself.
 
 - **The review gate** (`review.yml`, copied whole, and its `review` environment): keeps an unreviewed pull request from running with the repository's secrets.
 - **`build.yml`'s token limits** (each of its jobs' `permissions`, `persist-credentials: false`, the `cache` job's `if:`): keep a pull request's or an app's code from writing with the token. A job the repository adds sets its own, on the same pattern.
-- **`make lint` and `make test`:** CI runs `make test` as the gate, so neither can be replaced; a check changes in `bin/settings`, and a step goes before either.
+- **`make lint` and `make test`:** CI runs `make test` as the gate; a check changes in `bin/settings`, and a step goes before either. `OWN_TARGETS` takes neither name, so a repository wanting another gate copies what it needs of `common.mk` in place of the `include`.
 - **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change, staged or untracked, or a changed library checkout, and commits tracked files only, with each new file `git add -N` marks, as `docker/upgrade` does each lock it writes, as `Upgrade pins`.
-- **Not settings:** the image's tree at `/home/x/r` and user `x`; `tmp/` for working files; `make format` writing to the tree through `tooling`'s mounts, which `skip_paths` narrows.
+- **The image's layout:** its tree at `/home/x/r` and user `x`, which a repository changes only by building an image of its own; `tmp/` for working files; `make format` writing to the tree through `tooling`'s mounts, which `skip_paths` narrows.
 
 ## Running the make targets
 
@@ -197,7 +199,7 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
 - The last step, lib-shell-common's *Checking for workflow proposals in CI*, is optional.
-- The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the template's jobs keep their token limits (*What stays fixed*), and the `push` branches stay the default branch alone, so only it writes the cache later builds take layers from.
+- The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the template's jobs keep their token limits (*Changing a guard*), and the `push` branches stay the default branch alone, so only it writes the cache later builds take layers from.
 - With no cache image, drop the `cache` job, `make dev` and `.dockerrepo`.
 - Where tags release nothing, the `tags` trigger and *Check tag* may be dropped.
 - A repository may add jobs of its own, each with its own `permissions`, such as one on a tag that builds the documents and attaches them to the tag's GitHub release with `contents: write`, run only on a person's push as the `cache` job is.
