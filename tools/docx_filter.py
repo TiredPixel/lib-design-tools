@@ -9,13 +9,16 @@ note is styled apart from the text around its reference. Inlines between <span l
 and </span> in one inline list, or blocks between <div lang="X"> and </div> in one block
 list, become a Span or Div in language X, which the writer gives each run as w:lang's
 val alone, so Word checks the spelling in X of all but its East Asian and complex-script
-text, whose languages, w:eastAsia and w:bidi, stay unset. Raw markup the writer drops
-without a warning, any but openxml, is refused, but for html holding only comments and
-whitespace. A link to an id no element carries, or to a local file missing from the
-document's folder, is refused too, as pandoc writes either without a warning. Under
---nbsp-digit-groups, a space or line break between a group of one to three digits and
-one of three, as in 260 000, becomes a no-break space, so Word keeps the number on one
-line.
+text, whose languages, w:eastAsia and w:bidi, stay unset. Inlines between <span
+custom-style="NAME"> and </span> in one inline list become a Span in the character style
+NAME, which tools/docx-render requires the template to name; one holding a link, code or
+another such span, whose own style would take its place, is refused. Raw markup the
+writer drops without a warning, any but openxml, is refused, but for html holding only
+comments and whitespace. A link to an id no element carries, or to a local file missing
+from the document's folder, is refused too, as pandoc writes either without a warning.
+Under --nbsp-digit-groups, a space or line break between a group of one to three digits
+and one of three, as in 260 000, becomes a no-break space, so Word keeps the number on
+one line.
 """
 
 import pathlib
@@ -27,6 +30,8 @@ STYLES = {"Strong": "Strong", "Emph": "Emphasis"}
 STYLED = {"Strong", "Emph", "Link", "Code"}
 # The styled inlines each may sit inside or around and still take its style.
 BESIDE = {"Strong": frozenset({"Emph"}), "Emph": frozenset()}
+# The styled inlines whose own style replaces that of a custom-style span around them.
+OUTSTYLED = frozenset({"Link", "Code", "Span"})
 RAW = {"RawBlock", "RawInline"}
 # Where in its content each element with attributes holds them.
 ATTRIBUTED = {"Header": 1} | dict.fromkeys(
@@ -35,11 +40,15 @@ ATTRIBUTED = {"Header": 1} | dict.fromkeys(
 # An HTML comment, ended as HTML5 and pandoc's reader end it, so <!--> and <!---> are
 # whole comments and --!> ends one.
 COMMENT = re.compile(r"<!--(?:-?>|.*?--!?>)", re.DOTALL)
-# The opening and closing tags of a passage in another language, as pandoc's gfm reader
-# gives each, and the element a pair of them makes.
-LANG = {
-    "RawInline": (re.compile(r'<span lang="([^"]+)">'), "</span>", "Span"),
-    "RawBlock": (re.compile(r'<div lang="([^"]+)">\n'), "</div>\n", "Div"),
+# The opening and closing tags of a passage in another language or a character style, as
+# pandoc's gfm reader gives each, and the element a pair of them makes.
+PAIRS = {
+    "RawInline": (
+        re.compile(r'<span (lang|custom-style)="([^"]+)">'),
+        "</span>",
+        "Span",
+    ),
+    "RawBlock": (re.compile(r'<div (lang)="([^"]+)">\n'), "</div>\n", "Div"),
 }
 
 # Each end of a space between digit groups: the last group, of one to three digits, of
@@ -49,11 +58,30 @@ GROUP_AFTER = re.compile(r"\d{3}(?!\d)")
 SPACES = {"Space", "SoftBreak"}
 
 
+def custom_style(node):
+    """The character style the Span `node` names, else None."""
+    return next(
+        (value for key, value in node["c"][0][2] if key == "custom-style"), None
+    )
+
+
 def styled(tag, node):
     """Whether the element `node`, tagged `tag`, carries a character style."""
     if tag == "Span":
-        return any(key == "custom-style" for key, _ in node["c"][0][2])
+        return custom_style(node) is not None
     return tag in STYLED
+
+
+def span_styles(node):
+    """The name of each character style a Span in `node` takes."""
+    if isinstance(node, list):
+        return set().union(*map(span_styles, node))
+    if not isinstance(node, dict):
+        return set()
+    found = set().union(*map(span_styles, node.values()))
+    if node.get("t") == "Span" and (style := custom_style(node)) is not None:
+        found.add(style)
+    return found
 
 
 def dropped(raw_format, text):
@@ -63,20 +91,20 @@ def dropped(raw_format, text):
 
 
 def tagged(items):
-    """`items` with each language tag pair made a Span or Div of what it holds."""
+    """`items` with each tag pair of PAIRS made a Span or Div of what it holds."""
     out, opened = [], []
     for item in items:
         kind = item.get("t") if isinstance(item, dict) else None
-        if kind in LANG and item["c"][0] == "html":
-            opening, closing, element = LANG[kind]
+        if kind in PAIRS and item["c"][0] == "html":
+            opening, closing, element = PAIRS[kind]
             text = item["c"][1]
             if text == closing and opened:
-                start, lang = opened.pop()
-                attr = ["", [], [["lang", lang]]]
+                start, key, value = opened.pop()
+                attr = ["", [], [[key, value]]]
                 out[start:] = [{"t": element, "c": [attr, out[start + 1 :]]}]
                 continue
             if match := opening.fullmatch(text):
-                opened.append((len(out), match[1]))
+                opened.append((len(out), match[1], match[2]))
         out.append(item)
     return out
 
@@ -131,11 +159,12 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
     """Return `document` as the writer is to have it, and what it is to refuse.
 
     That is the raw markup the writer drops, checked last at each element so it is what
-    the writer is handed, and the target of each link to nothing in the document or
-    under `root`. Under `nbsp_digit_groups`, each space between digit groups is a
-    no-break space.
+    the writer is handed, the target of each link to nothing in the document or under
+    `root`, and, for each Span whose character style a link, code or styled span it
+    holds outstyles, that style and the inline's tag. Under `nbsp_digit_groups`, each
+    space between digit groups is a no-break space.
     """
-    refused, ids, targets = [], set(), []
+    refused, ids, targets, outstyled = [], set(), [], []
 
     def walk(node, around):
         """`node` transformed, and the tag of each styled inline it is or holds.
@@ -166,6 +195,9 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
         if tag == "Note":
             # Its text is styled as a story of its own, bearing on nothing around.
             return {k: walk(v, frozenset())[0] for k, v in node.items()}, frozenset()
+        if tag == "Image":
+            # pandoc writes its alt text as the descr attribute, not as runs.
+            return {k: walk(v, around)[0] for k, v in node.items()}, frozenset()
         own = frozenset({tag}) if tag is not None and styled(tag, node) else frozenset()
         pairs = {key: walk(value, around | own) for key, value in node.items()}
         node = {key: n for key, (n, _) in pairs.items()}
@@ -178,6 +210,9 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
             node = {"t": "Span", "c": [attr, node["c"]]}
         elif tag in RAW and dropped(*node["c"]):
             refused.append(tuple(node["c"]))
+        elif tag == "Span" and own:
+            style = custom_style(node)
+            outstyled.extend((style, inner) for inner in sorted(held & OUTSTYLED))
         return node, own | held
 
     def missing(target):
@@ -189,4 +224,9 @@ def transform(document, character_styles, root, nbsp_digit_groups=False):
         return not (pathlib.Path(root) / urllib.parse.unquote(url.path)).exists()
 
     document = walk(document, frozenset())[0]
-    return document, refused, [target for target in targets if missing(target)]
+    return (
+        document,
+        refused,
+        [target for target in targets if missing(target)],
+        outstyled,
+    )

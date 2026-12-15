@@ -1180,6 +1180,68 @@ class TestTypography(Case):
         self.assertEqual(self.handed(), [GROUPS])
 
 
+class TestCustomStyle(Case):
+    """A span in a character style of its own, which the template must name."""
+
+    def styled(self, *inlines):
+        """Have the stand-in pandoc read `inlines` between custom-style span tags."""
+        self.read(
+            {
+                "t": "Para",
+                "c": [
+                    {
+                        "t": "RawInline",
+                        "c": ["html", '<span custom-style="Plain Link">'],
+                    },
+                    *inlines,
+                    {"t": "RawInline", "c": ["html", "</span>"]},
+                ],
+            }
+        )
+
+    def setUp(self):
+        super().setUp()
+        self.document("docs", title="Guide")
+
+    def test_hands_pandoc_a_span_in_a_style_the_template_names(self):
+        self.styled(WORD)
+        self.write(
+            "repo/Template.dotx", styles(("character", "PlainLink", "Plain Link"))
+        )
+        self.assertEqual(self.docx().returncode, 0)
+        attr = ["", [], [["custom-style", "Plain Link"]]]
+        self.assertEqual(
+            self.handed(), [{"t": "Para", "c": [{"t": "Span", "c": [attr, [WORD]]}]}]
+        )
+
+    def test_refuses_a_style_the_template_lacks_before_writing(self):
+        self.styled(WORD)
+        for held in ([], [("paragraph", "PlainLink", "Plain Link")]):
+            with self.subTest(held=held):
+                self.write("repo/Template.dotx", styles(*held))
+                result = self.docx()
+                message = (
+                    "docx-render: docs/Guide.md: custom-style: Template.dotx holds no "
+                    "character style named Plain Link\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (1, message))
+                self.assertEqual(self.calls("pandoc"), [])
+
+    def test_refuses_one_around_a_link_or_styled_span_before_writing(self):
+        link = {"t": "Link", "c": [["", [], []], [WORD], ["https://example.com/", ""]]}
+        span = {"t": "Span", "c": [["", [], [["custom-style", "Mark"]]], [WORD]]}
+        for inline, held in ((link, "a link"), (span, "another styled span")):
+            with self.subTest(held=held):
+                self.styled(inline)
+                result = self.docx()
+                message = (
+                    "docx-render: docs/Guide.md: a span styled Plain Link around "
+                    f"{held}, whose own style pandoc gives the text instead\n"
+                )
+                self.assertEqual((result.returncode, result.stderr), (1, message))
+                self.assertEqual(self.calls("pandoc"), [])
+
+
 class TestRaw(Case):
     """Raw markup, which the DOCX writer would drop without a warning."""
 

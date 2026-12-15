@@ -31,13 +31,15 @@ USAGE = (
 )
 SETTINGS = "docx_templates() {\n    printf '%s\\0' Template.dotx\n}\n"
 
-# The character styles --character-styles needs, which pandoc's reference document
-# lacks.
+# The character styles --character-styles needs, and one the document names, which
+# pandoc's reference document lacks.
 CHARACTER_STYLES = (
     '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/>'
     "<w:rPr><w:b/></w:rPr></w:style>"
     '<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/>'
     "<w:rPr><w:i/></w:rPr></w:style>"
+    '<w:style w:type="character" w:styleId="PlainLink"><w:name w:val="Plain Link"/>'
+    "</w:style>"
 )
 
 # A style's base or next style named by its display name rather than its id, as in
@@ -75,7 +77,8 @@ DOCUMENT = """\
 # Introduction
 
 A paragraph, **bold** and *italic*, ***both***, **`code`** and
-[**linked**](https://example.com).
+[**linked**](https://example.com), and
+[<span custom-style="Plain Link">plain</span>](https://example.com/).
 
 ## Scope
 
@@ -724,6 +727,11 @@ class EndToEndTest(Repository):
                     {tag for tag in ("b", "i") if rpr.find(f"{W}{tag}") is not None},
                     set(direct),
                 )
+        # A span in the template's character style, in place of the link's around it.
+        [link] = [h for h in body.iter(f"{W}hyperlink") if self.text(h) == "plain"]
+        self.assertEqual(
+            [s.get(f"{W}val") for s in link.iter(f"{W}rStyle")], ["PlainLink"]
+        )
         # Each chapter on a new page, the plain chapter style left to nothing.
         self.assertIn(("Heading1NewPage", "Introduction"), paragraphs)
         self.assertIn(("Heading1NewPage", "Usage"), paragraphs)

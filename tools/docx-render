@@ -19,6 +19,8 @@ and writes it to <name>.docx, or a template to <name>.dotx, which tools/docx-fin
 finishes, with new-page-chapters only after a cover, and tools/ooxml-check checks
 outside --out; it is moved into --out only once checked, so a run that fails leaves the
 documents before it in place. Both are found beside this script, a link to it resolved.
+Each character style a span takes in the changed AST must be one the template names, as
+pandoc would otherwise add an empty one.
 
 A document's <name> is its category, where it has one, and title, each space a hyphen. A
 translation of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with
@@ -76,6 +78,8 @@ FLAGS = ("character-styles", "smart", "nbsp-digit-groups", *FINISH_FLAGS)
 # Its keys taking true or false.
 SWITCHES = ("contents", *FLAGS)
 EXTENSIONS = {"document": "docx", "template": "dotx"}
+# How a refusal names each inline in docx_filter.OUTSTYLED.
+OUTSTYLED = {"Link": "a link", "Code": "code", "Span": "another styled span"}
 # How every git-lfs pointer file opens. actions/checkout fetches LFS for the checked-out
 # repository, not for its submodules, and pandoc embeds a pointer as though it were an
 # image.
@@ -282,11 +286,11 @@ def refuse(problems):
         sys.exit(1)
 
 
-def missing_style(template):
-    """The first of Strong and Emphasis the template holds no character style named.
+def missing_style(template, names):
+    """The first of `names` the template holds no character style named, else None.
 
     pandoc finds a span's style by name, whatever its id, and adds an empty style where
-    the template holds none of that name, so bold and italic would be lost unseen.
+    the template holds none of that name, so the span's look would be lost unseen.
     """
     with zipfile.ZipFile(template) as z:
         styles = ET.fromstring(z.read("word/styles.xml"))
@@ -296,7 +300,7 @@ def missing_style(template):
         if style.get(f"{W}type") == "character"
         for name in style.iterfind(f"{W}name")
     }
-    return next((s for s in ("Strong", "Emphasis") if s not in held), None)
+    return next((s for s in names if s not in held), None)
 
 
 def pointers(docx):
@@ -495,7 +499,7 @@ def build_one(arguments, templates, build, built_from, root, name):
     check_name(arguments, src, root, name, fields)
     template = pick(meta, fields["template"], templates)
     if fields["character-styles"]:
-        style = missing_style(template)
+        style = missing_style(template, docx_filter.STYLES.values())
         if style is not None:
             sys.exit(
                 cli.escaped(
@@ -520,7 +524,7 @@ def build_one(arguments, templates, build, built_from, root, name):
     document = read(src)
     if fields["smart"]:
         document = docx_filter.with_ids(read(src, "+smart"), document)
-    document, refused, missing = docx_filter.transform(
+    document, refused, missing, outstyled = docx_filter.transform(
         document,
         fields["character-styles"],
         folder,
@@ -532,6 +536,20 @@ def build_one(arguments, templates, build, built_from, root, name):
         for raw_format, text in refused
     )
     refuse(f"{src}: a link to {target}, which does not exist" for target in missing)
+    refuse(
+        f"{src}: a span styled {style} around {OUTSTYLED[inner]}, whose own style "
+        "pandoc gives the text instead"
+        for style, inner in outstyled
+    )
+    if used := sorted(docx_filter.span_styles(document)):
+        style = missing_style(template, used)
+        if style is not None:
+            sys.exit(
+                cli.escaped(
+                    f"{PROG}: {src}: custom-style: {template} holds no character style "
+                    f"named {style}"
+                )
+            )
     rendered = build / file
     env = dict(os.environ)
     if day := cli.date(arguments.date):

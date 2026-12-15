@@ -155,7 +155,7 @@ class TestLanguage(unittest.TestCase):
         )
         self.assertEqual(
             docx_filter.transform(node, character_styles=True, root="."),
-            (element("Para", WORD, self.tagged("Span", "cs", WORD)), [], []),
+            (element("Para", WORD, self.tagged("Span", "cs", WORD)), [], [], []),
         )
 
     def test_makes_a_div_of_blocks_between_div_tags(self):
@@ -166,7 +166,7 @@ class TestLanguage(unittest.TestCase):
         ]
         self.assertEqual(
             docx_filter.transform(node, character_styles=True, root="."),
-            ([self.tagged("Div", "de", element("Para", WORD))], [], []),
+            ([self.tagged("Div", "de", element("Para", WORD))], [], [], []),
         )
 
     def test_refuses_a_tag_without_its_pair(self):
@@ -178,6 +178,118 @@ class TestLanguage(unittest.TestCase):
         self.assertEqual(
             refused(node), [("html", "</span>"), ("html", '<span lang="cs">')]
         )
+
+
+class TestCustomStyle(unittest.TestCase):
+    def opening(self, style="Plain Link"):
+        return raw("RawInline", "html", f'<span custom-style="{style}">')
+
+    def closing(self):
+        return raw("RawInline", "html", "</span>")
+
+    def outstyled(self, node):
+        return docx_filter.transform(node, character_styles=True, root=".")[3]
+
+    def test_makes_a_span_of_a_passage_between_span_tags(self):
+        target = "https://example.com/"
+        node = link(WORD, self.opening(), WORD, self.closing(), target=target)
+        self.assertEqual(
+            docx_filter.transform(node, character_styles=True, root="."),
+            (link(WORD, span("Plain Link", WORD), target=target), [], [], []),
+        )
+
+    def test_pairs_tags_nested_in_another_language(self):
+        node = element(
+            "Para",
+            raw("RawInline", "html", '<span lang="cs">'),
+            self.opening(),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(
+            transformed(node),
+            element(
+                "Para",
+                {
+                    "t": "Span",
+                    "c": [["", [], [["lang", "cs"]]], [span("Plain Link", WORD)]],
+                },
+            ),
+        )
+
+    def test_leaves_bold_and_italic_inside_or_around_it_direct(self):
+        for case, (node, expected) in {
+            "bold and italic inside": (
+                element(
+                    "Para",
+                    self.opening(),
+                    element("Strong", WORD),
+                    element("Emph", WORD),
+                    self.closing(),
+                ),
+                element(
+                    "Para",
+                    span("Plain Link", element("Strong", WORD), element("Emph", WORD)),
+                ),
+            ),
+            "bold around": (
+                element("Strong", self.opening(), WORD, self.closing()),
+                element("Strong", span("Plain Link", WORD)),
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(transformed(node), expected)
+
+    def test_refuses_one_around_a_link_or_code(self):
+        # pandoc gives a run only its innermost character style.
+        code = {"t": "Code", "c": [["", [], []], "x"]}
+        node = element(
+            "Para",
+            self.opening(),
+            link(WORD),
+            self.closing(),
+            self.opening("Mark"),
+            WORD,
+            code,
+            self.closing(),
+        )
+        self.assertEqual(
+            self.outstyled(node), [("Plain Link", "Link"), ("Mark", "Code")]
+        )
+
+    def test_refuses_one_around_another(self):
+        node = element(
+            "Para",
+            self.opening(),
+            self.opening("Mark"),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(self.outstyled(node), [("Plain Link", "Span")])
+
+    def test_passes_one_around_a_language(self):
+        node = element(
+            "Para",
+            self.opening(),
+            raw("RawInline", "html", '<span lang="cs">'),
+            WORD,
+            self.closing(),
+            self.closing(),
+        )
+        self.assertEqual(self.outstyled(node), [])
+
+    def test_passes_one_around_a_link_in_a_note(self):
+        note = element("Note", element("Para", link(WORD)))
+        node = element("Para", self.opening(), WORD, note, self.closing())
+        self.assertEqual(self.outstyled(node), [])
+
+    def test_passes_one_around_an_image_whose_alt_holds_a_link_or_code(self):
+        code = {"t": "Code", "c": [["", [], []], "x"]}
+        image = element("Image", ["", [], []], [link(WORD), code], ["i.png", ""])
+        node = element("Para", self.opening(), image, self.closing())
+        self.assertEqual(self.outstyled(node), [])
 
 
 class TestLinks(temp_tree.TempTreeTestCase):
@@ -208,7 +320,7 @@ class TestLinks(temp_tree.TempTreeTestCase):
     def test_decodes_a_link_to_an_id(self):
         heading = element("Header", 1, ["café", [], []], [WORD])
         para = element("Para", link(WORD, target="#caf%C3%A9"))
-        document, _, missing = docx_filter.transform(
+        document, _, missing, _ = docx_filter.transform(
             [heading, para], character_styles=True, root=self.root
         )
         self.assertEqual(missing, [])
@@ -234,7 +346,7 @@ class TestWalk(unittest.TestCase):
             code_block(["sh"]),
             element("Para", element("Emph", WORD), raw("RawInline", "html", "<i>")),
         )
-        document, dropped, _ = docx_filter.transform(
+        document, dropped, _, _ = docx_filter.transform(
             node, character_styles=True, root="."
         )
         self.assertEqual(
