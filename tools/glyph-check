@@ -6,7 +6,10 @@ without warning. A style may set text in capitals, so each character's upper cas
 too. Control and format characters, Unicode's categories Cc and Cf, are skipped.
 
 A .xml file is a Word part, whose text is that of its w:t elements; any other file is
-read whole as UTF-8 text.
+read whole as UTF-8 text. A .md file also uses what tools/docx-render's --smart and
+--nbsp-digit-groups may make of it: curly quotes where it holds a straight one, an en
+dash for --, an em dash for ---, an ellipsis for ... and a no-break space between digits
+parted by a space or line break.
 
 Exit status: 0 when every face maps every character, 1 when any face lacks one, and 2 on
 a usage error.
@@ -14,6 +17,7 @@ a usage error.
 
 import argparse
 import pathlib
+import re
 import sys
 import unicodedata
 import warnings
@@ -23,12 +27,27 @@ import cli
 import design_ttf
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# What tools/docx-render's --smart makes of each plain mark.
+SMART = {
+    '"': "\u201c\u201d",
+    "'": "\u2018\u2019",
+    "--": "\u2013",
+    "---": "\u2014",
+    "...": "\u2026",
+}
+# Digits a space or line break parts, which --nbsp-digit-groups may join.
+GROUPS = re.compile(r"\d[ \n]\d")
 
 
 def text(path: pathlib.Path) -> str:
     if path.suffix == ".xml":
         return "".join(t.text or "" for t in ET.parse(path).iter(W + "t"))
-    return path.read_text(encoding="utf-8")
+    content = path.read_text(encoding="utf-8")
+    if path.suffix == ".md":
+        content += "".join(made for mark, made in SMART.items() if mark in content)
+        if GROUPS.search(content):
+            content += "\u00a0"
+    return content
 
 
 def main(argv: list[str] | None = None) -> int:
