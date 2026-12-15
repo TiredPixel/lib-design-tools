@@ -96,6 +96,11 @@ shift
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 WORD = {"t": "Str", "c": "word"}
+# A number in digit groups, as pandoc reads 260 000.
+GROUPS = {
+    "t": "Para",
+    "c": [{"t": "Str", "c": "260"}, {"t": "Space"}, {"t": "Str", "c": "000"}],
+}
 
 
 def styles(*held):
@@ -1114,6 +1119,65 @@ class TestCharacterStyles(Case):
             (result.returncode, result.stderr), (0, self.wrote("Guide") + self.built(1))
         )
         self.assertEqual(len(self.calls("finish")), 1)
+
+
+class TestTypography(Case):
+    """--smart and --nbsp-digit-groups, each overridden by its sidecar key."""
+
+    def setUp(self):
+        super().setUp()
+        self.read(GROUPS)
+
+    def read_from(self):
+        """The --from of each read of the document."""
+        return [call[1] for call in self.calls("read")]
+
+    def test_reads_plain_gfm_unasked(self):
+        self.document("docs", title="Guide")
+        self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(self.read_from(), ["--from=gfm"])
+
+    def test_reads_smart_gfm_from_its_option_or_key(self):
+        for case, (args, key) in {
+            "option": (["--smart"], None),
+            "key": ([], "true"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", smart=key)
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read_from(), ["--from=gfm", "--from=gfm+smart"])
+
+    def test_reads_plain_gfm_where_its_key_turns_the_option_off(self):
+        self.document("docs", title="Guide", smart="false")
+        self.assertEqual(self.docx("--smart").returncode, 0)
+        self.assertEqual(self.read_from(), ["--from=gfm"])
+
+    def test_leaves_the_space_between_digit_groups_unasked(self):
+        self.document("docs", title="Guide")
+        self.assertEqual(self.docx().returncode, 0)
+        self.assertEqual(self.handed(), [GROUPS])
+
+    def test_makes_it_a_no_break_space_from_its_option_or_key(self):
+        joined = [{"t": "Para", "c": [{"t": "Str", "c": "260\u00a0000"}]}]
+        for case, (args, key) in {
+            "option": (["--nbsp-digit-groups"], None),
+            "key": ([], "true"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", **{"nbsp-digit-groups": key})
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.handed(), joined)
+
+    def test_leaves_it_where_its_key_turns_the_option_off(self):
+        self.document("docs", title="Guide", **{"nbsp-digit-groups": "false"})
+        self.assertEqual(self.docx("--nbsp-digit-groups").returncode, 0)
+        self.assertEqual(self.handed(), [GROUPS])
 
 
 class TestRaw(Case):

@@ -6,6 +6,7 @@ import docx_filter
 import temp_tree
 
 WORD = {"t": "Str", "c": "word"}
+SPACE = {"t": "Space"}
 
 
 def element(tag, *content):
@@ -251,4 +252,83 @@ class TestWalk(unittest.TestCase):
         meta = {"t": {"t": "MetaInlines", "c": [element("Strong", WORD)]}}
         self.assertEqual(
             transformed(meta), {"t": {"t": "MetaInlines", "c": [span("Strong", WORD)]}}
+        )
+
+
+def text(*words, space=SPACE):
+    """A paragraph of `words` as Strs, each pair parted by `space`."""
+    inlines = []
+    for word in words:
+        if inlines:
+            inlines.append(space)
+        inlines.append({"t": "Str", "c": word})
+    return element("Para", *inlines)
+
+
+def grouped(node):
+    return docx_filter.transform(
+        node, character_styles=False, root=".", nbsp_digit_groups=True
+    )[0]
+
+
+class TestDigitGroups(unittest.TestCase):
+    def test_makes_the_space_between_digit_groups_a_no_break_space(self):
+        for case, (words, expected) in {
+            "thousands": (["260", "000"], ["260 000"]),
+            "millions": (["1", "234", "567"], ["1 234 567"]),
+            "a currency and a full stop": (["£12", "500."], ["£12 500."]),
+            "words around": (
+                ["about", "260", "000", "people"],
+                ["about", "260 000", "people"],
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(grouped(text(*words)), text(*expected))
+
+    def test_joins_across_a_line_break_too(self):
+        self.assertEqual(
+            grouped(text("260", "000", space={"t": "SoftBreak"})),
+            text("260 000"),
+        )
+
+    def test_leaves_numbers_that_are_not_groups(self):
+        for case, words in {
+            "a year then a number": ["2018", "100"],
+            "a group of two after": ["260", "00"],
+            "a group of four after": ["260", "0000"],
+            "a word after": ["260", "people"],
+            "a word before": ["page", "260"],
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(grouped(text(*words)), text(*words))
+
+    def test_leaves_a_space_beside_other_inlines(self):
+        code = {"t": "Code", "c": [["", [], []], "000"]}
+        node = element("Para", {"t": "Str", "c": "260"}, SPACE, code)
+        self.assertEqual(grouped(node), node)
+
+    def test_reaches_groups_inside_other_inlines(self):
+        self.assertEqual(
+            grouped(element("Emph", *text("260", "000")["c"])),
+            element("Emph", *text("260 000")["c"]),
+        )
+
+    def test_leaves_the_space_unasked(self):
+        self.assertEqual(transformed(text("260", "000")), text("260", "000"))
+
+
+def header(identifier, *inlines):
+    return element("Header", 2, [identifier, [], []], list(inlines))
+
+
+class TestIds(unittest.TestCase):
+    def test_gives_each_heading_its_plain_reading_s_id_wherever_it_stands(self):
+        smart = [
+            header("before--after", WORD),
+            element("BlockQuote", header("a", WORD)),
+        ]
+        plain = [header("before----after", WORD), element("BlockQuote", header("b"))]
+        self.assertEqual(
+            docx_filter.with_ids(smart, plain),
+            [header("before----after", WORD), element("BlockQuote", header("b", WORD))],
         )

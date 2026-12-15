@@ -1020,6 +1020,27 @@ class EndToEndTest(Repository):
         [run] = [r for r in body.iter(f"{W}r") if self.text(r) == "Dvořák"]
         self.assertEqual(run.find(f"{W}rPr/{W}lang").get(f"{W}val"), "cs")
 
+    def test_renders_typographic_marks_and_whole_numbers_where_asked(self):
+        self.write(
+            "docs/Example-Guide.yml",
+            "category: Example\ntitle: Guide\nlang: en-GB\nsmart: true\n"
+            "nbsp-digit-groups: true\n",
+        )
+        self.write(
+            "docs/Example-Guide.md",
+            DOCUMENT
+            + "\n## Before -- after\n\n[As GitHub links it](#before----after).\n"
+            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n',
+        )
+        path = self.render(*VERSION)
+        with zipfile.ZipFile(path) as z:
+            text = self.text(ET.fromstring(z.read("word/document.xml")))
+        self.assertIn(
+            "\u201cPlain\u201d it\u2019s \u2018so\u2019 \u2013 2018\u20132020\u2026 "
+            '"x" -- 1 000 260\u00a0000.',
+            text,
+        )
+
     def test_renders_html_comments_as_nothing(self):
         self.write(
             "docs/Example-Guide.md",

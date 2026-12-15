@@ -10,14 +10,15 @@ absent, else the finisher's, Version; date-format, the CLDR pattern of the cover
 NAME of the --template NAME.dotx it renders against, needed only where more than one is
 given; opening, cover, letterhead or none, --opening where absent, else cover; kind,
 document, the default, or template; and contents, character-styles, number-headings,
-new-page-chapters, header-title and list-styles, each true or false, where absent true
-only where the option of that name is given, but contents true unless --no-contents is.
-A null is absent, and any other key fails the run. pandoc reads each to its JSON AST,
-which tools/docx_filter.py changes, and writes it to <name>.docx, or a template to
-<name>.dotx, which tools/docx-finish finishes, with new-page-chapters only after a
-cover, and tools/ooxml-check checks outside --out; it is moved into --out only once
-checked, so a run that fails leaves the documents before it in place. Both are found
-beside this script, a link to it resolved.
+new-page-chapters, header-title, list-styles, smart and nbsp-digit-groups, each true or
+false, where absent true only where the option of that name is given, but contents true
+unless --no-contents is. A null is absent, and any other key fails the run. pandoc reads
+each, as GitHub-flavoured Markdown with its smart extension under smart but for
+headings' ids, which stay GitHub's, to its JSON AST, which tools/docx_filter.py changes,
+and writes it to <name>.docx, or a template to <name>.dotx, which tools/docx-finish
+finishes, with new-page-chapters only after a cover, and tools/ooxml-check checks
+outside --out; it is moved into --out only once checked, so a run that fails leaves the
+documents before it in place. Both are found beside this script, a link to it resolved.
 
 A document's <name> is its category, where it has one, and title, each space a hyphen. A
 translation of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with
@@ -69,9 +70,9 @@ CHOICES = {
     "opening": ("cover", "letterhead", "none"),
     "kind": ("document", "template"),
 }
-# The render flags tools/docx-finish takes; each is also a key, as is character-styles.
+# The render flags tools/docx-finish takes; each is also a key, as are the others.
 FINISH_FLAGS = ("number-headings", "new-page-chapters", "header-title", "list-styles")
-FLAGS = ("character-styles", *FINISH_FLAGS)
+FLAGS = ("character-styles", "smart", "nbsp-digit-groups", *FINISH_FLAGS)
 # Its keys taking true or false.
 SWITCHES = ("contents", *FLAGS)
 EXTENSIONS = {"document": "docx", "template": "dotx"}
@@ -226,6 +227,17 @@ def parse_arguments(argv):
         action="store_true",
         help="bold and italic in the template's character styles Strong and Emphasis",
     )
+    parser.add_argument(
+        "--smart",
+        action="store_true",
+        help="straight quotes, --, --- and ... read as curly quotes, dashes and an "
+        "ellipsis, in English's marks whatever the language",
+    )
+    parser.add_argument(
+        "--nbsp-digit-groups",
+        action="store_true",
+        help="the space between digit groups, as in 260 000, a no-break space",
+    )
     for flag in FINISH_FLAGS:
         parser.add_argument(
             f"--{flag}", action="store_true", help="handed to tools/docx-finish"
@@ -246,6 +258,19 @@ def run(*command, **options):
     if result.returncode:
         sys.exit(result.returncode)
     return result
+
+
+def read(src, extensions=""):
+    """The JSON AST pandoc reads of `src`, as GitHub-flavoured Markdown."""
+    result = run(
+        "pandoc",
+        "--fail-if-warnings",
+        f"--from=gfm{extensions}",
+        "--to=json",
+        src,
+        stdout=subprocess.PIPE,
+    )
+    return json.loads(result.stdout)
 
 
 def refuse(problems):
@@ -492,16 +517,14 @@ def build_one(arguments, templates, build, built_from, root, name):
     defaults.write_text(
         json.dumps({"metadata": metadata}, ensure_ascii=False), encoding="utf-8"
     )
-    read = run(
-        "pandoc",
-        "--fail-if-warnings",
-        "--from=gfm",
-        "--to=json",
-        src,
-        stdout=subprocess.PIPE,
-    )
+    document = read(src)
+    if fields["smart"]:
+        document = docx_filter.with_ids(read(src, "+smart"), document)
     document, refused, missing = docx_filter.transform(
-        json.loads(read.stdout), fields["character-styles"], folder
+        document,
+        fields["character-styles"],
+        folder,
+        nbsp_digit_groups=fields["nbsp-digit-groups"],
     )
     refuse(
         f"{src}: raw {raw_format}, which the DOCX writer drops: "

@@ -12,7 +12,10 @@ val alone, so Word checks the spelling in X of all but its East Asian and comple
 text, whose languages, w:eastAsia and w:bidi, stay unset. Raw markup the writer drops
 without a warning, any but openxml, is refused, but for html holding only comments and
 whitespace. A link to an id no element carries, or to a local file missing from the
-document's folder, is refused too, as pandoc writes either without a warning.
+document's folder, is refused too, as pandoc writes either without a warning. Under
+--nbsp-digit-groups, a space or line break between a group of one to three digits and
+one of three, as in 260 000, becomes a no-break space, so Word keeps the number on one
+line.
 """
 
 import pathlib
@@ -38,6 +41,12 @@ LANG = {
     "RawInline": (re.compile(r'<span lang="([^"]+)">'), "</span>", "Span"),
     "RawBlock": (re.compile(r'<div lang="([^"]+)">\n'), "</div>\n", "Div"),
 }
+
+# Each end of a space between digit groups: the last group, of one to three digits, of
+# the text before, and the first group, of three, of the text after.
+GROUP_BEFORE = re.compile(r"(?<!\d)\d{1,3}\Z")
+GROUP_AFTER = re.compile(r"\d{3}(?!\d)")
+SPACES = {"Space", "SoftBreak"}
 
 
 def styled(tag, node):
@@ -72,12 +81,59 @@ def tagged(items):
     return out
 
 
-def transform(document, character_styles, root):
+def grouped(items):
+    """`items` with each space between digit groups a no-break space in one Str."""
+    out, i = [], 0
+    while i < len(items):
+        item = items[i]
+        if (
+            isinstance(item, dict)
+            and item.get("t") in SPACES
+            and out
+            and i + 1 < len(items)
+            and out[-1].get("t") == "Str"
+            and items[i + 1].get("t") == "Str"
+            and GROUP_BEFORE.search(out[-1]["c"])
+            and GROUP_AFTER.match(items[i + 1]["c"])
+        ):
+            out[-1] = {"t": "Str", "c": f"{out[-1]['c']}\u00a0{items[i + 1]['c']}"}
+            i += 2
+            continue
+        out.append(item)
+        i += 1
+    return out
+
+
+def headers(node):
+    """Each Header element in `node`, in document order."""
+    if isinstance(node, list):
+        for item in node:
+            yield from headers(item)
+    elif isinstance(node, dict):
+        if node.get("t") == "Header":
+            yield node
+        for value in node.values():
+            yield from headers(value)
+
+
+def with_ids(document, plain):
+    """`document` with each heading's id that of its heading in `plain`, returned.
+
+    pandoc makes a heading's id of its text, which smart punctuation changes, as GitHub
+    does not, so a link to a heading as GitHub shows it would point at nothing.
+    """
+    for header, plain_header in zip(headers(document), headers(plain), strict=True):
+        header["c"][1][0] = plain_header["c"][1][0]
+    return document
+
+
+def transform(document, character_styles, root, nbsp_digit_groups=False):
     """Return `document` as the writer is to have it, and what it is to refuse.
 
     That is the raw markup the writer drops, checked last at each element so it is what
     the writer is handed, and the target of each link to nothing in the document or
-    under `root`.
+    under `root`. Under `nbsp_digit_groups`, each space between digit groups is a
+    no-break space.
     """
     refused, ids, targets = [], set(), []
 
@@ -89,7 +145,10 @@ def transform(document, character_styles, root):
         own names.
         """
         if isinstance(node, list):
-            pairs = [walk(item, around) for item in tagged(node)]
+            items = tagged(node)
+            if nbsp_digit_groups:
+                items = grouped(items)
+            pairs = [walk(item, around) for item in items]
             return [n for n, _ in pairs], frozenset().union(*(h for _, h in pairs))
         if not isinstance(node, dict):
             return node, frozenset()
