@@ -38,9 +38,6 @@ jobs:
       - name: Test
         run: |
           make test
-      - name: Check no workflow is pending
-        run: |
-          lib/shell-common/github/workflows-pending
     timeout-minutes: 15
   # Only on a person's push to a branch: an app's push would otherwise run its
   # tree here with packages write, and a tag's dev image is never read. An app's
@@ -92,6 +89,20 @@ jobs:
         run: |
           lib/shell-common/github/pins-reachable .github/workflows/*.yml \
               consumer.build.yml
+    timeout-minutes: 5
+  workflows:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Check no workflow is pending
+        run: |
+          lib/shell-common/github/workflows-pending
     timeout-minutes: 5
 name: CI
 "on":
