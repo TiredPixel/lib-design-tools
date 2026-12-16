@@ -7,10 +7,10 @@
 # Upload steps and the upload-artifact TRACK line, which would otherwise match
 # nothing and stop make upgrade. The upload paths follow DOCX_OUT and DOTX_OUT,
 # and the lib/design-tools paths the submodule. The pull_request branches,
-# runner, timeouts, LFS and upload may be edited, and the last build step
-# dropped, as may the tags trigger and Check tag where tags release nothing.
-# Each job's permissions, persist-credentials: false and the cache job's if: are
-# the token's limits and stay as they are, as do the push branches, the default
+# runner, timeouts, LFS and upload may be edited, and the workflows job dropped,
+# as may the tags trigger and Check tag where tags release nothing. Each job's
+# permissions, persist-credentials: false and the cache job's if: are the
+# token's limits and stay as they are, as do the push branches, the default
 # branch alone, so only it writes the cache later builds take layers from; a job
 # the repository adds sets its own.
 concurrency:
@@ -67,10 +67,6 @@ jobs:
           path: |
             dist/*.docx
             dist/*.dotx
-      # Last, so the job's other results still report beside a proposal.
-      - name: Check no workflow is pending
-        run: |
-          lib/design-tools/lib/shell-common/github/workflows-pending
     timeout-minutes: 15
   # Only on a person's push to a branch: an app's push would otherwise run its
   # tree here with packages write, and a tag's dev image is never read. An app's
@@ -123,6 +119,20 @@ jobs:
         run: |
           lib/design-tools/lib/shell-common/github/pins-reachable \
               .github/workflows/*.yml
+    timeout-minutes: 5
+  workflows:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Check no workflow is pending
+        run: |
+          lib/design-tools/lib/shell-common/github/workflows-pending
     timeout-minutes: 5
 name: CI
 "on":
