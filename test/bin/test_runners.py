@@ -22,6 +22,13 @@ OOXML_PART = (
     b"<w:document xmlns:w=\"u\"  w:a='1'><w:body/></w:document>"
 )
 
+# A template source building the smallest template, from CORE, its one part.
+TEMPLATE_SOURCE = "design-system: design\ntokens: tokens.css\nsource: src/word\n"
+CORE = (
+    '<cp:coreProperties xmlns:cp="urn:cp" xmlns:dcterms="http://purl.org/dc/terms/">'
+    "<dcterms:modified>{date}T00:00:00Z</dcterms:modified></cp:coreProperties>"
+)
+
 PASSING_TEST = """
 import unittest
 
@@ -191,6 +198,7 @@ class DesignPassTest(Repository):
         self.assertIn(
             "glyph-check: error: --fonts design/f holds no .ttf", result.stderr
         )
+        self.assertNotIn("lint: comparing", result.stderr)
 
     def test_a_template_source_turning_glyphs_off(self):
         self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
@@ -198,6 +206,53 @@ class DesignPassTest(Repository):
         self.assertFails(result, "ooxml-check: out/House.dotx: No such file")
         self.assertIn("ooxml-check: design/src/fonts: No such file", result.stderr)
         self.assertNotIn("checking the glyphs", result.stderr)
+
+    def test_a_built_template_is_what_its_source_builds(self):
+        self.write("src/House.dotx.yml", TEMPLATE_SOURCE)
+        self.write("design/tokens.css", ":root {\n}\n")
+        self.write("src/word/docProps__core.xml", CORE.format(date="2026-01-02"))
+        # As make dotx builds it.
+        self.assertPasses(
+            self.run_command(
+                "bash",
+                "-c",
+                "lib/design-tools/bin/build-dotx | "
+                "lib/design-tools/bin/build-dotx --extract dist",
+            )
+        )
+        result = self.run_bin("lint")
+        self.assertIn(
+            "lint: comparing dist/House.dotx with a build of src/House.dotx.yml\n",
+            result.stderr,
+        )
+        self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
+        self.write("src/word/docProps__core.xml", CORE.format(date="2026-01-03"))
+        result = self.run_bin("lint")
+        self.assertFails(
+            result,
+            "lint: dist/House.dotx differs from a build of src/House.dotx.yml; "
+            "run make dotx\n",
+        )
+        self.assertRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
+        # A source that no longer builds fails the comparison with the build's error.
+        self.write("src/House.dotx.yml", TEMPLATE_SOURCE + "bogus: a\n")
+        result = self.run_bin("lint")
+        self.assertFails(result, "src/House.dotx.yml: bogus: no such key\n")
+        self.assertRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
+        # A name that is no template source fails rather than drops its template.
+        self.settings("compared_sources() { printf '%s\\0' src/Huose.dotx.yml; }\n")
+        result = self.run_bin("lint")
+        self.assertFails(
+            result,
+            "lint: compared_sources gives src/Huose.dotx.yml, which DOTX_SOURCES "
+            "does not match\n",
+        )
+        self.assertRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
+        self.settings("compared_sources() { :; }\n")
+        result = self.run_bin("lint")
+        self.assertIn("lint: checking dist/House.dotx\n", result.stderr)
+        self.assertNotIn("lint: comparing", result.stderr)
+        self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
 
     def test_page_glyphs(self):
         self.write("src/A.prompt.md", "é\n")

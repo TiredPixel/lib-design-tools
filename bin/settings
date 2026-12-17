@@ -140,6 +140,29 @@ template_fonts() {
     printf '%s/%s\n' "$system" "$fonts"
 }
 
+# Whether built template $2 holds the bytes template source $1 builds, naming it
+# where it does not. Run through check, which turns errexit off, so each failure
+# is returned by hand.
+template_current() {
+    local built status=0
+
+    built=$(mktemp) || return
+    if ! PYTHONPATH=$tools python3 -m dotx "$1" >"$built"; then
+        status=1
+    elif ! cmp -s -- "$built" "$2"; then
+        echo "$prog: $2 differs from a build of $1; run make dotx" >&2
+        status=1
+    fi
+    rm -f -- "$built"
+    return "$status"
+}
+
+# The template sources whose built templates lint compares with a build of each:
+# every template source. A repository building its templates another way, or one
+# whose build differs from machine to machine, gives fewer or none, each a
+# template source.
+compared_sources() { template_sources; }
+
 # The fonts folders the glyph set is checked against: src/fonts where it exists,
 # else each folder a template source is checked against, once; none where there
 # is neither, as in a repository whose pages use the reader's own fonts.
@@ -243,7 +266,8 @@ palette_generate() {
 
 # The design passes, each only where its set or file exists.
 design_lint() {
-    local -a svg xml references render glyph folders sources pandoc
+    local -a svg xml references render glyph folders sources pandoc compared
+    local -A known=()
     local folder source name fonts
 
     if [ -e "$palette" ]; then
@@ -298,6 +322,26 @@ design_lint() {
             collect glyph template_glyph_files "$source"
             echo "$prog: checking the glyphs of ${#glyph[@]} file(s) for $name" >&2
             check glyph-check "$tools/glyph-check" --fonts "$fonts" "${glyph[@]}"
+        fi
+    done
+    # Nothing else keeps a committed template in step with its source between
+    # upgrades. One built before the lint, as where templates are not committed,
+    # passes; a missing one fails ooxml-check above. A name that is no template
+    # source fails, since a typo would otherwise drop its template silently.
+    for source in "${sources[@]}"; do
+        known[$source]=1
+    done
+    collect compared --may-be-empty compared_sources
+    for source in "${compared[@]}"; do
+        name=$(basename "$source" .dotx.yml)
+        if [ -z "${known[$source]-}" ]; then
+            echo "$prog: compared_sources gives $source, which DOTX_SOURCES" \
+                "does not match" >&2
+            check dotx false
+        elif [ -f "$DOTX_OUT/$name.dotx" ]; then
+            echo "$prog: comparing $DOTX_OUT/$name.dotx with a build of" \
+                "$source" >&2
+            check dotx template_current "$source" "$DOTX_OUT/$name.dotx"
         fi
     done
 }
