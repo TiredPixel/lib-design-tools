@@ -11,6 +11,7 @@ import urllib.request
 
 import consumer
 from child import WAIT_S
+from ttf_fixture import cmap_table, font, format_12
 
 UNFORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>\n'
 FORMATTED_SVG = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0" /></svg>\n'
@@ -29,6 +30,12 @@ class A(unittest.TestCase):
     def test_a(self):
         pass
 """
+
+
+def face(codes):
+    """A TrueType face mapping CODES alone."""
+    cmap = cmap_table((3, 10, format_12(*((ord(c), ord(c), 1) for c in codes))))
+    return font({b"cmap": cmap})
 
 
 class Repository(consumer.ConsumerTestCase):
@@ -191,6 +198,63 @@ class DesignPassTest(Repository):
         self.assertFails(result, "ooxml-check: out/House.dotx: No such file")
         self.assertIn("ooxml-check: design/src/fonts: No such file", result.stderr)
         self.assertNotIn("checking the glyphs", result.stderr)
+
+    def test_page_glyphs(self):
+        self.write("src/A.prompt.md", "é\n")
+        self.write("src/fonts/A.ttf", face("é"))
+        result = self.run_bin("lint")
+        self.assertFails(
+            result,
+            "glyph-check: U+00C9 LATIN CAPITAL LETTER E WITH ACUTE: lacking in A.ttf",
+        )
+        self.assertIn(
+            "lint: checking the glyphs of 1 file(s) against src/fonts", result.stderr
+        )
+        self.write("src/fonts/A.ttf", face("éÉ"))
+        self.assertPasses(self.run_bin("lint"))
+
+    def test_page_glyphs_against_each_template_source_fonts(self):
+        for name, source in (
+            ("House", "check-fonts: f"),
+            ("Letter", "fonts: f"),
+            ("Memo", ""),
+        ):
+            self.write(
+                f"src/{name}.dotx.yml",
+                f"design-system: design\n{source}\nglyphs: false\n",
+            )
+        self.write("src/A.prompt.md", "é\n")
+        result = self.run_bin("lint")
+        for folder in ("design/f", "design/src/fonts"):
+            with self.subTest(folder):
+                self.assertEqual(
+                    result.stderr.count(
+                        f"lint: checking the glyphs of 1 file(s) against {folder}\n"
+                    ),
+                    1,
+                )
+                self.assertIn(
+                    f"glyph-check: error: --fonts {folder} holds no .ttf",
+                    result.stderr,
+                )
+
+    def test_page_glyphs_against_src_fonts_before_template_sources(self):
+        self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
+        self.write("src/A.prompt.md", "é\n")
+        self.write("src/fonts/A.ttf", face("éÉ"))
+        result = self.run_bin("lint")
+        self.assertIn(
+            "lint: checking the glyphs of 1 file(s) against src/fonts\n", result.stderr
+        )
+        self.assertNotIn("against design", result.stderr)
+
+    def test_page_glyphs_with_no_fonts_go_unchecked(self):
+        self.write("src/A.prompt.md", "é\n")
+        result = self.run_bin("lint")
+        self.assertPasses(result)
+        self.assertIn(
+            "lint: no fonts to check the glyphs of 1 file(s) against", result.stderr
+        )
 
     def test_a_pass_of_the_repository_own(self):
         self.settings(

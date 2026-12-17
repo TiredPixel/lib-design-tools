@@ -21,6 +21,7 @@ TREE = {
     ".github/dependabot.yml": "",
     ".github/workflows/ci.yml": "",
     ".github/workflows.new/ci.yml": "",
+    ".github/prompts/a.prompt.md": "",
     "a.json": "",
     "package-lock.json": "",
     "src/palette/palette.yml": "",
@@ -28,6 +29,7 @@ TREE = {
     "src/palette/palette.css": "",
     "a.toml": "",
     "README.md": "",
+    "a.prompt.md": "",
     ".env.example": "",
     "x.env.example": "",
     "a.py": "",
@@ -55,7 +57,7 @@ DEFAULT_SETS = {
     ],
     "json": ["./a.json"],
     "toml": ["./a.toml"],
-    "md": ["./README.md"],
+    "md": ["./.github/prompts/a.prompt.md", "./README.md", "./a.prompt.md"],
     "dotenv": ["./.env.example", "./x.env.example"],
     "python": ["./bin/tool", "./a.py"],
     "js": ["./a.js", "./a.mjs"],
@@ -65,6 +67,7 @@ DEFAULT_SETS = {
     "xml": ["./a.xml"],
     "references": ["./a.css", "./a.html"],
     "render": ["./a.html"],
+    "glyph": ["./a.css", "./a.html", "./a.prompt.md", "./src/palette/palette.css"],
     "workflow": [".github/workflows.new/ci.yml", ".github/workflows/ci.yml"],
 }
 

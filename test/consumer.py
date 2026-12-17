@@ -35,7 +35,7 @@ source lib/design-tools/lib/shell-common/runner/core
 # name, a tab and a path, a line each.
 SETS = """
 for set in shell docker compose make yaml yaml_unsorted json toml md dotenv python \\
-    js css html svg xml references render workflow; do
+    js css html svg xml references render glyph workflow; do
     if defines "${set}_files"; then
         collect files --may-be-empty "${set}_files"
         for f in "${files[@]}"; do

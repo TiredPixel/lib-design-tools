@@ -131,6 +131,33 @@ docx_templates() (
     done
 )
 
+# The fonts folder template source $1 is checked against, in its design system.
+template_fonts() {
+    local system fonts
+
+    system=$(yq -e '.design-system' "$1")
+    fonts=$(yq '.check-fonts // .fonts // "src/fonts"' "$1")
+    printf '%s/%s\n' "$system" "$fonts"
+}
+
+# The fonts folders the glyph set is checked against: src/fonts where it exists,
+# else each folder a template source is checked against, once; none where there
+# is neither, as in a repository whose pages use the reader's own fonts.
+glyph_fonts() {
+    local -a sources
+    local source folder
+
+    if [ -d src/fonts ]; then
+        printf '%s\0' src/fonts
+        return
+    fi
+    collect sources --may-be-empty template_sources
+    for source in "${sources[@]}"; do
+        folder=$(template_fonts "$source")
+        printf '%s\0' "$folder"
+    done | LC_ALL=C sort -zu
+}
+
 # What glyph-check reads for template source $1: the source itself, whose title
 # the template's properties hold, the *.xml in its source folders, and the
 # documents and translations, *.md and */*.md, in each document root that
@@ -192,6 +219,13 @@ references_found() {
     found \( -name '*.html' -o -name '*.css' \) ! -path "./${palette%.yml}.css"
 }
 render_found() { found -name '*.html'; }
+# The pages, stylesheets and component prompts, whose every character the fonts
+# must hold, since a face lacking one leaves it to a fallback; less those under
+# .github/, where GitHub Copilot keeps its own prompt files, which are no pages.
+glyph_found() {
+    found \( -name '*.html' -o -name '*.css' -o -name '*.prompt.md' \) \
+        ! -path './.github/*'
+}
 
 # By path, since Prettier resolves a package name from the repository's root,
 # where the plugin is not installed.
@@ -209,8 +243,8 @@ palette_generate() {
 
 # The design passes, each only where its set or file exists.
 design_lint() {
-    local -a svg xml references render sources pandoc glyph
-    local source name system fonts
+    local -a svg xml references render glyph folders sources pandoc
+    local folder source name fonts
 
     if [ -e "$palette" ]; then
         echo "$prog: running palette-generate --check" >&2
@@ -237,11 +271,22 @@ design_lint() {
         check render-check "$tools/render-check" "${render_check_args[@]}" \
             --root "$site_root" "${render[@]}"
     fi
+    if defines glyph_files; then
+        collect glyph glyph_files
+        collect folders --may-be-empty glyph_fonts
+        if [ ${#folders[@]} -eq 0 ]; then
+            say 'no fonts to check the glyphs of %d file(s) against' "${#glyph[@]}"
+        fi
+        for folder in "${folders[@]}"; do
+            say 'checking the glyphs of %d file(s) against %s' "${#glyph[@]}" \
+                "$folder"
+            check glyph-check "$tools/glyph-check" --fonts "$folder" "${glyph[@]}"
+        done
+    fi
     collect sources --may-be-empty template_sources
     for source in "${sources[@]}"; do
         name=$(basename "$source" .dotx.yml)
-        system=$(yq -e '.design-system' "$source")
-        fonts=$system/$(yq '.check-fonts // .fonts // "src/fonts"' "$source")
+        fonts=$(template_fonts "$source")
         pandoc=()
         if template_sets "$source" pandoc; then
             pandoc=(--pandoc)
@@ -313,7 +358,7 @@ fi
 # where SET_found finds a file, since lib-shell-common fails a set naming
 # nothing; it prints the list found, so each set is searched once a run.
 for set in shell docker compose make yaml json toml md dotenv python js css \
-    html svg xml references render workflow; do
+    html svg xml references render glyph workflow; do
     if ! defines "${set}_files"; then
         collect files --may-be-empty "${set}_found"
         if [ ${#files[@]} -gt 0 ]; then
