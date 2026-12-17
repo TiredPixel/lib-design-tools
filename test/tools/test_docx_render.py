@@ -466,7 +466,7 @@ class TestPlacing(Case):
         self.assertEqual(rendered.name, "Guide.docx")
         self.assertTrue(rendered.is_absolute())
         self.assertEqual(self.calls("finish")[0][0], f"--input={rendered}")
-        self.assertEqual(self.calls("check"), [[str(rendered)]])
+        self.assertEqual(self.calls("check"), [["--no-fields", str(rendered)]])
         self.assertEqual(
             (self.repo / "dist" / "Guide.docx").read_bytes(),
             (self.root / "rendered.docx").read_bytes(),

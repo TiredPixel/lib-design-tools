@@ -76,13 +76,18 @@ LANGUAGE_ELEMENTS = {
 DC_LANGUAGE = "http://purl.org/dc/elements/1.1/}language"
 DC_TITLE = "http://purl.org/dc/elements/1.1/}title"
 DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "rPr")]
+# A DOCPROPERTY field's instruction, naming its property quoted or bare, which Word
+# reads whatever its case.
+DOCPROPERTY = re.compile(r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE)
+# An element's namespace prefix, with its colon, as written in its start tag.
+_PREFIX = re.compile(rb"<((?:[^\s/>:]+:)?)")
 
 # A template source's keys: those the build reads, taking a list or one value, then one
 # value; then those lint alone reads, of which the switches take true or false.
 LISTS = ("source", "tokens", "literal")
 SINGLES = ("design-system", "logo", "fonts", "lang", "title")
-LINT = ("check-fonts", "pandoc", "glyphs")
-SWITCHES = ("pandoc", "glyphs")
+LINT = ("check-fonts", "pandoc", "glyphs", "fields")
+SWITCHES = ("pandoc", "glyphs", "fields")
 
 
 class BuildError(Exception):
@@ -1046,6 +1051,157 @@ def set_title(core: bytes, title: str) -> bytes:
     return b"".join(pieces)
 
 
+@dataclasses.dataclass
+class PropertyField:
+    """A DOCPROPERTY field in a part: the property it names, as written, and its result.
+
+    ``texts`` is each w:t of its stored result, as its byte span and prefix, and
+    ``shown`` their text. ``insert`` is where a run goes in a result holding no w:t, as
+    the span it replaces and the bytes in its place, ``%b`` standing for the run, or
+    None where no run can go, the field having no separator or one in its end's run.
+    """
+
+    name: str
+    prefix: bytes
+    shown: str = ""
+    texts: list[tuple[int, int, bytes]] = dataclasses.field(default_factory=list)
+    insert: tuple[int, int, bytes] | None = None
+
+
+def property_field(instruction: str, prefix: bytes) -> PropertyField | None:
+    """The field ``instruction`` gives, its elements' prefix ``prefix``, or None.
+
+    None where it is no DOCPROPERTY field.
+    """
+    found = DOCPROPERTY.match(instruction)
+    if found is None:
+        return None
+    name = found.group(2) if found.group(1) is None else found.group(1)
+    return PropertyField(name, prefix)
+
+
+def property_fields(source: bytes) -> list[PropertyField]:
+    """Each DOCPROPERTY field in the part ``source``, simple or complex, or nested.
+
+    A complex field's instruction is each w:instrText of its own before its separator,
+    and its stored result each w:t between its separator and its end, a field nested in
+    it included.
+    """
+    found = []
+    # Each complex field open, as its instruction's text, its field once its separator
+    # is reached, and the start of the separator's run, None until then; and each
+    # simple field open.
+    complex_open = []
+    simple_open = []
+    # The last run's start, the w:instrText being read and the w:t being read.
+    state = {"run": 0, "instruction": None, "text": None}
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def start_element(name: str, attributes: dict[str, str]) -> None:
+        begin = parser.CurrentByteIndex
+        end = _START_TAG.match(source, begin).end()
+        empty = source.startswith(b"/>", end - 2)
+        prefix = _PREFIX.match(source, begin).group(1)
+        if name == f"{W[1:]}r":
+            state["run"] = begin
+        elif name == f"{W[1:]}fldChar":
+            kind = attributes.get(f"{W[1:]}fldCharType")
+            if kind == "begin":
+                complex_open.append([[], None, None])
+            elif kind == "separate" and complex_open and complex_open[-1][2] is None:
+                field = complex_open[-1]
+                field[1:] = property_field("".join(field[0]), prefix), state["run"]
+            elif kind == "end" and complex_open:
+                instruction, field, separator = complex_open.pop()
+                if separator is None:
+                    field = property_field("".join(instruction), prefix)
+                # A run put before the end's would come before the separator where one
+                # run holds both.
+                elif field is not None and state["run"] != separator:
+                    field.insert = state["run"], state["run"], b"%b"
+                if field is not None:
+                    found.append(field)
+        elif (
+            name == f"{W[1:]}instrText" and complex_open and complex_open[-1][2] is None
+        ):
+            state["instruction"] = complex_open[-1][0]
+        elif name == f"{W[1:]}t":
+            state["text"] = begin, end if empty else None, prefix, []
+        elif name == f"{W[1:]}fldSimple":
+            field = property_field(attributes.get(f"{W[1:]}instr", ""), prefix)
+            if field is not None and empty:
+                field.insert = end - 2, end, b">%b</" + prefix + b"fldSimple>"
+            simple_open.append(field)
+
+    def end_element(name: str) -> None:
+        if name == f"{W[1:]}instrText":
+            state["instruction"] = None
+        elif name == f"{W[1:]}t":
+            begin, end, prefix, chunks = state["text"]
+            state["text"] = None
+            if end is None:
+                end = source.index(b">", parser.CurrentByteIndex) + 1
+            showing = [f for _, f, s in complex_open if s is not None] + simple_open
+            for field in (f for f in showing if f is not None):
+                field.texts.append((begin, end, prefix))
+                field.shown += "".join(chunks)
+        elif name == f"{W[1:]}fldSimple":
+            field = simple_open.pop()
+            if field is not None:
+                if field.insert is None:
+                    at = parser.CurrentByteIndex
+                    field.insert = at, at, b"%b"
+                found.append(field)
+
+    def character_data(data: str) -> None:
+        if state["instruction"] is not None:
+            state["instruction"].append(data)
+        if state["text"] is not None:
+            state["text"][3].append(data)
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.CharacterDataHandler = character_data
+    parser.Parse(source, True)
+    return found
+
+
+def fill_fields(path: str, part: bytes, name: str, value: str) -> bytes:
+    """``part``, at ``path``, its DOCPROPERTY fields naming ``name`` storing ``value``.
+
+    The first w:t of such a field's result takes the value and any other is emptied; a
+    result holding none takes a run of its own before its end's; and a field with
+    neither, having no separator or one in its end's run, fails the build.
+    """
+    text = escape(value).encode()
+    edits = []
+    for field in property_fields(part):
+        if field.name.lower() != name.lower() or field.shown == value:
+            continue
+        if field.texts:
+            (begin, end, prefix), *rest = field.texts
+            shown = b'<%bt xml:space="preserve">%b</%bt>' % (prefix, text, prefix)
+            edits.append((begin, end, shown))
+            edits += [(b, e, b"<%bt/>" % p) for b, e, p in rest]
+        elif field.insert is None:
+            raise BuildError(
+                f"{path}: a DOCPROPERTY {field.name} field has no stored result to "
+                "fill, needing a separator in a run before its end's"
+            )
+        else:
+            begin, end, around = field.insert
+            p = field.prefix
+            run = b'<%br><%bt xml:space="preserve">%b</%bt></%br>' % (p, p, text, p, p)
+            edits.append((begin, end, around % run))
+    pieces = []
+    position = 0
+    for begin, end, replacement in sorted(edits):
+        pieces += [part[position:begin], replacement]
+        position = end
+    pieces.append(part[position:])
+    return b"".join(pieces)
+
+
 def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
     """Each source part, by path, a later layer's replacing or merging into the last."""
     found = {}
@@ -1076,9 +1232,9 @@ def parts(
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
 
     ``fonts`` is the directory of TrueType files a multiple line's face is read from,
-    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title,
-    each where given, the title set once tokens are resolved, so a {--name} in it stays
-    text.
+    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title
+    and the stored result of each DOCPROPERTY Title field, each where given, the title
+    set once tokens are resolved, so a {--name} in it stays text.
     """
     built = {}
     written_literals = {}
@@ -1097,6 +1253,9 @@ def parts(
         raise BuildError(f"unused literal {', '.join(unused)}")
     if title is not None:
         built["docProps/core.xml"] = set_title(built["docProps/core.xml"], title)
+        for path, part in built.items():
+            if path.startswith("word/") and path.endswith(".xml"):
+                built[path] = fill_fields(path, part, "Title", title)
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
             built[f"word/glossary/{twin}"] = built[f"word/{twin}"]

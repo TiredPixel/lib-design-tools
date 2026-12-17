@@ -266,7 +266,8 @@ palette_generate() {
 
 # The design passes, each only where its set or file exists.
 design_lint() {
-    local -a svg xml references render glyph folders sources pandoc compared
+    local -a svg xml references render glyph folders sources pandoc fields \
+        compared
     local -A known=()
     local folder source name fonts
 
@@ -315,9 +316,13 @@ design_lint() {
         if template_sets "$source" pandoc; then
             pandoc=(--pandoc)
         fi
+        fields=()
+        if ! template_sets "$source" fields; then
+            fields=(--no-fields)
+        fi
         echo "$prog: checking $DOTX_OUT/$name.dotx" >&2
-        check ooxml-check "$tools/ooxml-check" "${pandoc[@]}" --fonts "$fonts" \
-            "$DOTX_OUT/$name.dotx"
+        check ooxml-check "$tools/ooxml-check" "${pandoc[@]}" "${fields[@]}" \
+            --fonts "$fonts" "$DOTX_OUT/$name.dotx"
         if template_sets "$source" glyphs; then
             collect glyph template_glyph_files "$source"
             echo "$prog: checking the glyphs of ${#glyph[@]} file(s) for $name" >&2

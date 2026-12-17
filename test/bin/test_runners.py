@@ -28,6 +28,11 @@ CORE = (
     '<cp:coreProperties xmlns:cp="urn:cp" xmlns:dcterms="http://purl.org/dc/terms/">'
     "<dcterms:modified>{date}T00:00:00Z</dcterms:modified></cp:coreProperties>"
 )
+# A part holding a field that names a property no package part sets.
+FIELD_PART = (
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/'
+    'main"><w:body><w:fldSimple w:instr="DOCPROPERTY Company"/></w:body></w:document>'
+)
 
 PASSING_TEST = """
 import unittest
@@ -206,6 +211,24 @@ class DesignPassTest(Repository):
         self.assertFails(result, "ooxml-check: out/House.dotx: No such file")
         self.assertIn("ooxml-check: design/src/fonts: No such file", result.stderr)
         self.assertNotIn("checking the glyphs", result.stderr)
+
+    def test_a_template_source_turning_fields_off(self):
+        self.write("src/House.dotx.yml", TEMPLATE_SOURCE)
+        self.write("design/tokens.css", ":root {\n}\n")
+        self.write("src/word/docProps__core.xml", CORE.format(date="2026-01-02"))
+        self.write("src/word/word__document.xml", FIELD_PART)
+        self.assertPasses(
+            self.run_command(
+                "bash",
+                "-c",
+                "lib/design-tools/bin/build-dotx | "
+                "lib/design-tools/bin/build-dotx --extract dist",
+            )
+        )
+        message = "DOCPROPERTY Company: the package sets no such property"
+        self.assertFails(self.run_bin("lint"), message)
+        self.write("src/House.dotx.yml", TEMPLATE_SOURCE + "fields: false\n")
+        self.assertNotIn(message, self.run_bin("lint").stderr)
 
     def test_a_built_template_is_what_its_source_builds(self):
         self.write("src/House.dotx.yml", TEMPLATE_SOURCE)
