@@ -3,24 +3,24 @@
 
 A document is <root>/<name>.md, with its images under <root>/<name>/ and a sidecar
 <root>/<name>.yml beside it, each key taking the text written: title, required;
-category; subtitle; lang, --lang where absent, one of the two required; author, --author
-where absent; version-label, the word before the cover's version, --version-label where
-absent, else the finisher's, Version; date-format, the CLDR pattern of the cover's date,
---date-format where absent, else the finisher's, the language's long form; template, the
-NAME of the --template NAME.dotx it renders against, needed only where more than one is
-given; opening, cover, letterhead or none, --opening where absent, else cover; kind,
-document, the default, or template; and contents, character-styles, number-headings,
-new-page-chapters, header-title, list-styles, smart and nbsp-digit-groups, each true or
-false, where absent true only where the option of that name is given, but contents true
-unless --no-contents is. A null is absent, and any other key fails the run. pandoc reads
-each, as GitHub-flavoured Markdown with its smart extension under smart but for
-headings' ids, which stay GitHub's, to its JSON AST, which tools/docx_filter.py changes,
-and writes it to <name>.docx, or a template to <name>.dotx, which tools/docx-finish
-finishes, with new-page-chapters only after a cover, and tools/ooxml-check checks
-outside --out; it is moved into --out only once checked, so a run that fails leaves the
-documents before it in place. Both are found beside this script, a link to it resolved.
-Each character style a span takes in the changed AST, and each paragraph style a div
-takes, must be one the template names, as pandoc would otherwise add an empty one.
+category; subtitle; lang, required; author, --author where absent; version-label, the
+word before the cover's version, --version-label where absent, else the finisher's,
+Version; date-format, the CLDR pattern of the cover's date, --date-format where absent,
+else the finisher's, the language's long form; template, the NAME of the --template
+NAME.dotx it renders against, needed only where more than one is given; opening, cover,
+letterhead or none, --opening where absent, else cover; kind, document, the default, or
+template; and contents, character-styles, number-headings, new-page-chapters,
+header-title, list-styles, smart and nbsp-digit-groups, each true or false, where absent
+true only where the option of that name is given, but contents true unless --no-contents
+is. A null is absent, and any other key fails the run. pandoc reads each, as
+GitHub-flavoured Markdown with its smart extension under smart but for headings' ids,
+which stay GitHub's, to its JSON AST, which tools/docx_filter.py changes, and writes it
+to <name>.docx, or a template to <name>.dotx, which tools/docx-finish finishes, with
+new-page-chapters only after a cover, and tools/ooxml-check checks outside --out; it is
+moved into --out only once checked, so a run that fails leaves the documents before it
+in place. Both are found beside this script, a link to it resolved. Each character style
+a span takes in the changed AST, and each paragraph style a div takes, must be one the
+template names, as pandoc would otherwise add an empty one.
 
 A document's <name> is its category, where it has one, and title, each space a hyphen. A
 translation of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with
@@ -110,7 +110,6 @@ VALUED = (
     "--version",
     "--date",
     "--author",
-    "--lang",
     "--version-label",
     "--date-format",
     "--opening",
@@ -216,9 +215,6 @@ def parse_arguments(argv):
     # Each below a default, which a document's sidecar key of its name overrides.
     parser.add_argument(
         "--author", action=Once, metavar="NAME", help="each document's author"
-    )
-    parser.add_argument(
-        "--lang", action=Once, metavar="TAG", help="each document's language"
     )
     parser.add_argument(
         "--version-label",
@@ -352,7 +348,6 @@ def sidecar(meta, arguments):
     options = {
         "category": "",
         "subtitle": "",
-        "lang": arguments.lang,
         "author": arguments.author,
         "version-label": arguments.version_label,
         "date-format": arguments.date_format,

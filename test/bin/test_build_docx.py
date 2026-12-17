@@ -210,14 +210,13 @@ class RunnerTest(Repository):
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(b"no match: */docs", result.stderr)
 
-    def test_hands_on_each_template_and_the_render_args(self):
+    def test_hands_on_each_template(self):
         """A document naming a template not found, which docx-render lists."""
         self.settings(
             "docx_templates() {\n    printf '%s\\0' House.dotx lib/x/Letter.dotx\n}\n"
-            "docx_render_args=(--lang en)\n"
         )
         self.write("docs/Guide.md", "# Guide\n")
-        self.write("docs/Guide.yml", "title: Guide\ntemplate: Other\n")
+        self.write("docs/Guide.yml", "title: Guide\nlang: en\ntemplate: Other\n")
         result = self.build(*VERSION)
         self.assertEqual(
             (result.returncode, result.stdout, result.stderr),

@@ -704,15 +704,15 @@ class TestSidecar(Case):
                 )
 
     def test_refuses_a_translation_into_its_source_s_language(self):
-        """Whether the source's sidecar or --lang gives it, and whatever its case."""
-        for source_lang, args in (("cs", ()), (None, ("--lang", "cs")), ("CS", ())):
-            with self.subTest(source_lang=source_lang, args=args):
+        """Whatever its case."""
+        for source_lang in ("cs", "CS"):
+            with self.subTest(source_lang=source_lang):
                 shutil.rmtree(self.repo / "docs", ignore_errors=True)
                 self.document("docs", title="Guide", lang=source_lang)
                 src = self.document(
                     "docs", title="Průvodce", lang="cs", name="Guide/cs"
                 )
-                result = self.docx(*args)
+                result = self.docx()
                 self.assertEqual(
                     (result.returncode, result.stderr),
                     (
@@ -907,10 +907,8 @@ class TestDefaults(Case):
     """The options a document's sidecar key of the same name overrides."""
 
     def test_takes_each_option_where_its_key_is_absent_or_null(self):
-        self.document("docs", title="Guide", lang=None, opening="~")
+        self.document("docs", title="Guide", opening="~")
         result = self.docx(
-            "--lang",
-            "en-GB",
             "--author",
             "A",
             "--opening",
@@ -919,7 +917,6 @@ class TestDefaults(Case):
             "--list-styles",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.defaults()["lang"], "en-GB")
         self.assertEqual(
             self.finish_call()[7:],
             ["--opening=letterhead", "--no-contents", "--author=A", "--list-styles"],
@@ -965,15 +962,12 @@ class TestDefaults(Case):
         self.document(
             "docs",
             title="Guide",
-            lang="fr",
             author="B",
             opening="none",
             contents="true",
             **{"number-headings": "false", "list-styles": "true"},
         )
         result = self.docx(
-            "--lang",
-            "en-GB",
             "--author",
             "A",
             "--opening",
@@ -983,7 +977,6 @@ class TestDefaults(Case):
             "--header-title",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.defaults()["lang"], "fr")
         self.assertEqual(
             self.finish_call()[7:],
             ["--opening=none", "--author=B", "--header-title", "--list-styles"],
