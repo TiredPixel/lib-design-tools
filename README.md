@@ -1,6 +1,6 @@
 # lib-design-tools
 
-Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, rendering Markdown to DOCX against one and diffing Word files, with the image, Compose services, runners and make targets that run them. A repository takes it as a submodule, includes its make and Compose files, and keeps eight small files of its own. Every convention is a default the repository can change (*Changing a default*); the guards are the strictest, kept unless its own needs call for something else (*Changing a guard*). Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
+Tools for a design system, a design built on one, or a repository of documents: generating a palette's CSS and JSON, checking and previewing pages, moving vendored fonts, checking glyph coverage, building and checking Word templates, and rendering Markdown to DOCX against one, with the image, Compose services, runners, and make targets that run them. A repository takes it as a submodule, includes its make and Compose files, and keeps eight small files of its own. Every convention is a default the repository can change (*Changing a default*); the guards are the strictest, kept unless its own needs call for something else (*Changing a guard*). Each tool's `--help`, or the docstring at its head, gives its options and what it checks.
 
 ## Adding the tools to a repository
 
@@ -390,16 +390,6 @@ Where `DOCX_OUT` is `DOTX_OUT`, as by default, the folder's `*.dotx` are `make d
 DOCX_OUT = out
 ```
 
-## Diffing Word files
-
-`lib/design-tools/bin/docx-txt FILE` writes the text of a Word document or template as `tools/docx-txt` reads it, in the image, for git's `textconv`; it runs the image as built, since a build's progress would go to stdout, so `make build` comes first. A repository names it the diff driver for Word files, the attributes committed and the driver set in each clone:
-
-```sh
-printf '%s\n' '*.docx diff=word' '*.dotx diff=word' >> .gitattributes
-git config diff.word.textconv lib/design-tools/bin/docx-txt
-git config diff.word.cachetextconv true
-```
-
 ## Testing a design in Python
 
 `make test` runs `bin/test`, the gate: `make lint`'s checks; then, where the document roots hold a `*.md` and a template is found or a sidecar there sets `template`, every document rendered as an unstamped draft and discarded, so documents that lose their template fail; then pytest on `test_dir`, `test` by default, where it exists. `make test TESTS='test/test_a.py'` runs only the tests named, skipping the checks and the render. pytest runs with `tools/` on `PYTHONPATH` as:
@@ -447,7 +437,6 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 1. Copy `build.yml` and `review.yml` (*Running CI*), dropping the steps and `# TRACK USES` lines that do not apply.
 1. Make the changes lib-shell-common's *Replacing removed scripts and settings*, *Passing the checks an upgrade adds* and *Keeping a repository's own files in step* list that touch the repository.
 1. Run `make build test`, then `make docx`, `make dotx` or `make preview` where used; a file a check newly finds is fixed or added to `skip_paths`. Commit.
-1. In each clone diffing Word files: `git config diff.word.textconv lib/design-tools/bin/docx-txt`.
 1. On GitHub: make the required checks the new workflow's (`build`, `pins` and, where kept, `workflows`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
 
 | Was                                                                            | Becomes                                                                                                                                                                                                                                             |
