@@ -276,8 +276,9 @@ def parse_arguments(argv):
         "--smart",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="straight quotes, --, --- and ... read as curly quotes, dashes and an "
-        "ellipsis, in English's marks whatever the language, by default",
+        help="straight quotes, --, --- and ... read as curly quotes, or primes after a "
+        "digit, dashes and an ellipsis, in English's marks whatever the language, by "
+        "default",
     )
     parser.add_argument(
         "--nbsp-digit-groups",
@@ -320,12 +321,15 @@ def read(src, extensions="", **options):
     return json.loads(result.stdout)
 
 
-def written(inlines, nbsp_digit_groups):
+def written(inlines, smart, nbsp_digit_groups):
     """The text pandoc's DOCX writer writes of `inlines`, each a Str, Space or Quoted.
 
-    Under `nbsp_digit_groups`, each space between digit groups is a no-break space, as
-    in the body.
+    Under `smart`, which pandoc read them with, each quotation mark it set for a
+    measurement is a prime, and under `nbsp_digit_groups`, each space between digit
+    groups is a no-break space, as in the body.
     """
+    if smart:
+        inlines = docx_filter.primed(inlines)
     if nbsp_digit_groups:
         inlines = docx_filter.grouped(inlines)
     text = ""
@@ -333,7 +337,7 @@ def written(inlines, nbsp_digit_groups):
         if inline["t"] == "Quoted":
             quote, content = inline["c"]
             opening, closing = QUOTES[quote["t"]]
-            text += opening + written(content, nbsp_digit_groups) + closing
+            text += opening + written(content, smart, nbsp_digit_groups) + closing
         else:
             text += {"Str": inline.get("c"), "Space": " "}[inline["t"]]
     return text
@@ -358,7 +362,9 @@ def converted(texts, smart, nbsp_digit_groups):
     extensions = "-autolink_bare_uris" + ("+smart" if smart else "")
     headings = iter(read("-", extensions, input=markdown.encode())["blocks"])
     return [
-        "\n".join(written(next(headings)["c"][2], nbsp_digit_groups) for _ in text)
+        "\n".join(
+            written(next(headings)["c"][2], smart, nbsp_digit_groups) for _ in text
+        )
         for text in lines
     ]
 
@@ -627,6 +633,7 @@ def build_one(arguments, templates, build, built_from, root, name):
             document,
             fields["character-styles"],
             nbsp_digit_groups=fields["nbsp-digit-groups"],
+            smart=fields["smart"],
         )
     )
     refuse(

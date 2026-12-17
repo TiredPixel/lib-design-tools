@@ -9,9 +9,10 @@ A .xml file is a Word part, whose text is that of its w:t elements; any other fi
 read whole as UTF-8 text. A .md or .html file also uses the characters its HTML
 character references, as &nbsp; or &#xA0;, stand for. A .md file, and the .yml beside it
 that is its sidecar, also use what tools/docx-render's --smart and --nbsp-digit-groups
-may make of them: curly quotes for a straight one, an en dash for --, an em dash for
----, an ellipsis for ... and a no-break space between digits parted by a space or line
-break. A mark a sidecar escapes with a backslash is not counted, but for a ", which a
+may make of them: curly quotes for a straight one, a prime for one directly after a
+digit, a double prime for two single ones there, an en dash for --, an em dash for ---,
+an ellipsis for ... and a no-break space between digits parted by a space or line break.
+A mark a sidecar escapes with a backslash is not counted, but for a ", which a
 double-quoted YAML value escapes alike.
 
 Exit status: 0 when every face maps every character, 1 when any face lacks one, and 2 on
@@ -39,6 +40,17 @@ SMART = {
     "---": "\u2014",
     "...": "\u2026",
 }
+# Each prime tools/docx-render's --smart makes, as for a measurement, and where: of a
+# quotation mark directly after a digit with no letter after it but a dimension's x or
+# X, as in 12"x10", a double one of two single ones, as 5'', and of a " also where a
+# sidecar's double-quoted value escapes it, as "5'10\"". The first of two single ones
+# counts as one too, as a sidecar's single-quoted value reads '' as one ', as in
+# '5''10"'.
+NO_LETTER = r"(?![^\W\d_xX]|[xX][^\W\d_])"
+PRIMES = {
+    "\u2032": re.compile(r"\d['\u2019]" + NO_LETTER),
+    "\u2033": re.compile(r'\d(?:\\?["\u201c]|[\'\u2019]{2})' + NO_LETTER),
+}
 # A mark a sidecar escapes from --smart with a backslash, but for a ", which a
 # double-quoted YAML value escapes alike, as "\"So\"".
 ESCAPED = re.compile(r"\\['.-]")
@@ -56,6 +68,7 @@ def text(path: pathlib.Path) -> str:
         path.suffix == ".yml" and path.with_suffix(".md").is_file()
     ):
         marks = ESCAPED.sub(r"\\", content) if path.suffix == ".yml" else content
+        content += "".join(made for made, mark in PRIMES.items() if mark.search(marks))
         content += "".join(made for mark, made in SMART.items() if mark in marks)
         if GROUPS.search(content):
             content += "\u00a0"

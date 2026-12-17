@@ -1062,13 +1062,15 @@ class EndToEndTest(Repository):
         self.write(
             "docs/Example-Guide.yml",
             "category: Example\ntitle: Guide\nlang: en-GB\n"
-            "nbsp-digit-groups: true\nsubtitle: \"'So' -- 1 000...\"\n",
+            "nbsp-digit-groups: true\nsubtitle: \"'So' -- 1 000... 5'10\\\" 5''\"\n",
         )
         self.write(
             "docs/Example-Guide.md",
             DOCUMENT
             + "\n## Before -- after\n\n[As GitHub links it](#before----after).\n"
-            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n',
+            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n'
+            + '\n5\'10", "6\'2", 12"x10", 12"X10", 5\'\'x3\'\', 5"Xylophone'
+            + " and the 1990's.\n",
         )
         path = self.render(*VERSION)
         with zipfile.ZipFile(path) as z:
@@ -1078,8 +1080,13 @@ class EndToEndTest(Repository):
             '"x" -- 1 000 260\u00a0000.',
             text,
         )
+        self.assertIn(
+            "5\u203210\u2033, \u201c6\u20322\u2033, 12\u2033x10\u2033, "
+            "12\u2033X10\u2033, 5\u2033x3\u2033, 5\u201cXylophone and the 1990\u2019s.",
+            text,
+        )
         # As the sidecar's subtitle shows on the cover and in the properties.
-        subtitle = "\u2018So\u2019 \u2013 1\u00a0000\u2026"
+        subtitle = "\u2018So\u2019 \u2013 1\u00a0000\u2026 5\u203210\u2033 5\u2033"
         self.assertIn(("Subtitle", subtitle), self.cover(path))
         with zipfile.ZipFile(path) as z:
             core = ET.fromstring(z.read("docProps/core.xml"))

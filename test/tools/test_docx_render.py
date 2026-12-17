@@ -1216,6 +1216,22 @@ class TestTypography(Case):
         self.assertEqual(self.docx("--nbsp-digit-groups").returncode, 0)
         self.assertEqual(self.handed(), [GROUPS])
 
+    def test_makes_a_mark_after_a_digit_a_prime_unless_smart_is_off(self):
+        for case, (args, expected) in {
+            "smart": ([], "5\u203210\u2033"),
+            "off": (["--no-smart"], "5\u201910\u201c"),
+        }.items():
+            with self.subTest(case):
+                self.read({"t": "Para", "c": [{"t": "Str", "c": "5\u201910\u201c"}]})
+                self.document("docs", title="Guide")
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.handed(), [{"t": "Para", "c": [{"t": "Str", "c": expected}]}]
+                )
+
     def test_converts_the_text_the_document_shows_as_its_body(self):
         """Each line alone, any other Markdown character as written.
 
@@ -1226,12 +1242,17 @@ class TestTypography(Case):
         self.write(
             f"repo/docs/{name}.yml",
             "category: 2018--2020\ntitle: Guide...\nlang: en\nsubtitle: |-\n"
-            "  \"Plain\" it's -- 1 000  *x* \\ www.example.com\n  'so'\n",
+            "  \"Plain\" it's -- 1 000  *x* \\ www.example.com\n  'so'\n"
+            "  5'10\" \"6'2\" 1990's \"Mar 2018\" 12\"x10\" 5''x3''\n",
         )
-        typed = "\"Plain\" it's -- 1 000  *x* \\ www.example.com\n'so'"
+        typed = (
+            "\"Plain\" it's -- 1 000  *x* \\ www.example.com\n'so'\n"
+            "5'10\" \"6'2\" 1990's \"Mar 2018\" 12\"x10\" 5''x3''"
+        )
         smart = (
             "\u201cPlain\u201d it\u2019s \u2013 1 000 *x* \\ www.example.com\n"
-            "\u2018so\u2019"
+            "\u2018so\u2019\n5\u203210\u2033 \u201c6\u20322\u2033 1990\u2019s "
+            "\u201cMar 2018\u201d 12\u2033x10\u2033 5\u2033x3\u2033"
         )
         for case, (args, fields) in {
             "neither": (["--no-smart"], ("2018--2020", "Guide...", typed)),
@@ -1283,11 +1304,11 @@ class TestTypography(Case):
 
     def test_takes_a_backslash_escaping_a_mark_as_in_the_body_under_smart(self):
         """One before anything else stays as typed, as without smart."""
-        typed = r"\-- -\- \--- \... .\.. \"a\" \'b\' a\-b \.. \* \\-- \x"
+        typed = r"\-- -\- \--- \... .\.. \"a\" \'b\' a\-b \.. \* \\-- \x 5\'10\" 5\'\'"
         for case, (switches, expected) in {
             "smart": (
                 {"smart": "true"},
-                "-- -- -\u2013 ... ... \"a\" 'b' a\\-b \\.. \\* \\-- \\x",
+                "-- -- -\u2013 ... ... \"a\" 'b' a\\-b \\.. \\* \\-- \\x 5'10\" 5''",
             ),
             "nbsp-digit-groups": (
                 {"smart": "false", "nbsp-digit-groups": "true"},

@@ -544,6 +544,107 @@ class TestDigitGroups(unittest.TestCase):
         self.assertEqual(transformed(text("260", "000")), text("260", "000"))
 
 
+def primed(node):
+    return docx_filter.transform(node, character_styles=False, smart=True)[0]
+
+
+def quoted(kind, *inlines):
+    return element("Quoted", {"t": kind}, list(inlines))
+
+
+class TestPrimes(unittest.TestCase):
+    """Under smart, as pandoc's smart extension reads each case."""
+
+    def test_makes_a_mark_after_a_digit_a_prime(self):
+        for case, (words, expected) in {
+            "feet and inches": (["5’10“"], ["5′10″"]),
+            "inches": (["30“", "screen"], ["30″", "screen"]),
+            "punctuation after": (["12“,", "3’."], ["12″,", "3′."]),
+            "a hyphen after": (["5’-long"], ["5′-long"]),
+            "two single marks": (["5’’", "tall"], ["5″", "tall"]),
+            "dimensions": (["12“x10“", "5’’x3’’"], ["12″x10″", "5″x3″"]),
+            "a times sign": (["12“×10“"], ["12″×10″"]),
+            "an upper-case x": (["12“X10“", "5’’X3’’"], ["12″X10″", "5″X3″"]),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(primed(text(*words)), text(*expected))
+
+    def test_leaves_a_mark_a_letter_follows_or_no_digit_precedes(self):
+        for case, words in {
+            "an apostrophe": ["1990’s"],
+            "after a letter": ["it’s", "“so“"],
+            "a word in x": ["5“xylophone", "5“Xylophone"],
+            "two before a letter": ["5’’s"],
+            "a closing mark typed": ["“1”"],
+            "a straight mark escaped": ["5'", '5"', "5''"],
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(primed(text(*words)), text(*words))
+
+    def test_unpicks_a_double_quotation_feet_and_inches_end(self):
+        """Its opening mark kept as text, as where a quotation mark opens one."""
+        node = element(
+            "Para", quoted("DoubleQuote", *text("He", "is", "5’10")["c"]), WORD
+        )
+        self.assertEqual(
+            primed(node),
+            element(
+                "Para", {"t": "Str", "c": "“"}, *text("He", "is", "5′10″")["c"], WORD
+            ),
+        )
+
+    def test_reaches_a_quotation_s_text_and_one_inside_another(self):
+        inner = quoted("DoubleQuote", {"t": "Str", "c": "6’2"})
+        node = element(
+            "Para",
+            quoted("DoubleQuote", *text("it", "was", "5’")["c"]),
+            quoted("SingleQuote", WORD, SPACE, inner),
+        )
+        self.assertEqual(
+            primed(node),
+            element(
+                "Para",
+                quoted("DoubleQuote", *text("it", "was", "5′")["c"]),
+                quoted(
+                    "SingleQuote",
+                    WORD,
+                    SPACE,
+                    {"t": "Str", "c": "“"},
+                    {"t": "Str", "c": "6′2″"},
+                ),
+            ),
+        )
+
+    def test_leaves_a_quotation_ending_otherwise(self):
+        for case, node in {
+            "in a year": quoted("DoubleQuote", *text("Mar", "2018")["c"]),
+            "in a number": quoted("DoubleQuote", {"t": "Str", "c": "1"}),
+            "single, in feet": quoted("SingleQuote", *text("Tis", "5")["c"]),
+            "in a word": quoted("DoubleQuote", WORD),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(primed(element("Para", node)), element("Para", node))
+
+    def test_keeps_a_quotation_feet_and_inches_end_but_in_a_str(self):
+        for case, (node, expected) in {
+            "single": (
+                quoted("SingleQuote", {"t": "Str", "c": "6’2"}),
+                quoted("SingleQuote", {"t": "Str", "c": "6′2"}),
+            ),
+            "in an emphasis": (
+                quoted("DoubleQuote", element("Emph", {"t": "Str", "c": "6’2"})),
+                quoted("DoubleQuote", element("Emph", {"t": "Str", "c": "6′2"})),
+            ),
+        }.items():
+            with self.subTest(case):
+                self.assertEqual(
+                    primed(element("Para", node)), element("Para", expected)
+                )
+
+    def test_leaves_the_marks_unasked(self):
+        self.assertEqual(transformed(text("5’10“")), text("5’10“"))
+
+
 def header(identifier, *inlines):
     return element("Header", 2, [identifier, [], []], list(inlines))
 

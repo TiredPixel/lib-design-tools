@@ -23,7 +23,11 @@ id no element carries is refused too, as pandoc writes it without a warning. Onl
 DOCX ships, so a link to a Markdown document in the repository becomes its text, and one
 to any other file in it is refused. Under --nbsp-digit-groups, a space or line break
 between a group of one to three digits and one of three, as in 260 000, becomes a
-no-break space, so Word keeps the number on one line.
+no-break space, so Word keeps the number on one line. Under --smart, a quotation mark
+smart sets directly after a digit, where no letter follows but a dimension's x or X,
+becomes a prime, as in 5′10″ and 12″x10″, and two single ones a double prime; and a
+double quotation it closes after feet and inches, as 5′10, is unpicked, its opening mark
+kept as text.
 """
 
 import re
@@ -64,6 +68,20 @@ PAIRS = {
 GROUP_BEFORE = re.compile(r"(?<!\d)\d{1,3}\Z")
 GROUP_AFTER = re.compile(r"\d{3}(?!\d)")
 SPACES = {"Space", "SoftBreak"}
+# A quotation mark smart sets directly after a digit where no letter follows, as for a
+# measurement, and the prime that takes its place: ’ for a ', and “ for a " it pairs
+# with none; and the ’’ it sets for two, as 5'', taking one double prime. A ’ typed
+# there cannot be told from smart's; a ” in a Str was typed, as smart closes a quotation
+# as a Quoted. An x or X no letter follows is a dimension's, as in 12"x10", so counts as
+# no letter; × is none.
+MEASURE = re.compile(
+    r"(?<=\d)(?:\u2019\u2019|\u2019(?!\u2019)|\u201c)(?![^\W\d_xX]|[xX][^\W\d_])"
+)
+PRIMES = {"\u2019\u2019": "\u2033", "\u2019": "\u2032", "\u201c": "\u2033"}
+# Feet and inches ending a double quotation, as pandoc reads "He is 5'10" tall": the
+# mark it closes the quotation with is the inches'. One ending in any other digit, as
+# "Mar 2018", keeps its marks, as a measurement's mark is unlikely there.
+FEET_INCHES = re.compile(r"\d\u2019\d+\Z")
 
 
 def custom_style(node):
@@ -140,6 +158,37 @@ def grouped(items):
     return out
 
 
+def primed(items):
+    """`items` with each quotation mark smart sets for a measurement a prime.
+
+    That is each mark MEASURE matches in a Str, and the closing mark of a double Quoted
+    whose text ends in FEET_INCHES; the Quoted is unpicked, its opening mark written as
+    text.
+    """
+    out = []
+    for item in items:
+        if isinstance(item, dict) and item.get("t") == "Quoted":
+            quote, content = item["c"]
+            last = content[-1]
+            if (
+                quote["t"] == "DoubleQuote"
+                and last["t"] == "Str"
+                and FEET_INCHES.search(last["c"])
+            ):
+                out += primed(
+                    [
+                        {"t": "Str", "c": "\u201c"},
+                        *content[:-1],
+                        {"t": "Str", "c": last["c"] + "\u2033"},
+                    ]
+                )
+                continue
+        if isinstance(item, dict) and item.get("t") == "Str":
+            item = {"t": "Str", "c": MEASURE.sub(lambda m: PRIMES[m[0]], item["c"])}
+        out.append(item)
+    return out
+
+
 def headers(node):
     """Each Header element in `node`, in document order."""
     if isinstance(node, list):
@@ -172,7 +221,7 @@ def local(target):
     return not (url.scheme or url.netloc) and bool(url.path)
 
 
-def transform(document, character_styles, nbsp_digit_groups=False):
+def transform(document, character_styles, nbsp_digit_groups=False, smart=False):
     """Return `document` as the writer is to have it, and what it is to refuse or note.
 
     That is the raw markup the writer drops, checked last at each element so it is what
@@ -183,7 +232,8 @@ def transform(document, character_styles, nbsp_digit_groups=False):
     or "inside", and the other element's tag; the target of each link to a Markdown
     document in the repository, made its text; and the target of each link to any other
     file in it. Under `nbsp_digit_groups`, each space between digit groups is a no-break
-    space.
+    space, and under `smart`, which pandoc read it with, each quotation mark it set for
+    a measurement is a prime.
     """
     refused, ids, targets, outstyled = [], set(), [], []
     misplaced, unlinked, files = [], [], []
@@ -198,6 +248,8 @@ def transform(document, character_styles, nbsp_digit_groups=False):
         """
         if isinstance(node, list):
             items = tagged(node)
+            if smart:
+                items = primed(items)
             if nbsp_digit_groups:
                 items = grouped(items)
             pairs = [walk(item, around, within) for item in items]
