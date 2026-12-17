@@ -198,10 +198,11 @@ cp lib/design-tools/consumer.build.yml .github/workflows/build.yml
 cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.yml
 ```
 
-`build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, and renders and uploads the documents; its `workflows` job checks no workflow proposal is left in `.github/workflows.new/`, its `cache` job pushes the `.dev` image on a person's push to a branch, and its `pins` job checks the submodules' pins and those of `.github/workflows/*.yml` are reachable from what they track (lib-shell-common's *Checking pins are reachable*), blocking a merge where a ruleset requires its check. In the copy:
+`build.yml` runs on each pull request to `latest`, each push to it and each tag: it builds the `.dev` image from the cache, then `make build` and `make test`, and renders and uploads the documents; its `workflows` job checks no workflow proposal is left in `.github/workflows.new/`, its `cache` job pushes the `.dev` image on a person's push to a branch, its `lfs` job checks no new commit stores a raw file at a path `.gitattributes` route to Git LFS (lib-shell-common's *Checking files stay in Git LFS*), and its `pins` job checks the submodules' pins and those of `.github/workflows/*.yml` are reachable from what they track (lib-shell-common's *Checking pins are reachable*), blocking a merge where a ruleset requires its check. In the copy:
 
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
 - The `workflows` job, lib-shell-common's *Checking for workflow proposals in CI*, is optional; a ruleset requiring `build` requires its check too.
+- The `lfs` job is optional, serving only where `.gitattributes` route files to Git LFS; a ruleset requiring `build` requires its check too.
 - The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the template's jobs keep their token limits (*Changing a guard*), and the `push` branches stay the default branch alone, so only it writes the cache later builds take layers from.
 - With no cache image, drop the `cache` job, `make dev` and `.dockerrepo`.
 - Where tags release nothing, the `tags` trigger and *Check tag* may be dropped.
@@ -445,7 +446,7 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 1. Copy `build.yml` and `review.yml` (*Running CI*), dropping the steps and `# TRACK USES` lines that do not apply.
 1. Make the changes lib-shell-common's *Replacing removed scripts and settings*, *Passing the checks an upgrade adds* and *Keeping a repository's own files in step* list that touch the repository.
 1. Run `make build test`, then `make docx`, `make dotx` or `make preview` where used; a file a check newly finds is fixed or added to `skip_paths`. Commit.
-1. On GitHub: make the required checks the new workflow's (`build`, `pins` and, where kept, `workflows`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
+1. On GitHub: make the required checks the new workflow's (`build`, `pins` and, where kept, `lfs` and `workflows`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
 
 | Was                                                                            | Becomes                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
