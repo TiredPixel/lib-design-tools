@@ -125,9 +125,9 @@ BLOCKS = {
     "Note": "a footnote",
     "MetaBlocks": "the metadata",
 }
-# How every git-lfs pointer file opens. actions/checkout fetches LFS for the checked-out
-# repository, not for its submodules, and pandoc embeds a pointer as though it were an
-# image.
+# How every git-lfs pointer file opens. A clone or checkout without LFS content, as a
+# local clone without git-lfs or a checkout with lfs: false, leaves pointer files, and
+# pandoc embeds a pointer as though it were an image.
 LFS = b"version https://git-lfs.github.com/spec/"
 VALUED = (
     "--template",
