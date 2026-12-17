@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Fail unless each fonts directory given matches its SHA256SUMS.
+
+Each file SHA256SUMS lists must hold the bytes listed, so a hand-edited font or a Git
+LFS pointer in a font's place fails, and every other file must be listed, save a
+README.md and the files tools/fonts-upgrade keeps beside the fonts.
+
+Exit status: 0 when every directory matches, 1 when any does not, and 2 on a usage
+error.
+"""
+
+import argparse
+import pathlib
+import sys
+import warnings
+
+import cli
+import design_fonts
+
+
+def main(argv=None):
+    # Strict as the shell scripts are: a warning stops the run.
+    warnings.simplefilter("error")
+
+    parser = argparse.ArgumentParser(
+        formatter_class=cli.UsageFormatter,
+        prog="fonts-check",
+        description=__doc__.split("\n\n")[0],
+    )
+    parser.add_argument("directories", nargs="+", type=pathlib.Path, metavar="DIR")
+    arguments = parser.parse_args(argv)
+    status = 0
+    for directory in arguments.directories:
+        for problem in design_fonts.problems(directory):
+            print(cli.escaped(f"fonts-check: {directory}: {problem}"), file=sys.stderr)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

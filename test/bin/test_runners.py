@@ -10,6 +10,7 @@ import time
 import urllib.request
 
 import consumer
+import font_sums
 from child import WAIT_S
 from ttf_fixture import cmap_table, font, format_12
 
@@ -333,6 +334,43 @@ class DesignPassTest(Repository):
         self.assertIn(
             "lint: no fonts to check the glyphs of 1 file(s) against", result.stderr
         )
+
+    def fonts(self, folder):
+        """FOLDER, holding a font listed in its SHA256SUMS."""
+        content = b"\x00\x01\x00\x00regular"
+        self.write(f"{folder}/A-Regular.ttf", content)
+        self.write(f"{folder}/SHA256SUMS", font_sums.sums({"A-Regular.ttf": content}))
+
+    def test_fonts_against_their_sums(self):
+        self.fonts("src/fonts")
+        result = self.run_bin("lint")
+        self.assertPasses(result)
+        self.assertIn("lint: checking src/fonts against its SHA256SUMS", result.stderr)
+        self.write("src/fonts/A-Bold.ttf", b"\x00\x01\x00\x00bold")
+        self.assertFails(
+            self.run_bin("lint"),
+            "fonts-check: src/fonts: A-Bold.ttf: not in SHA256SUMS",
+        )
+
+    def test_fonts_with_no_sums_go_unchecked(self):
+        self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00regular")
+        result = self.run_bin("lint")
+        self.assertPasses(result)
+        self.assertNotIn("SHA256SUMS", result.stderr)
+
+    def test_moved_fonts_against_their_sums(self):
+        self.settings("summed_fonts() { printf '%s\\0' assets/fonts; }\n")
+        self.fonts("assets/fonts")
+        self.write("assets/fonts/A-Regular.ttf", b"\x00\x01\x00\x00edited")
+        self.assertFails(
+            self.run_bin("lint"), "fonts-check: assets/fonts: A-Regular.ttf: FAILED"
+        )
+
+    def test_fonts_left_unchecked(self):
+        self.settings("summed_fonts() { :; }\n")
+        self.fonts("src/fonts")
+        self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00edited")
+        self.assertPasses(self.run_bin("lint"))
 
     def test_a_pass_of_the_repository_own(self):
         self.settings(

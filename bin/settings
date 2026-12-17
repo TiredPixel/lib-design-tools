@@ -181,6 +181,15 @@ glyph_fonts() {
     done | LC_ALL=C sort -zu
 }
 
+# The fonts folders lint checks against their SHA256SUMS: src/fonts, the folder
+# make upgrade-fonts keeps, where it holds one, so a font edited by hand or left
+# an LFS pointer fails.
+summed_fonts() {
+    if [ -e src/fonts/SHA256SUMS ]; then
+        printf '%s\0' src/fonts
+    fi
+}
+
 # What glyph-check reads for template source $1: the source itself, whose title
 # the template's properties hold, the *.xml in its source folders, and the
 # documents and translations, *.md and */*.md, in each document root that
@@ -266,8 +275,8 @@ palette_generate() {
 
 # The design passes, each only where its set or file exists.
 design_lint() {
-    local -a svg xml references render glyph folders sources pandoc fields \
-        compared
+    local -a svg xml references render summed glyph folders sources pandoc \
+        fields compared
     local -A known=()
     local folder source name fonts
 
@@ -296,6 +305,11 @@ design_lint() {
         check render-check "$tools/render-check" "${render_check_args[@]}" \
             --root "$site_root" "${render[@]}"
     fi
+    collect summed --may-be-empty summed_fonts
+    for folder in "${summed[@]}"; do
+        say 'checking %s against its SHA256SUMS' "$folder"
+        check fonts-check "$tools/fonts-check" "$folder"
+    done
     if defines glyph_files; then
         collect glyph glyph_files
         collect folders --may-be-empty glyph_fonts
