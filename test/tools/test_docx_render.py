@@ -390,8 +390,7 @@ class TestNamed(Case):
         result = self.docx("Manual", roots=("docs", "engine/docs"))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, self.wrote("Manual"))
-        [read] = self.calls("read")
-        self.assertEqual(read[-1], src)
+        self.assertEqual([read[-1] for read in self.calls("read")], [src, src])
         [call] = self.calls("pandoc")
         self.assertIn("--resource-path=.", call)
         self.assertEqual(self.folder(), "engine/docs")
@@ -1156,7 +1155,7 @@ class TestCharacterStyles(Case):
 
 
 class TestTypography(Case):
-    """--smart and --nbsp-digit-groups, each overridden by its sidecar key."""
+    """--no-smart and --nbsp-digit-groups, each overridden by its sidecar key."""
 
     def setUp(self):
         super().setUp()
@@ -1166,15 +1165,11 @@ class TestTypography(Case):
         """The --from of each read of the document."""
         return [call[1] for call in self.calls("read")]
 
-    def test_reads_plain_gfm_unasked(self):
-        self.document("docs", title="Guide")
-        self.assertEqual(self.docx().returncode, 0)
-        self.assertEqual(self.read_from(), ["--from=gfm"])
-
-    def test_reads_smart_gfm_from_its_option_or_key(self):
+    def test_reads_smart_gfm_unless_turned_off(self):
         for case, (args, key) in {
+            "unasked": ([], None),
             "option": (["--smart"], None),
-            "key": ([], "true"),
+            "key over the option": (["--no-smart"], "true"),
         }.items():
             with self.subTest(case):
                 self.document("docs", title="Guide", smart=key)
@@ -1184,10 +1179,18 @@ class TestTypography(Case):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.read_from(), ["--from=gfm", "--from=gfm+smart"])
 
-    def test_reads_plain_gfm_where_its_key_turns_the_option_off(self):
-        self.document("docs", title="Guide", smart="false")
-        self.assertEqual(self.docx("--smart").returncode, 0)
-        self.assertEqual(self.read_from(), ["--from=gfm"])
+    def test_reads_plain_gfm_from_its_option_or_key(self):
+        for case, (args, key) in {
+            "option": (["--no-smart"], None),
+            "key": ([], "false"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", smart=key)
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read_from(), ["--from=gfm"])
 
     def test_leaves_the_space_between_digit_groups_unasked(self):
         self.document("docs", title="Guide")
@@ -1231,13 +1234,13 @@ class TestTypography(Case):
             "\u2018so\u2019"
         )
         for case, (args, fields) in {
-            "neither": ([], ("2018--2020", "Guide...", typed)),
+            "neither": (["--no-smart"], ("2018--2020", "Guide...", typed)),
             "smart": (
-                ["--smart"],
+                [],
                 ("2018\u20132020", "Guide\u2026", smart),
             ),
             "nbsp-digit-groups": (
-                ["--nbsp-digit-groups"],
+                ["--no-smart", "--nbsp-digit-groups"],
                 (
                     "2018--2020",
                     "Guide...",
@@ -1245,7 +1248,7 @@ class TestTypography(Case):
                 ),
             ),
             "both": (
-                ["--smart", "--nbsp-digit-groups"],
+                ["--nbsp-digit-groups"],
                 (
                     "2018\u20132020",
                     "Guide\u2026",
@@ -1465,7 +1468,11 @@ class TestCalls(Case):
         )
         self.assertEqual(self.docx().returncode, 0)
         self.assertEqual(
-            self.calls("read"), [["--fail-if-warnings", "--from=gfm", "--to=json", src]]
+            self.calls("read"),
+            [
+                ["--fail-if-warnings", f"--from={reader}", "--to=json", src]
+                for reader in ("gfm", "gfm+smart")
+            ],
         )
         [call] = self.calls("pandoc")
         defaults = call[5]
@@ -1516,7 +1523,7 @@ class TestCalls(Case):
             f"repo/{pathlib.PurePath(source).with_suffix('.yml')}",
             "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\" 🚀'\nlang: en\n",
         )
-        self.assertEqual(self.docx(version='1.10"\\').returncode, 0)
+        self.assertEqual(self.docx("--no-smart", version='1.10"\\').returncode, 0)
         self.assertEqual(
             self.defaults(),
             {

@@ -1058,10 +1058,10 @@ class EndToEndTest(Repository):
         [para] = [p for p in body.iter(f"{W}p") if self.text(p) == "Set apart."]
         self.assertEqual(self.style(para), "BlockText")
 
-    def test_renders_typographic_marks_and_whole_numbers_where_asked(self):
+    def test_renders_typographic_marks_unasked_and_whole_numbers_where_asked(self):
         self.write(
             "docs/Example-Guide.yml",
-            "category: Example\ntitle: Guide\nlang: en-GB\nsmart: true\n"
+            "category: Example\ntitle: Guide\nlang: en-GB\n"
             "nbsp-digit-groups: true\nsubtitle: \"'So' -- 1 000...\"\n",
         )
         self.write(
