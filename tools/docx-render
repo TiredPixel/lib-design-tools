@@ -20,14 +20,19 @@ new-page-chapters only after a cover, and tools/ooxml-check checks, its fields a
 outside --out; it is moved into --out only once checked, so a run that fails leaves the
 documents before it in place. Both are found beside this script, a link to it resolved.
 Each character style a span takes in the changed AST, and each paragraph style a div
-takes, must be one the template names, as pandoc would otherwise add an empty one.
+takes, must be one the template names, as pandoc would otherwise add an empty one. Under
+smart or nbsp-digit-groups, the category, title and subtitle the document shows are
+converted as its body is, pandoc reading each line as text alone, so any other markup
+character stays as written, and under smart a backslash escapes one of its marks as in
+the body; its name and the sidecar keep them unconverted.
 
-A document's <name> is its category, where it has one, and title, each space a hyphen. A
-translation of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with
-its sidecar beside it, as Guide/cs-CZ.md and Guide/cs-CZ.yml, rendering to
-Guide.cs-CZ.docx; a translation into its source's lang fails the run, as, rendering
-every document, does a *.md in a folder of <root> that is no document's. A document's
-links and images are relative to its own folder, as GitHub shows them.
+A document's <name> is its category, where it has one, and title, each space a hyphen
+and, whatever smart, each backslash that escapes a mark under it left out. A translation
+of it is <root>/<name>/<lang>.md, its lang a well-formed language tag, with its sidecar
+beside it, as Guide/cs-CZ.md and Guide/cs-CZ.yml, rendering to Guide.cs-CZ.docx; a
+translation into its source's lang fails the run, as, rendering every document, does a
+*.md in a folder of <root> that is no document's. A document's links and images are
+relative to its own folder, as GitHub shows them.
 
 Given a --date, pandoc dates the document's properties and the parts it writes at that
 day's midnight UTC, and the finisher keeps each part's date, so the same sources and
@@ -43,6 +48,7 @@ import os
 import pathlib
 import re
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -78,6 +84,26 @@ FLAGS = ("character-styles", "smart", "nbsp-digit-groups", *FINISH_FLAGS)
 # Its keys taking true or false.
 SWITCHES = ("contents", *FLAGS)
 EXTENSIONS = {"document": "docx", "template": "dotx"}
+# The sidecar's keys whose text the document shows, which smart and nbsp-digit-groups
+# convert as they do its body.
+SHOWN = ("category", "title", "subtitle")
+# The ASCII punctuation, any of which a backslash escapes in CommonMark, but the marks
+# smart converts, each escaped so the sidecar's text keeps it as written.
+LITERAL = (
+    "(?P<literal>["
+    + re.escape("".join(sorted(set(string.punctuation) - set("\"'-."))))
+    + "])"
+)
+# Under smart, a backslash escaping one of its marks as in the body, left for pandoc to
+# read and out of a document's name: one before a quotation mark, or in a run smart
+# converts of two or more hyphens or three or more full stops, counting those escaped.
+# One before anything else escapes nothing, so it is escaped itself and stays as typed.
+ESCAPES = {
+    False: re.compile(LITERAL),
+    True: re.compile(r"\\[\"']|(?:\\?-){2,}|(?:\\?\.){3,}|" + LITERAL),
+}
+# The marks pandoc's DOCX writer puts around quoted text.
+QUOTES = {"SingleQuote": ("\u2018", "\u2019"), "DoubleQuote": ("\u201c", "\u201d")}
 # How a refusal names each inline in docx_filter.OUTSTYLED.
 OUTSTYLED = {"Link": "a link", "Code": "code", "Span": "another styled span"}
 # How a refusal names each element a Div in a paragraph style may hold or stand inside:
@@ -279,7 +305,7 @@ def run(*command, **options):
     return result
 
 
-def read(src, extensions=""):
+def read(src, extensions="", **options):
     """The JSON AST pandoc reads of `src`, as GitHub-flavoured Markdown."""
     result = run(
         "pandoc",
@@ -288,8 +314,52 @@ def read(src, extensions=""):
         "--to=json",
         src,
         stdout=subprocess.PIPE,
+        **options,
     )
     return json.loads(result.stdout)
+
+
+def written(inlines, nbsp_digit_groups):
+    """The text pandoc's DOCX writer writes of `inlines`, each a Str, Space or Quoted.
+
+    Under `nbsp_digit_groups`, each space between digit groups is a no-break space, as
+    in the body.
+    """
+    if nbsp_digit_groups:
+        inlines = docx_filter.grouped(inlines)
+    text = ""
+    for inline in inlines:
+        if inline["t"] == "Quoted":
+            quote, content = inline["c"]
+            opening, closing = QUOTES[quote["t"]]
+            text += opening + written(content, nbsp_digit_groups) + closing
+        else:
+            text += {"Str": inline.get("c"), "Space": " "}[inline["t"]]
+    return text
+
+
+def converted(texts, smart, nbsp_digit_groups):
+    """`texts` as the body's text renders under `smart` and `nbsp_digit_groups`.
+
+    pandoc reads each line as a heading's text, which holds no other block, with no bare
+    URL made a link and all ASCII punctuation escaped but the marks smart converts and,
+    under `smart`, a backslash escaping one, so the rest stays as written; as in the
+    body, its spaces are trimmed at either end and each run of them made one.
+    """
+    lines = [text.split("\n") for text in texts]
+    markdown = "".join(
+        "# "
+        + ESCAPES[smart].sub(lambda m: ("\\" if m["literal"] else "") + m[0], line)
+        + "\n\n"
+        for text in lines
+        for line in text
+    )
+    extensions = "-autolink_bare_uris" + ("+smart" if smart else "")
+    headings = iter(read("-", extensions, input=markdown.encode())["blocks"])
+    return [
+        "\n".join(written(next(headings)["c"][2], nbsp_digit_groups) for _ in text)
+        for text in lines
+    ]
 
 
 def refuse(problems):
@@ -398,7 +468,13 @@ def check_name(arguments, src, root, name, fields):
     if not slash:
         category, title = fields["category"], fields["title"]
         declared = f"{category} {title}" if category else title
-        expect = declared.replace(" ", "-")
+        # Less each backslash escaping a mark, as Windows refuses one in a file name,
+        # and whatever smart, so turning it on or off renames nothing.
+        expect = (
+            ESCAPES[True]
+            .sub(lambda m: m[0] if m["literal"] else m[0].replace("\\", ""), declared)
+            .replace(" ", "-")
+        )
         if name != expect:
             sys.exit(
                 cli.escaped(
@@ -504,14 +580,20 @@ def build_one(arguments, templates, build, built_from, root, name):
             )
         )
     built_from[stem] = (src, file)
-    category, title, subtitle, lang, author = (
-        fields[key] for key in ("category", "title", "subtitle", "lang", "author")
-    )
-    opening = fields["opening"]
+    lang, author, opening = (fields[key] for key in ("lang", "author", "opening"))
 
     # Nothing else ties the name to the title or source, so an edited title would
     # otherwise ship a document whose name contradicts it.
     check_name(arguments, src, root, name, fields)
+    category, title, subtitle = (
+        converted(
+            [fields[key] for key in SHOWN],
+            fields["smart"],
+            fields["nbsp-digit-groups"],
+        )
+        if fields["smart"] or fields["nbsp-digit-groups"]
+        else (fields[key] for key in SHOWN)
+    )
     template = pick(meta, fields["template"], templates)
     if fields["character-styles"]:
         style = missing_style(template, "character", docx_filter.STYLES.values())

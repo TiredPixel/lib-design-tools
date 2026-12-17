@@ -85,6 +85,38 @@ class GlyphCheckTest(temp_tree.TempTreeTestCase):
             "glyph-check: U+2026 HORIZONTAL ELLIPSIS: lacking in A.ttf\n",
         )
 
+    def test_counts_what_they_make_of_a_document_s_sidecar(self):
+        """Whose category, title and subtitle the document shows converted alike."""
+        self.face("A.ttf", "\"'-. 0")
+        self.write("a.md", "")
+        self.write("a.yml", "\"'--- ...\n0 0")
+        status, output = self.run_main("a.yml")
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            output,
+            "glyph-check: U+00A0 NO-BREAK SPACE: lacking in A.ttf\n"
+            "glyph-check: U+2013 EN DASH: lacking in A.ttf\n"
+            "glyph-check: U+2014 EM DASH: lacking in A.ttf\n"
+            "glyph-check: U+2018 LEFT SINGLE QUOTATION MARK: lacking in A.ttf\n"
+            "glyph-check: U+2019 RIGHT SINGLE QUOTATION MARK: lacking in A.ttf\n"
+            "glyph-check: U+201C LEFT DOUBLE QUOTATION MARK: lacking in A.ttf\n"
+            "glyph-check: U+201D RIGHT DOUBLE QUOTATION MARK: lacking in A.ttf\n"
+            "glyph-check: U+2026 HORIZONTAL ELLIPSIS: lacking in A.ttf\n",
+        )
+
+    def test_counts_no_mark_a_sidecar_escapes_but_a_double_quote(self):
+        """Which a double-quoted YAML value escapes alike."""
+        self.face("A.ttf", "tT:\\\"'-. ")
+        self.write("a.md", "")
+        self.write("a.yml", "t: \\-- -\\- \\... \\' \\\"")
+        status, output = self.run_main("a.yml")
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            output,
+            "glyph-check: U+201C LEFT DOUBLE QUOTATION MARK: lacking in A.ttf\n"
+            "glyph-check: U+201D RIGHT DOUBLE QUOTATION MARK: lacking in A.ttf\n",
+        )
+
     def test_reads_any_other_file_as_written(self):
         self.face("A.ttf", "\"'-. 0")
         self.write("a.yml", "\"'--- ...\n0 0")

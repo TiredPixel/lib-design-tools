@@ -1062,7 +1062,7 @@ class EndToEndTest(Repository):
         self.write(
             "docs/Example-Guide.yml",
             "category: Example\ntitle: Guide\nlang: en-GB\nsmart: true\n"
-            "nbsp-digit-groups: true\n",
+            "nbsp-digit-groups: true\nsubtitle: \"'So' -- 1 000...\"\n",
         )
         self.write(
             "docs/Example-Guide.md",
@@ -1078,6 +1078,12 @@ class EndToEndTest(Repository):
             '"x" -- 1 000 260\u00a0000.',
             text,
         )
+        # As the sidecar's subtitle shows on the cover and in the properties.
+        subtitle = "\u2018So\u2019 \u2013 1\u00a0000\u2026"
+        self.assertIn(("Subtitle", subtitle), self.cover(path))
+        with zipfile.ZipFile(path) as z:
+            core = ET.fromstring(z.read("docProps/core.xml"))
+        self.assertEqual(core.find(f"{DC}subject").text, subtitle)
 
     def test_renders_html_comments_as_nothing(self):
         self.write(

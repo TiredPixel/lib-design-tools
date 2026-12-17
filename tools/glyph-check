@@ -7,10 +7,12 @@ too. Control and format characters, Unicode's categories Cc and Cf, are skipped.
 
 A .xml file is a Word part, whose text is that of its w:t elements; any other file is
 read whole as UTF-8 text. A .md or .html file also uses the characters its HTML
-character references, as &nbsp; or &#xA0;, stand for. A .md file also uses what
-tools/docx-render's --smart and --nbsp-digit-groups may make of it: curly quotes where
-it holds a straight one, an en dash for --, an em dash for ---, an ellipsis for ... and
-a no-break space between digits parted by a space or line break.
+character references, as &nbsp; or &#xA0;, stand for. A .md file, and the .yml beside it
+that is its sidecar, also use what tools/docx-render's --smart and --nbsp-digit-groups
+may make of them: curly quotes for a straight one, an en dash for --, an em dash for
+---, an ellipsis for ... and a no-break space between digits parted by a space or line
+break. A mark a sidecar escapes with a backslash is not counted, but for a ", which a
+double-quoted YAML value escapes alike.
 
 Exit status: 0 when every face maps every character, 1 when any face lacks one, and 2 on
 a usage error.
@@ -37,6 +39,9 @@ SMART = {
     "---": "\u2014",
     "...": "\u2026",
 }
+# A mark a sidecar escapes from --smart with a backslash, but for a ", which a
+# double-quoted YAML value escapes alike, as "\"So\"".
+ESCAPED = re.compile(r"\\['.-]")
 # Digits a space or line break parts, which --nbsp-digit-groups may join.
 GROUPS = re.compile(r"\d[ \n]\d")
 
@@ -47,8 +52,11 @@ def text(path: pathlib.Path) -> str:
     content = path.read_text(encoding="utf-8")
     if path.suffix in {".md", ".html"}:
         content += html.unescape(content)
-    if path.suffix == ".md":
-        content += "".join(made for mark, made in SMART.items() if mark in content)
+    if path.suffix == ".md" or (
+        path.suffix == ".yml" and path.with_suffix(".md").is_file()
+    ):
+        marks = ESCAPED.sub(r"\\", content) if path.suffix == ".yml" else content
+        content += "".join(made for mark, made in SMART.items() if mark in marks)
         if GROUPS.search(content):
             content += "\u00a0"
     return content
