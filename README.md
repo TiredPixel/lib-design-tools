@@ -4,7 +4,7 @@ Tools for a design system, a design built on one, or a repository of documents: 
 
 ## Adding the tools to a repository
 
-The host needs Docker with Compose 2.26 or newer, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 2026-12-11), and Bash 4.4 or newer, for `inherit_errexit` (lib-shell-common's *Adding the library to a repository*); `make docx` and `make dotx` also need `tar` and GNU `mv`, `make docx` GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the library to a repository* lists for `docker/` and `project/`.
+The host needs Docker with Compose 2.26 or newer, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 2026-12-11), and Bash 4.4 or newer, for `inherit_errexit` (lib-shell-common's *Adding the Library to a Repository*); `make docx` and `make dotx` also need `tar` and GNU `mv`, `make docx` GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the Library to a Repository* lists for `docker/` and `project/`.
 
 ```sh
 git submodule add https://github.com/TiredPixel/lib-design-tools.git lib/design-tools
@@ -74,7 +74,7 @@ Two sidecars carry what differs per template and per document, each key failing 
 
 ### The image and its services
 
-`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, Compose overrides and `tmp/` out of it. It installs its Debian packages and its Python and npm tools from the locks in `lib/design-tools/Dockerfile.lock` (lib-shell-common's *Locking distribution packages* and *Locking Python and npm tools*). Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
+`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, Compose overrides and `tmp/` out of it. It installs its Debian packages and its Python and npm tools from the locks in `lib/design-tools/Dockerfile.lock` (lib-shell-common's *Locking Distribution Packages* and *Locking Python and npm Tools*). Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and Pushing Images*).
 
 `consumer.compose.yml` runs each service from `test`, mounting over the copy only what `mounts.yml` gives it:
 
@@ -97,7 +97,7 @@ Most defaults change in one of three ways; the rest by a file the repository own
 
 - **A Makefile variable,** set after `include lib/design-tools/common.mk`: `=` replaces, `+=` extends, `NAME =` empties; `make NAME=value` overrides for one run. A path in a variable takes no spaces.
 
-- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and formatting a repository* covers its own arrays, sets and helpers; `found FIND-TEST...`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available too. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
+- **A check's setting,** in an optional `bin/settings`, Bash, sourced after the defaults: an array set again (`=( )`) or extended (`+=( )`), or a function defined again. A default restated there no longer follows the library's later changes. lib-shell-common's *Linting and Formatting a Repository* covers its own arrays, sets and helpers; `found FIND-TEST...`, `design_lint`, `design_format` and `$tools`, the library's `tools/`, are available too. It opens with ShellCheck's shell directive, and each assignment the file does not read itself takes its own disable, since the runners read it:
 
   ```bash
   # shellcheck shell=bash
@@ -186,7 +186,7 @@ These defaults guard the repository's secrets, token and tree. A repository keep
 - `make dotx` – *Building a Word template*; `make dotx TEMPLATE=NAME` builds `NAME.dotx` alone, adding it and removing nothing.
 - `make dev` – the `.dev` image, under `.dockerrepo`'s name, its cache taken from the registry; `make dev-push` pushes it.
 - `make upgrade-fonts` – *Upgrading fonts*.
-- `make upgrade` – lib-shell-common's *Upgrading the library*, its `UPGRADE_PIN_ARGS` the workflows by default.
+- `make upgrade` -- lib-shell-common's *Upgrading the Library*, its `UPGRADE_PIN_ARGS` the workflows by default.
 
 Where an upgrade step stops, fix it, then run it and each later step with `make STEP`, then `make upgrade-post`; where the build, format or tests fail, fix them, then `make upgrade-post`. `make upgrade-discard` abandons the upgrade instead, discarding every change to a tracked file, returning each submodule to the commit the tree records and removing each new file added to the index, `git add -N` included; an untracked file nothing added stays.
 
@@ -200,23 +200,23 @@ cp lib/design-tools/lib/shell-common/github/review.yml .github/workflows/review.
 
 A repository whose copy is an earlier release's `.github/workflows/build.yml` deletes it, since two workflows named `CI` share one concurrency group and cancel each other.
 
-`ci.yml` runs on each pull request to `latest`, each push to it and each tag: once the `cache` job has pushed the `.dev` image or been skipped, it builds the image from the cache, then `make build` and `make test`, and renders and uploads the documents; its `workflows` job fails while a workflow proposal waits (lib-shell-common's *Checking for workflow proposals in CI*), its `cache` job pushes the `.dev` image on a person's push to a branch, its `lfs` job checks no new commit stores a raw file at a path `.gitattributes` route to Git LFS (lib-shell-common's *Checking files stay in Git LFS*), and its `pins` job checks the submodules' pins and those of `.github/workflows/*.yml` are reachable from what they track (lib-shell-common's *Checking pins are reachable*), blocking a merge where a ruleset requires its check. In the copy:
+`ci.yml` runs on each pull request to `latest`, each push to it and each tag: once the `cache` job has pushed the `.dev` image or been skipped, it builds the image from the cache, then `make build` and `make test`, and renders and uploads the documents; its `workflows` job fails while a workflow proposal waits (lib-shell-common's *Checking for Workflow Proposals in CI*), its `cache` job pushes the `.dev` image on a person's push to a branch, its `lfs` job checks no new commit stores a raw file at a path `.gitattributes` route to Git LFS (lib-shell-common's *Checking Files Stay in Git LFS*), and its `pins` job checks the submodules' pins and those of `.github/workflows/*.yml` are reachable from what they track (lib-shell-common's *Checking Pins Are Reachable*), blocking a merge where a ruleset requires its check. In the copy:
 
 - With no documents, drop *Render documents*, *Upload documents* and the `upload-artifact` `# TRACK USES` line; otherwise the upload paths follow `DOCX_OUT` and `DOTX_OUT`.
-- The `workflows` job, lib-shell-common's *Checking for workflow proposals in CI*, is optional; a ruleset requiring `build` requires its check too.
+- The `workflows` job, lib-shell-common's *Checking for Workflow Proposals in CI*, is optional; a ruleset requiring `build` requires its check too.
 - The `lfs` job is optional, serving only where `.gitattributes` route files to Git LFS; a ruleset requiring `build` requires its check too.
 - The `pull_request` branches, runner, timeouts, LFS and upload may be edited, and the `lib/design-tools` paths follow the submodule; the template's jobs keep their token limits (*Changing a guard*), and the `push` branches stay the default branch alone, so only it writes the cache later builds take layers from.
 - The `build` job's `needs` and `if:` may be dropped, so it runs beside `cache` from the layers an earlier push left; with no cache image, drop them, the `cache` job, `make dev` and `.dockerrepo`.
 - Where tags release nothing, the `tags` trigger and *Check tag* may be dropped.
 - A repository may add jobs of its own, each with its own `permissions`, such as one on a tag that builds the documents and attaches them to the tag's GitHub release with `contents: write`, run only on a person's push as the `cache` job is.
 - A job added that waits on `build` checks its own needs' results, as `if: ${{ !cancelled() && needs.build.result == 'success' }}`, since a job whose `if:` has no status check function runs only where every job it needs, directly or through others, succeeded, and `cache` is skipped on tags, pull requests and apps' pushes.
-- With private submodules, the `pins` job, like each job, mints a token for its checkout (lib-shell-common's *Checking out private submodules in CI*) and gives it to *Check pins are reachable* as `GH_TOKEN`.
+- With private submodules, the `pins` job, like each job, mints a token for its checkout (lib-shell-common's *Checking Out Private Submodules in CI*) and gives it to *Check pins are reachable* as `GH_TOKEN`.
 
-`review.yml` needs its app, environment and ruleset (lib-shell-common's *Setting a repository up*). `make upgrade` re-pins both copies' actions; any other change to either template reaches the repository only when it copies the template again.
+`review.yml` needs its app, environment and ruleset (lib-shell-common's *Setting a Repository Up*). `make upgrade` re-pins both copies' actions; any other change to either template reaches the repository only when it copies the template again.
 
 ## Checking a repository
 
-`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts (lib-shell-common's *Linting and formatting a repository*).
+`make lint` runs `lib/design-tools/bin/lint`, and `make format` `lib/design-tools/bin/format`, links to lib-shell-common's runners, so each reads the library's `bin/settings` and then the repository's own. A set is every regular file under the root its tests match, less `skip_paths`, and is offered only where it finds one; a link is never taken, so no rewrite reaches the file it points to. `make format` writes to the tree through `tooling`'s mounts (lib-shell-common's *Linting and Formatting a Repository*).
 
 | Set          | Files                                                                                                    | Checked by                                                                             |
 | ------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -447,9 +447,9 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 1. Move a `preview/` index to `src/index.html`, or write an own `preview` target.
 1. Write a template source for each template.
 1. Copy `ci.yml` and `review.yml` (*Running CI*), dropping the steps and `# TRACK USES` lines that do not apply.
-1. Make the changes lib-shell-common's *Replacing removed scripts and settings*, *Passing the checks an upgrade adds* and *Keeping a repository's own files in step* list that touch the repository.
+1. Make the changes lib-shell-common's *Replacing Removed Scripts and Settings*, *Passing the Checks an Upgrade Adds* and *Keeping a Repository's Own Files in Step* list that touch the repository.
 1. Run `make build test`, then `make docx`, `make dotx` or `make preview` where used; a file a check newly finds is fixed or added to `skip_paths`. Commit.
-1. On GitHub: make the required checks the new workflow's (`build`, `pins` and, where kept, `lfs` and `workflows`); set the review gate up where it is not (lib-shell-common's *Setting a repository up*).
+1. On GitHub: make the required checks the new workflow's (`build`, `pins` and, where kept, `lfs` and `workflows`); set the review gate up where it is not (lib-shell-common's *Setting a Repository Up*).
 
 | Was                                                                            | Becomes                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -474,13 +474,13 @@ In one commit, by hand, since the old `make upgrade` re-pins through links this 
 | `UPGRADE_STEPS`, default none, then `dotx` where `DOTX` was set                | nothing where it added only `upgrade-fonts`, now a default step with `dotx` where their inputs exist; else each other step it added, with `+=`                                                                                                      |
 | `lib/design-tools/bin/NAME` linked as `bin/NAME` and run by a target or script | `lib/design-tools/bin/NAME`, or `$(DESIGN_TOOLS)/bin/NAME` in the `Makefile`                                                                                                                                                                        |
 | `docker/build-dev-latest-nopush` and `docker/build-dev-latest` in CI           | `make dev` and `make dev-push`                                                                                                                                                                                                                      |
-| this repository's `.hadolint.yaml`, ignoring the package-pin rules             | nothing ignored: a `Dockerfile` of the repository's own locks its packages (lib-shell-common's *Locking distribution packages*) or keeps a `.hadolint.yaml` of its own                                                                              |
+| this repository's `.hadolint.yaml`, ignoring the package-pin rules             | nothing ignored: a `Dockerfile` of the repository's own locks its packages (lib-shell-common's *Locking Distribution Packages*) or keeps a `.hadolint.yaml` of its own                                                                              |
 
 ## Working on this repository
 
 ### Setting up a working copy
 
-Working on this repository needs Docker with Compose v2, git, GNU make 3.82 or newer, whose recipes run under Bash 4.4 or newer, and, for `make upgrade`, which runs on the host, what lib-shell-common's *Adding the library to a repository* lists for `docker/` and `project/`.
+Working on this repository needs Docker with Compose v2, git, GNU make 3.82 or newer, whose recipes run under Bash 4.4 or newer, and, for `make upgrade`, which runs on the host, what lib-shell-common's *Adding the Library to a Repository* lists for `docker/` and `project/`.
 
 ```sh
 git clone --recurse-submodules https://github.com/TiredPixel/lib-design-tools.git
@@ -531,7 +531,7 @@ make build
 
 ### Upgrading
 
-`make upgrade` is lib-shell-common's *Upgrading the library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.ci.yml` (lib-shell-common's *Pinning versions*).
+`make upgrade` is lib-shell-common's *Upgrading the Library*, re-pinning each `# TRACK` line in the `Dockerfile`, its locks in `Dockerfile.lock` included, the workflows and `consumer.ci.yml` (lib-shell-common's *Pinning Versions*).
 
 ```sh
 make upgrade
@@ -541,7 +541,7 @@ Where the build or tests fail, fix them, then finish with `make upgrade-post`; t
 
 ### Reviewing pull requests
 
-Reviews gate merges as lib-shell-common's *Gating merges on reviews* gives.
+Reviews gate merges as lib-shell-common's *Gating Merges on Reviews* gives.
 
 ## Licence
 

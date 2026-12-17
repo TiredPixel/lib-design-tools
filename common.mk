@@ -115,7 +115,7 @@ upgrade-fonts:
 .PHONY: upgrade-fonts
 endif
 
-# lib-shell-common's Upgrading the library; OWN_TARGETS refuses these names.
+# lib-shell-common's Upgrading the Library; OWN_TARGETS refuses these names.
 # Checks the library out on a fresh clone, since make first runs the rule for an
 # included file that is missing. The -c settings refuse to fetch it unencrypted,
 # as the library's own scripts do. Under make -B, which runs it every time, the

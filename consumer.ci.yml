@@ -108,7 +108,7 @@ jobs:
           make dev-push
     timeout-minutes: 15
   # Fails where a new commit stores a raw file at a path .gitattributes route to
-  # Git LFS (lib-shell-common's Checking files stay in Git LFS). The check reads
+  # Git LFS (lib-shell-common's Checking Files Stay in Git LFS). The check reads
   # pointers alone, so the checkout takes no LFS content.
   lfs:
     permissions:
