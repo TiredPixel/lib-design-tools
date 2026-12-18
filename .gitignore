@@ -2,6 +2,5 @@
 # tree's.
 /.env*
 /docker-compose.*.yml
-/tmp/
 
 !/.env.example
