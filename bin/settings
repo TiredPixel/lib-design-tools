@@ -397,11 +397,11 @@ fi
 
 # Settings of an earlier release that nothing reads now; each has a replacement,
 # so one left set stops the run.
-for f in docx_args dotx_args glyph_args ooxml_args palette_args pytest_args \
-    references_args render_args xml_lint_files; do
-    if defines "$f"; then
-        echo "$prog: bin/settings defines $f, which nothing runs; see the" \
-            "README's Migrating from a release with links" >&2
+for setting in docx_args dotx_args glyph_args ooxml_args palette_args \
+    pytest_args references_args render_args xml_lint_files; do
+    if defines "$setting"; then
+        echo "$prog: bin/settings defines $setting, which nothing runs; see" \
+            "the README's Migrating from a release with links" >&2
         exit 1
     fi
 done
