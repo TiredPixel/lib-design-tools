@@ -874,11 +874,13 @@ class TestHeaderTitle(Case):
     def header(self, name="word/header1.xml"):
         return self.read(name).decode()
 
-    def finish_header(self, title, **kw):
-        self.finish(output=output_parts(header=header_xml(title=title)), **kw)
+    def finish_header(self, field_xml, **kw):
+        self.finish(output=output_parts(header=header_xml(title=field_xml)), **kw)
 
-    def refuses_header(self, message, title, **kw):
-        self.refuses(message, output=output_parts(header=header_xml(title=title)), **kw)
+    def refuses_header(self, message, field_xml, **kw):
+        self.refuses(
+            message, output=output_parts(header=header_xml(title=field_xml)), **kw
+        )
 
     def test_shows_the_title_in_the_document_s_language(self):
         title = field(
@@ -917,6 +919,33 @@ class TestHeaderTitle(Case):
         instr = "title  \\* MERGEFORMAT"
         self.finish_header(field(instr, shown("Old")))
         self.assertIn(field(instr, shown("User Manual")), self.header())
+
+    def test_fills_a_title_field_as_its_switches_case_it(self):
+        """Word's \\* switches, whatever their case, case the title a field stores."""
+        for instr, text in (
+            ("DOCPROPERTY Title \\* Upper", "THE USER MANUAL"),
+            ('DOCPROPERTY "Title" \\* lower \\* MERGEFORMAT', "the user manual"),
+            ("TITLE \\* Caps", "The User MANUAL"),
+            ("title \\* FirstCap \\* CHARFORMAT", "The user MANUAL"),
+            ("DOCPROPERTY Title \\* MERGEFORMAT", "the user MANUAL"),
+        ):
+            with self.subTest(instr=instr):
+                self.finish_header(field(instr, shown("Old")), title="the user MANUAL")
+                self.assertIn(field(instr, shown(text)), self.header())
+
+    def test_fills_a_simple_author_field_as_its_switch_cases_it(self):
+        author = '<w:fldSimple w:instr=" AUTHOR \\* Upper ">{}</w:fldSimple>'
+        header = author_header(author.format(shown("Old")))
+        self.finish(output=output_parts(header=header), author="Nicolas W")
+        self.assertIn(canon(author.format(shown("NICOLAS W"))), self.header())
+
+    def test_refuses_a_title_field_with_an_unsupported_switch(self):
+        for instr in ("DOCPROPERTY Title \\* Roman", "TITLE \\* MERGEFORMAT \\* Roman"):
+            with self.subTest(instr=instr):
+                self.refuses_header(
+                    "word/header1.xml: the title field: unsupported switch \\* Roman",
+                    field(instr, shown("Old")),
+                )
 
     def test_fills_a_title_field_whose_instruction_is_split_across_runs(self):
         title = field('DOCPROPERTY "Ti', shown("Old")).replace(

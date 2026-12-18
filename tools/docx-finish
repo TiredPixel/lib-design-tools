@@ -54,7 +54,9 @@ What the template must hold, by step:
 --header-title:
 - a header holding a title field, DOCPROPERTY Title or TITLE, with a separator and an
   end, and giving no text of its own;
-- --author wherever a header holds an author field, DOCPROPERTY Author or AUTHOR.
+- --author wherever a header holds an author field, DOCPROPERTY Author or AUTHOR;
+- on each such field, no \\* switch but MERGEFORMAT, CHARFORMAT and the Upper, Lower,
+  Caps and FirstCap that case the value it stores as Word would.
 
 --list-styles:
 - the paragraph styles ListBullet, ListBullet2 and ListNumber, and optionally
@@ -84,6 +86,7 @@ import zipfile
 import babel
 import babel.dates
 import cli
+import dotx
 import word_lang
 import yaml
 
@@ -178,9 +181,6 @@ STYLE_REFERENCES = (
 # The header fields --header-title fills, each by the value of the same key, the
 # property a DOCPROPERTY field names or Word's own field for it, whatever their case.
 HEADER_FIELDS = ("title", "author")
-DOCPROPERTY_FIELD = re.compile(
-    r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE
-)
 INFO_FIELD = re.compile(
     r"\s*(TITLE|AUTHOR)(?![^\s\\])\s*(.*)", re.IGNORECASE | re.DOTALL
 )
@@ -1482,21 +1482,33 @@ def restyle_lists(out, stories, styles, numbering):
 def header_field(instruction):
     """The header value a field's instruction shows, title or author, or None.
 
-    A TITLE or AUTHOR field giving text of its own would write it to the property when
-    Word updates it, so the run stops.
+    With it, the name each of its \\* switches gives, in order. A TITLE or AUTHOR field
+    giving text of its own would write it to the property when Word updates it, so the
+    run stops.
     """
-    by_property = DOCPROPERTY_FIELD.match(instruction)
+    by_property = dotx.property_field(instruction, b"")
     if by_property is not None:
-        name = by_property.group(1)
-        name = (by_property.group(2) if name is None else name).lower()
-        return name if name in HEADER_FIELDS else None
+        key = by_property.name.lower()
+        return (key, by_property.switches) if key in HEADER_FIELDS else None
     info = INFO_FIELD.match(instruction)
     if info is None:
         return None
     key = info.group(1).lower()
     if info.group(2) and not info.group(2).startswith("\\"):
         fail(f"the header's {key} field sets the {key} to {info.group(2).strip()}")
-    return key
+    return key, dotx.FORMAT_SWITCH.findall(info.group(2))
+
+
+def field_text(name, key, switches, value):
+    """The text the header `name`'s `key` field shows once Word updates it.
+
+    That is `value` as its \\* switches, `switches`, case it, and a switch dotx.FORMATS
+    lacks stops the run.
+    """
+    try:
+        return dotx.shown_text(switches, value)
+    except dotx.BuildError as error:
+        fail(f"{name}: the {key} field: {error}")
 
 
 def complex_fields(nodes):
@@ -1531,30 +1543,31 @@ def complex_fields(nodes):
 def fill_header_title(header, title, author, name):
     """The header's title and author fields filled, and which of the two it holds.
 
-    Each field stays, so Word refreshing it shows the same. An author field where no
-    author is given stops the run, as it would show whatever the template stored. `name`
-    names the header in that message.
+    Each field stays, storing the text its \\* switches make of the value, so Word
+    refreshing it shows the same. An author field where no author is given stops the
+    run, as it would show whatever the template stored. `name` names the header in that
+    message.
     """
     nodes = list(walk(header.documentElement))
     values = {"title": title, "author": author}
     fields = [
-        (key, sep, end)
+        (*found, sep, end)
         for instruction, sep, end in complex_fields(nodes)
-        if (key := header_field(instruction)) is not None
+        if (found := header_field(instruction)) is not None
     ]
     simple = [
-        (key, e)
+        (*found, e)
         for e in nodes
         if is_element(e, "fldSimple")
-        and (key := header_field(e.getAttributeNS(W, "instr"))) is not None
+        and (found := header_field(e.getAttributeNS(W, "instr"))) is not None
     ]
     held = {key for key, *_ in fields + simple}
     if "author" in held and author is None:
         fail(f"{name} holds an Author field, which needs --author")
-    for key, sep, end in fields:
-        fill_field(nodes, sep, end, values[key], key)
-    for key, e in simple:
-        fill_simple_field(e, values[key])
+    for key, switches, sep, end in fields:
+        fill_field(nodes, sep, end, field_text(name, key, switches, values[key]), key)
+    for key, switches, e in simple:
+        fill_simple_field(e, field_text(name, key, switches, values[key]))
     return held
 
 

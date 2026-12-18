@@ -80,7 +80,7 @@ DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "
 # reads whatever its case.
 DOCPROPERTY = re.compile(r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE)
 # A field's general format switch, \*, and the name it gives.
-_FORMAT_SWITCH = re.compile(r"\\\*\s*([^\s\\]*)")
+FORMAT_SWITCH = re.compile(r"\\\*\s*([^\s\\]*)")
 # The first character of each word, which Word's \* Caps and \* FirstCap upper-case.
 _WORD_START = re.compile(r"(?<!\S)\S")
 # An element's namespace prefix, with its colon, as written in its start tag.
@@ -1084,16 +1084,16 @@ def property_field(instruction: str, prefix: bytes) -> PropertyField | None:
     if found is None:
         return None
     name = found.group(2) if found.group(1) is None else found.group(1)
-    return PropertyField(name, prefix, _FORMAT_SWITCH.findall(instruction, found.end()))
+    return PropertyField(name, prefix, FORMAT_SWITCH.findall(instruction, found.end()))
 
 
 def _upper_first(match: re.Match[str]) -> str:
     return match[0].upper()
 
 
-# What each \* switch a DOCPROPERTY field may take makes of its property's text, by the
-# switch's name lowercased, as Word reads it whatever its case. MERGEFORMAT and
-# CHARFORMAT set how a result is formatted, not its text.
+# What each \* switch a field showing a property, as DOCPROPERTY, may take makes of the
+# property's text, by the switch's name lowercased, as Word reads it whatever its case.
+# MERGEFORMAT and CHARFORMAT set how a result is formatted, not its text.
 FORMATS = {
     "upper": str.upper,
     "lower": str.lower,
@@ -1104,18 +1104,17 @@ FORMATS = {
 }
 
 
-def shown_text(field: PropertyField, value: str) -> str:
-    """The text ``field`` shows once Word updates it, its property holding ``value``.
+def shown_text(switches: list[str], value: str) -> str:
+    """The text a field shows once Word updates it, its \\* switches ``switches``.
 
-    Its \\* switches apply in turn, and one FORMATS lacks fails, naming it, rather than
-    a guess at its text being stored.
+    ``value`` is the text it shows, as its property's, before its switches apply in
+    turn, and one FORMATS lacks fails, naming it, rather than a guess at its text being
+    stored.
     """
-    for switch in field.switches:
+    for switch in switches:
         format_text = FORMATS.get(switch.lower())
         if format_text is None:
-            raise BuildError(
-                f"DOCPROPERTY {field.name}: unsupported switch \\* {switch}"
-            )
+            raise BuildError(f"unsupported switch \\* {switch}")
         value = format_text(value)
     return value
 
@@ -1219,9 +1218,9 @@ def fill_fields(path: str, part: bytes, name: str, value: str) -> bytes:
         if field.name.lower() != name.lower():
             continue
         try:
-            wanted = shown_text(field, value)
+            wanted = shown_text(field.switches, value)
         except BuildError as error:
-            raise BuildError(f"{path}: {error}") from None
+            raise BuildError(f"{path}: DOCPROPERTY {field.name}: {error}") from None
         if field.shown == wanted:
             continue
         text = escape(wanted).encode()

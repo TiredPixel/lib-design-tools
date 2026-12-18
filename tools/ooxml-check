@@ -426,9 +426,9 @@ def field_problems(template):
                 )
                 continue
             try:
-                value = dotx.shown_text(field, value)
+                value = dotx.shown_text(field.switches, value)
             except dotx.BuildError as error:
-                yield path, str(error)
+                yield path, f"DOCPROPERTY {field.name}: {error}"
                 continue
             if field.shown != value:
                 yield (
