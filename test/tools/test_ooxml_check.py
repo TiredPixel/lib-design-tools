@@ -103,7 +103,8 @@ PROPERTIES = {
         '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/'
         'custom-properties" xmlns:vt="http://schemas.openxmlformats.org/'
         'officeDocument/2006/docPropsVTypes"><property name="Version">'
-        "<vt:lpwstr>1.0</vt:lpwstr></property></Properties>"
+        '<vt:lpwstr>1.0</vt:lpwstr></property><property name="Summary">'
+        "<vt:lpwstr>the annual REPORT</vt:lpwstr></property></Properties>"
     ),
 }
 
@@ -719,6 +720,39 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             "word/document.xml: DOCPROPERTY Company shows '', not 'Example Ltd'",
             "word/document.xml: DOCPROPERTY Author shows 'Someone', not ''",
             "word/document.xml: DOCPROPERTY Version shows '', not '1.0'",
+        )
+
+    def test_a_property_field_cased_by_its_switches(self):
+        """Each shows its value as Word's \\* switches case it, whatever their case."""
+        self.assertProblems(
+            self.fields(
+                field("DOCPROPERTY Summary \\* Upper", shown("THE ANNUAL REPORT")),
+                field('DOCPROPERTY "Summary" \\* Upper', shown("THE ANNUAL REPORT")),
+                field("DOCPROPERTY Summary \\* lower", shown("the annual report")),
+                field("DOCPROPERTY Summary \\* Caps", shown("The Annual REPORT")),
+                field("DOCPROPERTY Summary \\* FirstCap", shown("The annual REPORT")),
+                field(
+                    "DOCPROPERTY Summary \\* CAPS \\* MERGEFORMAT",
+                    shown("The Annual REPORT"),
+                ),
+                field("DOCPROPERTY Summary \\* CHARFORMAT", shown("the annual REPORT")),
+            )
+        )
+        self.assertProblems(
+            self.fields(
+                field("DOCPROPERTY Summary \\* Upper", shown("the annual REPORT")),
+                field("DOCPROPERTY Summary \\* Caps", shown("The annual REPORT")),
+            ),
+            "word/document.xml: DOCPROPERTY Summary shows 'the annual REPORT', not "
+            "'THE ANNUAL REPORT'",
+            "word/document.xml: DOCPROPERTY Summary shows 'The annual REPORT', not "
+            "'The Annual REPORT'",
+        )
+
+    def test_a_property_field_with_an_unsupported_switch(self):
+        self.assertProblems(
+            self.fields(field("DOCPROPERTY Pages \\* Roman", shown("II"))),
+            "word/document.xml: DOCPROPERTY Pages: unsupported switch \\* Roman",
         )
 
     def test_a_property_field_the_package_sets_no_property_for(self):

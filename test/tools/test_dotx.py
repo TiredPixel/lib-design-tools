@@ -706,6 +706,40 @@ class BuildTest(Template):
             self.part(self.built(title="Invoice"), "word/header1.xml"), header
         )
 
+    def test_fills_a_title_field_as_its_switches_case_it(self):
+        """Word's \\* switches, whatever their case, case the title a field stores."""
+        self.titled()
+        for switches, text in (
+            ("\\* Upper", "THE ANNUAL REPORT"),
+            ("\\* lower", "the annual report"),
+            ("\\* Caps", "The Annual REPORT"),
+            ("\\* FirstCap", "The annual REPORT"),
+            ("\\* CAPS \\* MERGEFORMAT", "The Annual REPORT"),
+            ("\\* CHARFORMAT", "the annual REPORT"),
+        ):
+            with self.subTest(switches=switches):
+                instruction = f" DOCPROPERTY Title {switches} "
+                old = field(instruction, "<w:r><w:t>Old</w:t></w:r>")
+                header = f"<w:hdr {W}><w:p>{old}</w:p></w:hdr>"
+                self.write("src/word__header1.xml", header)
+                new = field(
+                    instruction, f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+                )
+                built = self.built(title="the annual REPORT")
+                self.assertEqual(
+                    self.part(built, "word/header1.xml"),
+                    f"<w:hdr {W}><w:p>{new}</w:p></w:hdr>",
+                )
+
+    def test_a_title_field_with_an_unsupported_switch(self):
+        self.titled()
+        title = field(" DOCPROPERTY Title \\* Roman ", "<w:r><w:t>Old</w:t></w:r>")
+        self.write("src/word__header1.xml", f"<w:hdr {W}><w:p>{title}</w:p></w:hdr>")
+        self.assertRefused(
+            "word/header1.xml: DOCPROPERTY Title: unsupported switch \\* Roman",
+            title="Invoice",
+        )
+
     def test_a_title_field_with_no_stored_result(self):
         """One with no separator, or its separator in its end's run, refused."""
         self.titled()

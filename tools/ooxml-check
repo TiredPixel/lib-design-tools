@@ -7,12 +7,15 @@ part that is not there, and quietly drops a reference to a missing style, list o
 Each DOCPROPERTY field, simple or complex, must store as its result the text of the
 property it names, whatever its case, since Word shows that result until it updates the
 field: a core property by Word's name for it, as Title or Author, an element of
-docProps/app.xml, as Company, or a custom property. A field naming a property the
-package does not set fails too, since its stored text then matches nothing the package
-holds and a misspelt name shows as an error once Word updates it. Word's dates, as
-CreateTime, are not read, so a field naming one fails; CREATEDATE and SAVEDATE show
-them. --no-fields leaves the fields unchecked, as tools/docx-render does for a rendered
-document, whose fields show the template's text unless tools/docx-finish fills them.
+docProps/app.xml, as Company, or a custom property, cased as a \\* Upper, Lower, Caps or
+FirstCap switch after its name sets it. A field naming a property the package does not
+set fails too, since its stored text then matches nothing the package holds and a
+misspelt name shows as an error once Word updates it. A field with any other \\* switch
+but MERGEFORMAT and CHARFORMAT, which change no text, fails as well, since the text it
+makes is not known here. Word's dates, as CreateTime, are not read, so a field naming
+one fails; CREATEDATE and SAVEDATE show them. --no-fields leaves the fields unchecked,
+as tools/docx-render does for a rendered document, whose fields show the template's text
+unless tools/docx-finish fills them.
 
 Exit status: 0 when every template passes, 1 when any check fails, and 2 on a usage
 error.
@@ -421,7 +424,13 @@ def field_problems(template):
                     path,
                     f"DOCPROPERTY {field.name}: the package sets no such property",
                 )
-            elif field.shown != value:
+                continue
+            try:
+                value = dotx.shown_text(field, value)
+            except dotx.BuildError as error:
+                yield path, str(error)
+                continue
+            if field.shown != value:
                 yield (
                     path,
                     f"DOCPROPERTY {field.name} shows {field.shown!r}, not {value!r}",

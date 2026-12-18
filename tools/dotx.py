@@ -79,6 +79,10 @@ DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "
 # A DOCPROPERTY field's instruction, naming its property quoted or bare, which Word
 # reads whatever its case.
 DOCPROPERTY = re.compile(r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE)
+# A field's general format switch, \*, and the name it gives.
+_FORMAT_SWITCH = re.compile(r"\\\*\s*([^\s\\]*)")
+# The first character of each word, which Word's \* Caps and \* FirstCap upper-case.
+_WORD_START = re.compile(r"(?<!\S)\S")
 # An element's namespace prefix, with its colon, as written in its start tag.
 _PREFIX = re.compile(rb"<((?:[^\s/>:]+:)?)")
 
@@ -1055,14 +1059,17 @@ def set_title(core: bytes, title: str) -> bytes:
 class PropertyField:
     """A DOCPROPERTY field in a part: the property it names, as written, and its result.
 
-    ``texts`` is each w:t of its stored result, as its byte span and prefix, and
-    ``shown`` their text. ``insert`` is where a run goes in a result holding no w:t, as
-    the span it replaces and the bytes in its place, ``%b`` standing for the run, or
-    None where no run can go, the field having no separator or one in its end's run.
+    ``switches`` is the name each \\* switch after the property's name gives, as
+    written, in order. ``texts`` is each w:t of its stored result, as its byte span and
+    prefix, and ``shown`` their text. ``insert`` is where a run goes in a result holding
+    no w:t, as the span it replaces and the bytes in its place, ``%b`` standing for the
+    run, or None where no run can go, the field having no separator or one in its end's
+    run.
     """
 
     name: str
     prefix: bytes
+    switches: list[str]
     shown: str = ""
     texts: list[tuple[int, int, bytes]] = dataclasses.field(default_factory=list)
     insert: tuple[int, int, bytes] | None = None
@@ -1077,7 +1084,40 @@ def property_field(instruction: str, prefix: bytes) -> PropertyField | None:
     if found is None:
         return None
     name = found.group(2) if found.group(1) is None else found.group(1)
-    return PropertyField(name, prefix)
+    return PropertyField(name, prefix, _FORMAT_SWITCH.findall(instruction, found.end()))
+
+
+def _upper_first(match: re.Match[str]) -> str:
+    return match[0].upper()
+
+
+# What each \* switch a DOCPROPERTY field may take makes of its property's text, by the
+# switch's name lowercased, as Word reads it whatever its case. MERGEFORMAT and
+# CHARFORMAT set how a result is formatted, not its text.
+FORMATS = {
+    "upper": str.upper,
+    "lower": str.lower,
+    "caps": lambda text: _WORD_START.sub(_upper_first, text),
+    "firstcap": lambda text: _WORD_START.sub(_upper_first, text, count=1),
+    "mergeformat": lambda text: text,
+    "charformat": lambda text: text,
+}
+
+
+def shown_text(field: PropertyField, value: str) -> str:
+    """The text ``field`` shows once Word updates it, its property holding ``value``.
+
+    Its \\* switches apply in turn, and one FORMATS lacks fails, naming it, rather than
+    a guess at its text being stored.
+    """
+    for switch in field.switches:
+        format_text = FORMATS.get(switch.lower())
+        if format_text is None:
+            raise BuildError(
+                f"DOCPROPERTY {field.name}: unsupported switch \\* {switch}"
+            )
+        value = format_text(value)
+    return value
 
 
 def property_fields(source: bytes) -> list[PropertyField]:
@@ -1169,15 +1209,22 @@ def property_fields(source: bytes) -> list[PropertyField]:
 def fill_fields(path: str, part: bytes, name: str, value: str) -> bytes:
     """``part``, at ``path``, its DOCPROPERTY fields naming ``name`` storing ``value``.
 
-    The first w:t of such a field's result takes the value and any other is emptied; a
-    result holding none takes a run of its own before its end's; and a field with
-    neither, having no separator or one in its end's run, fails the build.
+    Each such field stores the text shown_text makes of ``value``, failing the build
+    where that fails. The first w:t of its result takes the text and any other is
+    emptied; a result holding none takes a run of its own before its end's; and a field
+    with neither, having no separator or one in its end's run, fails the build.
     """
-    text = escape(value).encode()
     edits = []
     for field in property_fields(part):
-        if field.name.lower() != name.lower() or field.shown == value:
+        if field.name.lower() != name.lower():
             continue
+        try:
+            wanted = shown_text(field, value)
+        except BuildError as error:
+            raise BuildError(f"{path}: {error}") from None
+        if field.shown == wanted:
+            continue
+        text = escape(wanted).encode()
         if field.texts:
             (begin, end, prefix), *rest = field.texts
             shown = b'<%bt xml:space="preserve">%b</%bt>' % (prefix, text, prefix)
@@ -1233,8 +1280,8 @@ def parts(
 
     ``fonts`` is the directory of TrueType files a multiple line's face is read from,
     ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title
-    and the stored result of each DOCPROPERTY Title field, each where given, the title
-    set once tokens are resolved, so a {--name} in it stays text.
+    and, as each shows it, the stored result of each DOCPROPERTY Title field, each where
+    given, the title set once tokens are resolved, so a {--name} in it stays text.
     """
     built = {}
     written_literals = {}
