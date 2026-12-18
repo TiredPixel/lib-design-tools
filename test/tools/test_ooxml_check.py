@@ -87,7 +87,8 @@ PARTS = {
 
 
 # The package's properties: a core one, an app one, one of Word's statistics, an
-# app element holding others, which names no property, and a custom one.
+# app element holding others, which names no property, and custom ones, the first
+# indented, as a hand-written layer may be.
 PROPERTIES = {
     "docProps/core.xml": (
         '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/'
@@ -102,8 +103,8 @@ PROPERTIES = {
     "docProps/custom.xml": (
         '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/'
         'custom-properties" xmlns:vt="http://schemas.openxmlformats.org/'
-        'officeDocument/2006/docPropsVTypes"><property name="Version">'
-        '<vt:lpwstr>1.0</vt:lpwstr></property><property name="Summary">'
+        'officeDocument/2006/docPropsVTypes"><property name="Version">\n    '
+        '<vt:lpwstr>1.0</vt:lpwstr>\n  </property><property name="Summary">'
         "<vt:lpwstr>the annual REPORT</vt:lpwstr></property></Properties>"
     ),
 }

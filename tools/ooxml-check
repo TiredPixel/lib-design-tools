@@ -411,9 +411,10 @@ def properties(template):
                 name = element.tag.rpartition("}")[2].lower()
                 found.setdefault(name, element.text or "")
     if "docProps/custom.xml" in template.data:
+        # A property's value is its one child, as vt:lpwstr, read alone so that the
+        # indentation around it is not taken for its text.
         for prop in template.roots["docProps/custom.xml"].iter(f"{CUSTOM}property"):
-            value = "".join(prop.itertext())
-            found.setdefault(prop.get("name", "").lower(), value)
+            found.setdefault(prop.get("name", "").lower(), prop[0].text or "")
     return found
 
 
