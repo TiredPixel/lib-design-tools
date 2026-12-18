@@ -388,13 +388,13 @@ format_extra() { design_format; }
 # Compared as files, so a path reached through a link cannot make this file
 # source itself.
 if [ bin/settings -ef "${BASH_SOURCE[0]}" ]; then
-    # This repository, which holds no documents or templates; consumer.build.yml
-    # is the workflow repositories taking this one copy.
+    # This repository, which holds no documents or templates; consumer.ci.yml is
+    # the workflow repositories taking this one copy.
     DOCX_ROOTS='' DOTX_OUT='' DOTX_SOURCES=''
-    skip_paths+=(consumer.build.yml)
+    skip_paths+=(consumer.ci.yml)
     workflow_files() {
         workflow_found
-        printf '%s\0' consumer.build.yml
+        printf '%s\0' consumer.ci.yml
     }
 elif [ -e bin/settings ]; then
     # shellcheck source=/dev/null # The repository's own.

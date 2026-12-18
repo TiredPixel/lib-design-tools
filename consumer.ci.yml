@@ -3,7 +3,7 @@
 # TRACK USES actions/upload-artifact@v7
 # TRACK USES docker/login-action@v4
 # A repository taking lib-design-tools copies this file to
-# .github/workflows/build.yml. One rendering no documents drops the Render and
+# .github/workflows/ci.yml. One rendering no documents drops the Render and
 # Upload steps and the upload-artifact TRACK line, which would otherwise match
 # nothing and stop make upgrade. The upload paths follow DOCX_OUT and DOTX_OUT,
 # and the lib/design-tools paths the submodule. The pull_request branches,
@@ -21,7 +21,17 @@ defaults:
   run:
     shell: bash -Eeuo pipefail -O inherit_errexit -O failglob {0}
 jobs:
+  # Waits for cache, so a push to the default branch builds from the layers
+  # cache has just pushed, and runs where cache is skipped, as on a pull
+  # request, a tag or an app's push; with no status check function, if: would
+  # skip it there. Where cache fails, the run fails on it and build is skipped.
+  # A repository may drop both keys, so build runs beside cache from the layers
+  # an earlier push left, and drops them with the cache job.
   build:
+    if: |-
+      !cancelled() &&
+      (needs.cache.result == 'success' || needs.cache.result == 'skipped')
+    needs: cache
     permissions:
       contents: read
       packages: read
