@@ -6,14 +6,15 @@
 # .github/workflows/ci.yml. One rendering no documents drops the Render and
 # Upload steps and the upload-artifact TRACK line, which would otherwise match
 # nothing and stop make upgrade. The upload paths follow DOCX_OUT and DOTX_OUT,
-# and the lib/design-tools paths the submodule. The pull_request branches,
-# runner, timeouts, LFS and upload may be edited, and the workflows and lfs jobs
-# dropped, as may the tags trigger and Check tag where tags release nothing; the
-# lfs job serves only where .gitattributes route files to Git LFS. Each job's
-# permissions, persist-credentials: false and the cache job's if: are the
-# token's limits and stay as they are, as do the push branches, the default
-# branch alone, so only it writes the cache later builds take layers from; a job
-# the repository adds sets its own.
+# and the lib/design-tools paths the submodule. The branch Check the library's
+# pin fetches may be edited to match one .gitmodules names for lib/design-tools.
+# The pull_request branches, runner, timeouts, LFS and upload may be edited, and
+# the workflows and lfs jobs dropped, as may the tags trigger and Check tag
+# where tags release nothing; the lfs job serves only where .gitattributes route
+# files to Git LFS. Each job's permissions, persist-credentials: false and the
+# cache job's if: are the token's limits and stay as they are, as do the push
+# branches, the default branch alone, so only it writes the cache later builds
+# take layers from; a job the repository adds sets its own.
 concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
