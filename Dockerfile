@@ -343,10 +343,7 @@ FROM dev AS test
 ARG DESIGN_TOOLS=.
 # The tool configs, in the tree's parent, where each tool finds them for a tree
 # holding none of its own.
-COPY ${DESIGN_TOOLS}/.mdformat.toml \
-    ${DESIGN_TOOLS}/.shellcheckrc \
-    ${DESIGN_TOOLS}/.yamllint.yaml \
-    ${DESIGN_TOOLS}/checkmake.ini \
+COPY ${DESIGN_TOOLS}/checkmake.ini \
     ${DESIGN_TOOLS}/ruff.toml \
     /home/x/
 # The runners by bare name.

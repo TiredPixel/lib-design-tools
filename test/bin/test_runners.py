@@ -94,8 +94,6 @@ class FormatTest(Repository):
         )
 
     def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
-        # The image's, which mdformat finds in the tree's parent there.
-        (self.root / ".mdformat.toml").symlink_to("lib/design-tools/.mdformat.toml")
         document = "A claim.[^1]\n\n> [!NOTE]\n> Read this.\n\n[^1]: A note.\n"
         self.write("docs/A.md", document)
         self.assertPasses(self.run_bin("format"))

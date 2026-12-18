@@ -16,8 +16,6 @@ services:
     volumes:
       - ./.env.example:/home/x/r/.env.example
       - ./.github:/home/x/r/.github
-      - ./.mdformat.toml:/home/x/r/.mdformat.toml
-      - ./.yamllint.yaml:/home/x/r/.yamllint.yaml
       - ./Dockerfile:/home/x/r/Dockerfile
       - ./Dockerfile.lock:/home/x/r/Dockerfile.lock
       - ./README.md:/home/x/r/README.md
