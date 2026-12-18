@@ -2,7 +2,7 @@
 
 import consumer
 
-# One file of each kind a default set takes, and some no set takes.
+# One file of each kind a search finds, and some none finds.
 TREE = {
     "bin/run": "#!/usr/bin/env bash\n",
     "bin/conf": "# shellcheck shell=bash\n",
@@ -44,8 +44,12 @@ TREE = {
     "LICENSE": "",
 }
 
-DEFAULT_SETS = {
-    "shell": ["a.sh", "b.bash", "bin/conf", "bin/run"],
+# What workflow_found finds in TREE.
+WORKFLOWS = [".github/workflows.new/ci.yml", ".github/workflows/ci.yml"]
+
+# What each set finds in TREE, named as SET_files() { SET_found; }.
+FOUND_SETS = {
+    "shell": ["a.sh", "b.bash", "bin/conf", "bin/run", "bin/settings"],
     "docker": ["Dockerfile", "x/Dockerfile"],
     "compose": ["compose.yml", "docker-compose.yml"],
     "make": ["Makefile", "x.mk"],
@@ -70,7 +74,8 @@ DEFAULT_SETS = {
     "references": ["a.css", "a.html"],
     "render": ["a.html"],
     "glyph": ["a.css", "a.html", "a.prompt.md", "src/palette/palette.css"],
-    "workflow": [".github/workflows.new/ci.yml", ".github/workflows/ci.yml"],
+    "workflow": WORKFLOWS,
+    "vault": ["group_vars/all/vault.yml"],
 }
 
 
@@ -81,16 +86,24 @@ class Repository(consumer.ConsumerTestCase):
 
 
 class SetsTest(Repository):
-    def test_each_set_takes_the_files_of_its_kind(self):
+    def test_each_search_finds_the_files_of_its_kind(self):
+        self.named(*FOUND_SETS)
         self.tree(TREE)
         (self.root / "link.sh").symlink_to("a.sh")
         self.write("lib/x/a.sh", "")
-        self.assertEqual(self.sets(), DEFAULT_SETS)
+        self.assertEqual(self.sets(), FOUND_SETS)
 
-    def test_a_set_finding_nothing_is_not_offered(self):
+    def test_no_set_unless_named(self):
+        self.tree(TREE)
         self.assertEqual(self.sets(), {})
 
+    def test_a_named_set_alone(self):
+        self.named("svg")
+        self.tree(TREE)
+        self.assertEqual(self.sets(), {"svg": ["a.svg"]})
+
     def test_every_submodule_is_skipped(self):
+        self.named("shell")
         self.write(
             ".gitmodules",
             """
@@ -103,41 +116,21 @@ class SetsTest(Repository):
             """,
         )
         self.tree({"my sub/a.sh": "", "ext/b/a.sh": "", "ext/a.sh": ""})
-        self.assertEqual(self.sets()["shell"], ["ext/a.sh"])
+        self.assertEqual(self.sets()["shell"], ["bin/settings", "ext/a.sh"])
 
     def test_a_gitmodules_with_no_submodule_skips_only_lib(self):
+        self.named("shell")
         self.tree({".gitmodules": "", "a.sh": ""})
-        self.assertEqual(self.sets()["shell"], ["a.sh"])
+        self.assertEqual(self.sets()["shell"], ["a.sh", "bin/settings"])
 
     def test_skip_paths_takes_a_folder_and_a_glob(self):
-        self.settings("skip_paths+=(vendor 'src/legacy/*.css')\n")
+        self.named("css", text="skip_paths+=(vendor 'src/legacy/*.css')\n")
         self.tree({"vendor/a.css": "", "src/legacy/a.css": "", "src/a.css": ""})
         self.assertEqual(self.sets()["css"], ["src/a.css"])
 
-    def test_a_set_found_again(self):
-        self.settings(
-            "compose_found() { found -name compose.yml -o -name '*.compose.yml'; }"
-        )
-        self.tree({"compose.yml": "", "x.compose.yml": ""})
-        self.assertEqual(self.sets()["compose"], ["compose.yml", "x.compose.yml"])
-
-    def test_a_set_turned_off(self):
-        self.settings("xml_found() { :; }\n")
-        self.tree({"a.xml": "", "a.svg": ""})
-        sets = self.sets()
-        self.assertNotIn("xml", sets)
-        self.assertEqual(sets["svg"], ["a.svg"])
-
-    def test_a_set_of_the_repository_own_replaces_the_default(self):
-        self.settings("md_files() { printf '%s\\0' README.md; }\n")
-        self.tree({"README.md": "", "docs/A.md": ""})
-        self.assertEqual(self.sets()["md"], ["README.md"])
-
     def test_a_file_moved_to_another_set(self):
-        self.settings(
-            """
-            yaml_unsorted_files() { printf '%s\\0' conf/order.yml; }
-            """
+        self.named(
+            "yaml", text="yaml_unsorted_files() { printf '%s\\0' conf/order.yml; }\n"
         )
         self.tree({"conf/order.yml": "", "conf/a.yml": ""})
         sets = self.sets()
@@ -145,7 +138,7 @@ class SetsTest(Repository):
         self.assertEqual(sets["yaml_unsorted"], ["conf/order.yml"])
 
     def test_a_moved_palette_leaves_its_outputs_out(self):
-        self.settings("palette=design/colours.yml\n")
+        self.named("json", "css", text="palette=design/colours.yml\n")
         self.tree(
             {
                 f"{name}.{kind}": ""
@@ -158,7 +151,11 @@ class SetsTest(Repository):
         self.assertEqual(sets["css"], ["src/palette/palette.css"])
 
     def test_settings_reached_through_a_link(self):
-        self.write("conf/settings", consumer.SETTINGS_HEAD + "skip_paths+=(vendor)\n")
+        self.write(
+            "conf/settings",
+            consumer.SETTINGS_HEAD
+            + "css_files() { css_found; }\nskip_paths+=(vendor)\n",
+        )
         (self.root / "bin").mkdir()
         (self.root / "bin" / "settings").symlink_to("../conf/settings")
         self.tree({"vendor/a.css": "", "a.css": ""})

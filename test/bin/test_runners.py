@@ -64,19 +64,32 @@ class LintTest(Repository):
     def test_an_empty_repository_passes(self):
         self.assertPasses(self.run_bin("lint"))
 
-    def test_runs_each_set_found(self):
+    def test_runs_no_set_unless_named(self):
+        self.write("README.md", "* a\n")
+        self.write("a.svg", UNFORMATTED_SVG)
+        self.write("a.xml", '<a xmlns:x="u"><y:b/></a>\n')
+        self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
+        self.write("src/A.prompt.md", "é\n")
+        result = self.run_bin("lint")
+        self.assertPasses(result)
+        self.assertNotRegex(result.stderr, r"checking [1-9]|rendering|glyphs")
+
+    def test_runs_each_set_named(self):
+        self.named("md", "toml")
         self.write("README.md", "* a\n")
         self.write("a.toml", "a = 1\n")
+        self.write("a.svg", UNFORMATTED_SVG)
         result = self.run_bin("lint")
         self.assertFails(result, "README.md")
         self.assertIn("lint: checking 1 Markdown file(s)", result.stderr)
         self.assertIn("lint: checking 1 TOML file(s)", result.stderr)
         self.assertIn("lint: failed: mdformat\n", result.stderr)
+        self.assertNotIn("SVG", result.stderr)
 
 
 class FormatTest(Repository):
     def test_writes_the_tree_less_skip_paths(self):
-        self.settings("skip_paths+=(src/legacy)\n")
+        self.named("md", text="skip_paths+=(src/legacy)\n")
         for name in ("docs/a.md", "src/b.md", "src/legacy/c.md", "d.md"):
             self.write(name, "* a\n")
         self.assertPasses(self.run_bin("format"))
@@ -94,6 +107,7 @@ class FormatTest(Repository):
         )
 
     def test_keeps_footnotes_and_alerts_as_pandoc_reads_them(self):
+        self.named("md")
         document = "A claim.[^1]\n\n> [!NOTE]\n> Read this.\n\n[^1]: A note.\n"
         self.write("docs/A.md", document)
         self.assertPasses(self.run_bin("format"))
@@ -109,6 +123,7 @@ class FormatTest(Repository):
 
 class DesignPassTest(Repository):
     def test_svg(self):
+        self.named("svg")
         self.write("a.svg", UNFORMATTED_SVG)
         self.assertFails(self.run_bin("lint"), "a.svg")
         self.assertPasses(self.run_bin("format"))
@@ -147,6 +162,7 @@ class DesignPassTest(Repository):
         self.assertFalse((self.root / "src/palette/palette.css").exists())
 
     def test_xml_is_checked_and_never_rewritten(self):
+        self.named("xml")
         self.write("a.xml", OOXML_PART)
         self.assertPasses(self.run_bin("lint"))
         self.assertPasses(self.run_bin("format"))
@@ -155,33 +171,39 @@ class DesignPassTest(Repository):
         self.assertFails(self.run_bin("lint"), "a.xml:1:15: unbound prefix")
 
     def test_references(self):
+        self.named("references")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         self.assertFails(self.run_bin("lint"), "gone.css")
         self.write("gone.css", "a {\n}\n")
         self.assertPasses(self.run_bin("lint"))
 
     def test_external_references_are_refused_by_default(self):
+        self.named("references")
         # In a stylesheet, which render-check does not load.
         self.write("a.css", '@import url("https://example.com/a.css");\n')
         self.assertFails(self.run_bin("lint"), "which --no-external refuses")
-        self.settings(consumer.READ_BY_RUNNERS + "references_check_args=()\n")
+        self.named(
+            "references", text=consumer.READ_BY_RUNNERS + "references_check_args=()\n"
+        )
         self.assertPasses(self.run_bin("lint"))
 
     def test_a_site_root(self):
+        self.named("references")
         self.write("site/a.html", '<link rel="stylesheet" href="/a.css" />\n')
         self.write("site/a.css", "a {\n}\n")
         self.assertFails(self.run_bin("lint"), "/a.css")
-        self.settings(consumer.READ_BY_RUNNERS + "site_root=site\n")
+        self.named("references", text=consumer.READ_BY_RUNNERS + "site_root=site\n")
         self.assertPasses(self.run_bin("lint"))
 
     def test_render(self):
+        self.named("render")
         self.write("a.html", "<!doctype html>\n<script>missing();</script>\n")
         self.assertFails(self.run_bin("lint"), "a.html")
         self.write("a.html", "<!doctype html>\n<p>a</p>\n")
         self.assertPasses(self.run_bin("lint"))
 
     def test_render_check_args(self):
-        self.settings("render_check_args=(--bogus)\n")
+        self.named("render", text="render_check_args=(--bogus)\n")
         self.write("a.html", "<!doctype html>\n<p>a</p>\n")
         self.assertFails(
             self.run_bin("lint"), "render-check: error: unrecognized arguments: --bogus"
@@ -277,6 +299,7 @@ class DesignPassTest(Repository):
         self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
 
     def test_page_glyphs(self):
+        self.named("glyph")
         self.write("src/A.prompt.md", "é\n")
         self.write("src/fonts/A.ttf", face("é"))
         result = self.run_bin("lint")
@@ -291,6 +314,7 @@ class DesignPassTest(Repository):
         self.assertPasses(self.run_bin("lint"))
 
     def test_page_glyphs_against_each_template_source_fonts(self):
+        self.named("glyph")
         for name, source in (
             ("House", "check-fonts: f"),
             ("Letter", "fonts: f"),
@@ -316,6 +340,7 @@ class DesignPassTest(Repository):
                 )
 
     def test_page_glyphs_against_src_fonts_before_template_sources(self):
+        self.named("glyph")
         self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
         self.write("src/A.prompt.md", "é\n")
         self.write("src/fonts/A.ttf", face("éÉ"))
@@ -326,6 +351,7 @@ class DesignPassTest(Repository):
         self.assertNotIn("against design", result.stderr)
 
     def test_page_glyphs_with_no_fonts_go_unchecked(self):
+        self.named("glyph")
         self.write("src/A.prompt.md", "é\n")
         result = self.run_bin("lint")
         self.assertPasses(result)
@@ -398,6 +424,7 @@ class GateTest(Repository):
                     self.assertTrue(design_render and helper.OK)
             """,
         )
+        self.named("references")
         self.write("test/helper.py", "OK = True\n")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         result = self.run_bin("test", "test/test_a.py")
@@ -408,6 +435,7 @@ class GateTest(Repository):
         self.write(
             "test/test_a.py", PASSING_TEST.replace("pass", 'open("ran", "x").close()')
         )
+        self.named("references")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         self.assertFails(self.run_bin("test"), "gone.css")
         self.assertFalse((self.root / "ran").exists())
@@ -416,7 +444,7 @@ class GateTest(Repository):
         self.assertTrue((self.root / "ran").exists())
 
     def test_bin_settings_may_define_test_lint_again(self):
-        self.settings("test_lint() { :; }\n")
+        self.named("references", text="test_lint() { :; }\n")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         self.assertPasses(self.run_bin("test"))
 

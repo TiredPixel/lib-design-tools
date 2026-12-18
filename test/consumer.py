@@ -31,11 +31,11 @@ shopt -s inherit_errexit failglob
 source lib/design-tools/lib/shell-common/runner/core
 """
 
-# Each set bin/settings may offer, lib-shell-common's included, printed as the set's
+# Each set bin/settings may define, lib-shell-common's included, printed as the set's
 # name, a tab and a path, a line each.
 SETS = """
 for set in shell docker compose make yaml yaml_unsorted json toml md dotenv python \\
-    js css html svg xml references render glyph workflow; do
+    js css html svg xml references render glyph workflow vault; do
     if defines "${set}_files"; then
         collect files --may-be-empty "${set}_files"
         for f in "${files[@]}"; do
@@ -61,6 +61,12 @@ class ConsumerTestCase(temp_tree.TempTreeTestCase):
     def settings(self, text: str) -> None:
         """Write the repository's own bin/settings, holding TEXT."""
         self.write("bin/settings", SETTINGS_HEAD + textwrap.dedent(text).lstrip())
+
+    def named(self, *sets: str, text: str = "") -> None:
+        """Write bin/settings naming each of SETS as its search, then TEXT."""
+        self.settings(
+            "".join(f"{name}_files() {{ {name}_found; }}\n" for name in sets) + text
+        )
 
     def run_bin(
         self, runner: str, *args: str, **env: str | None

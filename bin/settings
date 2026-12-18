@@ -166,10 +166,9 @@ template_glyph_files() (
 )
 
 # The searches of this repository's own sets, and css_found, lib-shell-common's
-# less the palette's CSS, which palette-generate writes whole;
-# lib-shell-common's serve the other default sets. Each default set is offered
-# below only where its search finds a file. A repository's own SET_found
-# replaces one; SET_found() { :; } turns it off.
+# less the palette's CSS, which palette-generate writes whole. As with
+# lib-shell-common's, a set runs only where a repository defines it, as
+# svg_files() { svg_found; }.
 css_found() { found -name '*.css' ! -path "./${palette%.yml}.css"; }
 svg_found() { found -name '*.svg'; }
 xml_found() { found -name '*.xml'; }
@@ -312,13 +311,22 @@ if [ bin/settings -ef "${BASH_SOURCE[0]}" ]; then
     # the workflow repositories taking this one copy.
     DOCX_ROOTS='' DOTX_OUT='' DOTX_SOURCES=''
     skip_paths+=(consumer.ci.yml)
+    # The sets of the kinds of file this repository holds.
+    shell_files() { shell_found; }
+    docker_files() { docker_found; }
     # lib-shell-common's names, and consumer.compose.yml, which repositories
     # taking this one include.
-    compose_found() {
+    compose_files() {
         found -name compose.yaml -o -name compose.yml \
             -o -name docker-compose.yaml -o -name docker-compose.yml \
             -o -name '*.compose.yml'
     }
+    make_files() { make_found; }
+    yaml_files() { yaml_found; }
+    toml_files() { toml_found; }
+    md_files() { md_found; }
+    dotenv_files() { dotenv_found; }
+    python_files() { python_found; }
     workflow_files() {
         workflow_found
         printf '%s\0' consumer.ci.yml
@@ -346,19 +354,3 @@ if [ -v preview_start ]; then
         "README's Migrating from a release with links" >&2
     exit 1
 fi
-
-# Each default set the repository left undefined, offered as SET_files only
-# where SET_found finds a file, since lib-shell-common fails a set naming
-# nothing; it prints the list found, so each set is searched once a run. The
-# workflows come before yaml, whose search leaves out what workflow_files names.
-for set in shell docker compose make workflow yaml json toml md dotenv python \
-    js css html svg xml references render glyph; do
-    if ! defines "${set}_files"; then
-        collect files --may-be-empty "${set}_found"
-        # shellcheck disable=SC2154 # Set by collect.
-        if [ ${#files[@]} -gt 0 ]; then
-            eval "found_$set=(\"\${files[@]}\")
-                ${set}_files() { printf '%s\0' \"\${found_${set}[@]}\"; }"
-        fi
-    fi
-done
