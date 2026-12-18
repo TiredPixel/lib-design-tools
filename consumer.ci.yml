@@ -23,11 +23,11 @@ defaults:
     shell: bash -Eeuo pipefail -O inherit_errexit -O failglob {0}
 jobs:
   # Waits for cache, so a push to the default branch builds from the layers
-  # cache has just pushed, and runs where cache is skipped, as on a pull
-  # request, a tag or an app's push; with no status check function, if: would
-  # skip it there. Where cache fails, the run fails on it and build is skipped.
-  # A repository may drop both keys, so build runs beside cache from the layers
-  # an earlier push left, and drops them with the cache job.
+  # cache has just pushed, and runs where cache is skipped, as on a pull request
+  # or a tag; with no status check function, if: would skip it there. Where
+  # cache fails, the run fails on it and build is skipped. A repository may drop
+  # both keys, so build runs beside cache from the layers an earlier push left,
+  # and drops them with the cache job.
   build:
     if: |-
       !cancelled() &&
@@ -80,13 +80,9 @@ jobs:
             dist/*.docx
             dist/*.dotx
     timeout-minutes: 15
-  # Only on a person's push to a branch: an app's push would otherwise run its
-  # tree here with packages write, and a tag's dev image is never read. An app's
-  # commit on latest still runs here at a person's next push.
+  # Only on a push to a branch, since a tag's dev image is never read.
   cache:
-    if: |-
-      github.event_name == 'push' && github.ref_type == 'branch' &&
-      github.event.sender.type == 'User'
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     permissions:
       contents: read
       packages: write
