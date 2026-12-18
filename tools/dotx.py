@@ -1064,7 +1064,8 @@ class PropertyField:
     prefix, and ``shown`` their text. ``insert`` is where a run goes in a result holding
     no w:t, as the span it replaces and the bytes in its place, ``%b`` standing for the
     run, or None where no run can go, the field having no separator or one in its end's
-    run.
+    run. ``inside`` is the instruction of the innermost field whose stored result holds
+    it, its whitespace collapsed, or None.
     """
 
     name: str
@@ -1073,6 +1074,7 @@ class PropertyField:
     shown: str = ""
     texts: list[tuple[int, int, bytes]] = dataclasses.field(default_factory=list)
     insert: tuple[int, int, bytes] | None = None
+    inside: str | None = None
 
 
 def property_field(instruction: str, prefix: bytes) -> PropertyField | None:
@@ -1124,17 +1126,26 @@ def property_fields(source: bytes) -> list[PropertyField]:
 
     A complex field's instruction is each w:instrText of its own before its separator,
     and its stored result each w:t between its separator and its end, a field nested in
-    it included.
+    it included, as a simple field's is each w:t it holds. A field nested in another's
+    instruction is not inside it, its result being part of that instruction.
     """
     found = []
     # Each complex field open, as its instruction's text, its field once its separator
-    # is reached, and the start of the separator's run, None until then; and each
-    # simple field open.
+    # is reached, and the start of the separator's run, None until then.
     complex_open = []
-    simple_open = []
+    # Each field open whose stored result is being read, innermost last, as its
+    # instruction and its field, None where it is no DOCPROPERTY field: a complex one
+    # from its separator to its end and a simple one throughout.
+    results = []
     # The last run's start, the w:instrText being read and the w:t being read.
     state = {"run": 0, "instruction": None, "text": None}
     parser = expat.ParserCreate(namespace_separator="}")
+
+    def opened(instruction: str, prefix: bytes) -> PropertyField | None:
+        field = property_field(instruction, prefix)
+        if field is not None and results:
+            field.inside = " ".join(results[-1][0].split())
+        return field
 
     def start_element(name: str, attributes: dict[str, str]) -> None:
         begin = parser.CurrentByteIndex
@@ -1149,15 +1160,19 @@ def property_fields(source: bytes) -> list[PropertyField]:
                 complex_open.append([[], None, None])
             elif kind == "separate" and complex_open and complex_open[-1][2] is None:
                 field = complex_open[-1]
-                field[1:] = property_field("".join(field[0]), prefix), state["run"]
+                instruction = "".join(field[0])
+                field[1:] = opened(instruction, prefix), state["run"]
+                results.append((instruction, field[1]))
             elif kind == "end" and complex_open:
                 instruction, field, separator = complex_open.pop()
                 if separator is None:
-                    field = property_field("".join(instruction), prefix)
-                # A run put before the end's would come before the separator where one
-                # run holds both.
-                elif field is not None and state["run"] != separator:
-                    field.insert = state["run"], state["run"], b"%b"
+                    field = opened("".join(instruction), prefix)
+                else:
+                    results.pop()
+                    # A run put before the end's would come before the separator where
+                    # one run holds both.
+                    if field is not None and state["run"] != separator:
+                        field.insert = state["run"], state["run"], b"%b"
                 if field is not None:
                     found.append(field)
         elif (
@@ -1167,10 +1182,11 @@ def property_fields(source: bytes) -> list[PropertyField]:
         elif name == f"{W[1:]}t":
             state["text"] = begin, end if empty else None, prefix, []
         elif name == f"{W[1:]}fldSimple":
-            field = property_field(attributes.get(f"{W[1:]}instr", ""), prefix)
+            instruction = attributes.get(f"{W[1:]}instr", "")
+            field = opened(instruction, prefix)
             if field is not None and empty:
                 field.insert = end - 2, end, b">%b</" + prefix + b"fldSimple>"
-            simple_open.append(field)
+            results.append((instruction, field))
 
     def end_element(name: str) -> None:
         if name == f"{W[1:]}instrText":
@@ -1180,12 +1196,11 @@ def property_fields(source: bytes) -> list[PropertyField]:
             state["text"] = None
             if end is None:
                 end = source.index(b">", parser.CurrentByteIndex) + 1
-            showing = [f for _, f, s in complex_open if s is not None] + simple_open
-            for field in (f for f in showing if f is not None):
+            for field in (f for _, f in results if f is not None):
                 field.texts.append((begin, end, prefix))
                 field.shown += "".join(chunks)
         elif name == f"{W[1:]}fldSimple":
-            field = simple_open.pop()
+            field = results.pop()[1]
             if field is not None:
                 if field.insert is None:
                     at = parser.CurrentByteIndex
@@ -1211,10 +1226,17 @@ def fill_fields(path: str, part: bytes, name: str, value: str) -> bytes:
     Each such field stores the text shown_text makes of ``value``, failing the build
     where that fails. The first w:t of its result takes the text and any other is
     emptied; a result holding none takes a run of its own before its end's; and a field
-    with neither, having no separator or one in its end's run, fails the build.
+    with neither, having no separator or one in its end's run, fails the build. So does
+    any DOCPROPERTY field inside another field's stored result, whatever it names, as
+    its text is the outer field's too, which filling either would overwrite.
     """
     edits = []
     for field in property_fields(part):
+        if field.inside is not None:
+            raise BuildError(
+                f"{path}: DOCPROPERTY {field.name}: unsupported inside the stored "
+                f"result of {{ {field.inside} }}"
+            )
         if field.name.lower() != name.lower():
             continue
         try:

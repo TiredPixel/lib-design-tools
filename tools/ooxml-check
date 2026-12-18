@@ -12,10 +12,13 @@ FirstCap switch after its name sets it. A field naming a property the package do
 set fails too, since its stored text then matches nothing the package holds and a
 misspelt name shows as an error once Word updates it. A field with any other \\* switch
 but MERGEFORMAT and CHARFORMAT, which change no text, fails as well, since the text it
-makes is not known here. Word's dates, as CreateTime, are not read, so a field naming
-one fails; CREATEDATE and SAVEDATE show them. --no-fields leaves the fields unchecked,
-as tools/docx-render does for a rendered document, whose fields show the template's text
-unless tools/docx-finish fills them.
+makes is not known here. So does a field inside the stored result of another field, of
+any kind, as that text is the outer field's too, which filling either would overwrite;
+one in another's instruction, which takes its result, is checked as any other. Word's
+dates, as CreateTime, are not read, so a field naming one fails; CREATEDATE and SAVEDATE
+show them. --no-fields leaves the fields unchecked, as tools/docx-render does for a
+rendered document, whose fields show the template's text unless tools/docx-finish fills
+them.
 
 Exit status: 0 when every template passes, 1 when any check fails, and 2 on a usage
 error.
@@ -418,6 +421,10 @@ def field_problems(template):
     values = properties(template)
     for path in (p for p in template.parts if p.endswith(".xml")):
         for field in dotx.property_fields(template.data[path]):
+            if field.inside is not None:
+                inside = f"unsupported inside the stored result of {{ {field.inside} }}"
+                yield path, f"DOCPROPERTY {field.name}: {inside}"
+                continue
             value = values.get(field.name.lower())
             if value is None:
                 yield (

@@ -1022,6 +1022,41 @@ class TestHeaderTitle(Case):
             field('TITLE "Old"', shown("Old")),
         )
 
+    def test_refuses_a_title_field_inside_another_fields_result(self):
+        """Its text is the outer field's too, which filling either would overwrite."""
+        title = field('DOCPROPERTY "Title"', shown("Old"))
+        simple = f'<w:fldSimple w:instr=" TITLE ">{shown("Old")}</w:fldSimple>'
+        for fields, outer in (
+            (field('DOCPROPERTY  "Title"', title), 'DOCPROPERTY "Title"'),
+            (field("DOCPROPERTY Company", title), "DOCPROPERTY Company"),
+            (field("IF 1 = 1 x", simple), "IF 1 = 1 x"),
+            (f'<w:fldSimple w:instr="PAGE">{title}</w:fldSimple>', "PAGE"),
+        ):
+            with self.subTest(fields=fields):
+                self.refuses_header(
+                    "word/header1.xml: the title field: unsupported inside the stored "
+                    f"result of {{ {outer} }}",
+                    fields,
+                )
+
+    def test_fills_a_title_field_inside_another_fields_instruction(self):
+        """Word takes its result as part of that instruction, not of the result."""
+        instruction = '<w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r>'
+        outer = (
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            + instruction.format('IF "')
+            + "{}"
+            + instruction.format('" = "" x y')
+            + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            + shown("y")
+            + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+        self.finish_header(outer.format(field('DOCPROPERTY "Title"', shown("Old"))))
+        self.assertIn(
+            outer.format(field('DOCPROPERTY "Title"', shown("User Manual"))),
+            self.header(),
+        )
+
     def test_fills_the_author_beside_the_title(self):
         self.finish(output=output_parts(header=author_header()), author="Nicolas W")
         self.assertIn(

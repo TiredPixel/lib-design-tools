@@ -768,20 +768,51 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             "word/document.xml: DOCPROPERTY Manager: the package sets no such property",
         )
 
-    def test_a_property_field_nested_in_another_field(self):
-        """Each shows its own value, the outer one's result holding the inner's."""
+    def test_a_property_field_inside_another_fields_result(self):
+        """Refused whatever the outer field, the inner one's text being its too."""
+        title = field("DOCPROPERTY Title", shown("Q&amp;A"))
+        nested = (
+            "word/document.xml: DOCPROPERTY {}: unsupported inside the stored result "
+            "of {{ {} }}"
+        )
         self.assertProblems(
-            self.fields(
-                field("IF 1 = 1 x", field("DOCPROPERTY Title", shown("Q&amp;A")))
-            ),
+            self.fields(field(" DOCPROPERTY  Title ", title)),
+            nested.format("Title", "DOCPROPERTY Title"),
+        )
+        self.assertProblems(
+            self.fields(field("DOCPROPERTY Company", title)),
+            nested.format("Title", "DOCPROPERTY Company"),
+            "word/document.xml: DOCPROPERTY Company shows 'Q&A', not 'Example Ltd'",
         )
         self.assertProblems(
             self.fields(
-                field(
-                    "DOCPROPERTY Company", field("DOCPROPERTY Title", shown("Q&amp;A"))
-                )
+                field("IF 1 = 1 x", title),
+                f'<w:fldSimple w:instr="PAGE">{title}</w:fldSimple>',
+                field("PAGE", '<w:fldSimple w:instr="DOCPROPERTY Pages"/>'),
             ),
-            "word/document.xml: DOCPROPERTY Company shows 'Q&A', not 'Example Ltd'",
+            nested.format("Title", "IF 1 = 1 x"),
+            nested.format("Title", "PAGE"),
+            nested.format("Pages", "PAGE"),
+        )
+
+    def test_a_property_field_inside_another_fields_instruction(self):
+        """Checked as any other, Word taking its result as part of that instruction."""
+        instruction = '<w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r>'
+        outer = (
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            + instruction.format('IF "')
+            + "{}"
+            + instruction.format('" = "" x y')
+            + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            + shown("y")
+            + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+        self.assertProblems(
+            self.fields(outer.format(field("DOCPROPERTY Title", shown("Q&amp;A"))))
+        )
+        self.assertProblems(
+            self.fields(outer.format(field("DOCPROPERTY Title", shown("Old")))),
+            "word/document.xml: DOCPROPERTY Title shows 'Old', not 'Q&A'",
         )
 
     def test_property_fields_go_unchecked_with_no_fields(self):

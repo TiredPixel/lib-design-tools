@@ -762,6 +762,58 @@ class BuildTest(Template):
                     title="Invoice",
                 )
 
+    def test_a_property_field_inside_another_fields_result(self):
+        """Refused whatever either names, the inner one's text being the outer's too."""
+        self.titled()
+        old = "<w:r><w:t>Old</w:t></w:r>"
+        title = field("DOCPROPERTY Title", old)
+        simple = f'<w:fldSimple w:instr=" DOCPROPERTY Title ">{old}</w:fldSimple>'
+        for fields, inner, outer in (
+            (field(" DOCPROPERTY  Title ", title), "Title", "DOCPROPERTY Title"),
+            (
+                field("DOCPROPERTY Company \\* MERGEFORMAT", title),
+                "Title",
+                "DOCPROPERTY Company \\* MERGEFORMAT",
+            ),
+            (field("IF 1 = 1 x", title), "Title", "IF 1 = 1 x"),
+            (field("IF 1 = 1 x", simple), "Title", "IF 1 = 1 x"),
+            (f'<w:fldSimple w:instr="PAGE">{title}</w:fldSimple>', "Title", "PAGE"),
+            (
+                field("DOCPROPERTY Title", field("DOCPROPERTY Company", old)),
+                "Company",
+                "DOCPROPERTY Title",
+            ),
+        ):
+            with self.subTest(fields=fields):
+                self.write(
+                    "src/word__header1.xml", f"<w:hdr {W}><w:p>{fields}</w:p></w:hdr>"
+                )
+                self.assertRefused(
+                    f"word/header1.xml: DOCPROPERTY {inner}: unsupported inside the "
+                    f"stored result of {{ {outer} }}",
+                    title="Invoice",
+                )
+
+    def test_fills_a_title_field_inside_another_fields_instruction(self):
+        """Word takes its result as part of that instruction, not of the result."""
+        self.titled()
+        header = (
+            f"<w:hdr {W}><w:p>"
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            '<w:r><w:instrText xml:space="preserve">IF "</w:instrText></w:r>'
+            + field("DOCPROPERTY Title", "<w:r><w:t>Old</w:t></w:r>")
+            + '<w:r><w:instrText xml:space="preserve">" = "" x y</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            "<w:r><w:t>y</w:t></w:r>"
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+            "</w:p></w:hdr>"
+        )
+        self.write("src/word__header1.xml", header)
+        self.assertEqual(
+            self.part(self.built(title="Invoice"), "word/header1.xml"),
+            header.replace("<w:t>Old</w:t>", '<w:t xml:space="preserve">Invoice</w:t>'),
+        )
+
     def test_an_exempt_literal_passes(self):
         self.write(
             "src/word__document.xml",

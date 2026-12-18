@@ -56,7 +56,8 @@ What the template must hold, by step:
   end, and giving no text of its own;
 - --author wherever a header holds an author field, DOCPROPERTY Author or AUTHOR;
 - on each such field, no \\* switch but MERGEFORMAT, CHARFORMAT and the Upper, Lower,
-  Caps and FirstCap that case the value it stores as Word would.
+  Caps and FirstCap that case the value it stores as Word would;
+- each such field outside the stored result of any other field.
 
 --list-styles:
 - the paragraph styles ListBullet, ListBullet2 and ListNumber, and optionally
@@ -1515,7 +1516,8 @@ def complex_fields(nodes):
     """Each field among `nodes` written as runs, outermost first where they nest.
 
     Each as its instruction, every w:instrText of its own before its separator joined,
-    and the indices of its separator and its end, either None where it lacks it.
+    and the indices of its begin, its separator and its end, either of the last two None
+    where it lacks it.
     """
     found = []
     open_fields = []
@@ -1523,7 +1525,7 @@ def complex_fields(nodes):
         if is_element(e, "fldChar"):
             kind = e.getAttributeNS(W, "fldCharType")
             if kind == "begin":
-                field = {"instruction": [], "separate": None, "end": None}
+                field = {"instruction": [], "begin": i, "separate": None, "end": None}
                 found.append(field)
                 open_fields.append(field)
             elif open_fields and kind == "separate":
@@ -1537,7 +1539,27 @@ def complex_fields(nodes):
             and open_fields[-1]["separate"] is None
         ):
             open_fields[-1]["instruction"].append(text(e))
-    return [("".join(f["instruction"]), f["separate"], f["end"]) for f in found]
+    return [
+        ("".join(f["instruction"]), f["begin"], f["separate"], f["end"]) for f in found
+    ]
+
+
+def result_around(nodes, i, fields):
+    """The instruction of the field whose stored result holds `nodes[i]`, or None.
+
+    It is the innermost such field's, its whitespace collapsed. `fields` are the complex
+    fields among `nodes`, as complex_fields gives them, and a simple field's result is
+    all it holds.
+    """
+    around = [
+        (sep, instruction)
+        for instruction, _, sep, end in fields
+        if sep is not None and sep < i < (len(nodes) if end is None else end)
+    ]
+    simple = next((e for e in ancestors(nodes[i]) if is_element(e, "fldSimple")), None)
+    if simple is not None:
+        around.append((nodes.index(simple), simple.getAttributeNS(W, "instr")))
+    return " ".join(max(around)[1].split()) if around else None
 
 
 def fill_header_title(header, title, author, name):
@@ -1545,14 +1567,16 @@ def fill_header_title(header, title, author, name):
 
     Each field stays, storing the text its \\* switches make of the value, so Word
     refreshing it shows the same. An author field where no author is given stops the
-    run, as it would show whatever the template stored. `name` names the header in that
-    message.
+    run, as it would show whatever the template stored, and so does either field inside
+    another field's stored result, as its text is the outer field's too, which filling
+    either would overwrite. `name` names the header in those messages.
     """
     nodes = list(walk(header.documentElement))
     values = {"title": title, "author": author}
+    every = complex_fields(nodes)
     fields = [
-        (*found, sep, end)
-        for instruction, sep, end in complex_fields(nodes)
+        (*found, begin, sep, end)
+        for instruction, begin, sep, end in every
         if (found := header_field(instruction)) is not None
     ]
     simple = [
@@ -1564,7 +1588,15 @@ def fill_header_title(header, title, author, name):
     held = {key for key, *_ in fields + simple}
     if "author" in held and author is None:
         fail(f"{name} holds an Author field, which needs --author")
-    for key, switches, sep, end in fields:
+    starts = [(key, begin) for key, _, begin, _, _ in fields]
+    starts += [(key, nodes.index(e)) for key, _, e in simple]
+    for key, i in starts:
+        if (around := result_around(nodes, i, every)) is not None:
+            fail(
+                f"{name}: the {key} field: unsupported inside the stored result of "
+                f"{{ {around} }}"
+            )
+    for key, switches, _, sep, end in fields:
         fill_field(nodes, sep, end, field_text(name, key, switches, values[key]), key)
     for key, switches, e in simple:
         fill_simple_field(e, field_text(name, key, switches, values[key]))
