@@ -1019,13 +1019,14 @@ class EndToEndTest(Repository):
         )
 
     def test_writes_a_link_to_another_document_as_its_text(self):
+        self.write("setup.md", "# Setup\n")
         self.write(
-            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](Example-Setup.md).\n"
+            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](../setup.md).\n"
         )
         result = self.build(*VERSION)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn(
-            "docx-render: docs/Example-Guide.md: a link to Example-Setup.md, another "
+            "docx-render: docs/Example-Guide.md: a link to ../setup.md, another "
             "document, written as text\n",
             result.stderr.decode(),
         )

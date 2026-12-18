@@ -52,6 +52,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
@@ -641,8 +642,19 @@ def build_one(arguments, templates, build, built_from, root, name):
         + json.dumps(text, ensure_ascii=False)
         for raw_format, text in refused
     )
+    # A path opening with a slash is the repository root's, which this script is not
+    # given, so only a relative one is checked.
+    paths = [urllib.parse.unquote(urllib.parse.urlsplit(t).path) for t in unlinked]
+    absent = [
+        target
+        for target, path in zip(unlinked, paths, strict=True)
+        if not path.startswith("/") and not os.path.isfile(os.path.join(folder, path))
+    ]
     refuse(
-        [f"{src}: a link to {target}, which does not exist" for target in missing]
+        [
+            f"{src}: a link to {target}, which does not exist"
+            for target in missing + absent
+        ]
         + [
             f"{src}: a link to {target}, a file that does not ship with the DOCX"
             for target in files

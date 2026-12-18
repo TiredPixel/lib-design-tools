@@ -556,6 +556,49 @@ class TestImages(Case):
                 self.assertEqual(result.stderr, self.wrote("Guide") + self.built(1))
 
 
+class TestLinks(Case):
+    """Links to other Markdown documents, which become their text."""
+
+    def setUp(self):
+        super().setUp()
+        self.document("docs", title="Guide")
+        self.write("repo/a b.md", "# Other\n")
+
+    def links(self, *targets):
+        """Have the stand-in pandoc read a paragraph linking each of `targets`."""
+        self.read(
+            {
+                "t": "Para",
+                "c": [
+                    {"t": "Link", "c": [["", [], []], [WORD], [target, ""]]}
+                    for target in targets
+                ],
+            }
+        )
+
+    def test_writes_a_link_to_a_document_that_exists_as_text(self):
+        self.links("../a%20b.md#part", "/x/Other.md")
+        result = self.docx()
+        notes = "".join(
+            f"docx-render: docs/Guide.md: a link to {target}, another document, "
+            "written as text\n"
+            for target in ("../a%20b.md#part", "/x/Other.md")
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, notes + self.wrote("Guide") + self.built(1))
+
+    def test_refuses_a_link_to_a_document_that_does_not_exist(self):
+        """Its path taken from its own folder, not the repository's."""
+        self.links("../a%20b.md", "a%20b.md", "../Other.md#part")
+        result = self.docx()
+        message = "".join(
+            f"docx-render: docs/Guide.md: a link to {target}, which does not exist\n"
+            for target in ("a%20b.md", "../Other.md#part")
+        )
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
+
+
 class TestSidecar(Case):
     """The sidecar's fields, and the file name they dictate."""
 
