@@ -88,7 +88,7 @@ jobs:
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@8296667f8b3105ee6767e07e5a509e9ccad55cb4
+        uses: TiredPixel/lib-shell-common/github/review@67c84680678b9418029c9ea1dcd99cb64621b173
         with:
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
