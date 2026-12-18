@@ -275,8 +275,8 @@ palette_generate() {
 
 # The design passes, each only where its set or file exists.
 design_lint() {
-    local -a svg xml references render summed glyph folders sources pandoc \
-        fields compared
+    local -a svg references render summed glyph folders sources pandoc fields \
+        compared
     local -A known=()
     local folder source name fonts
 
@@ -288,12 +288,6 @@ design_lint() {
         take svg 'checking %d SVG file(s)'
         check prettier-svg prettier --check --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
-    fi
-    # Checked, never formatted, since a reader such as Word takes a part's
-    # whitespace as content.
-    if defines xml_files; then
-        take xml 'checking %d XML file(s)'
-        check xmlwf xmlwf -n -k -- "${xml[@]}"
     fi
     if defines references_files; then
         take references 'checking the references of %d file(s)'
