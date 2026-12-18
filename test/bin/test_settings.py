@@ -24,6 +24,8 @@ TREE = {
     ".github/prompts/a.prompt.md": "",
     "a.json": "",
     "package-lock.json": "",
+    "Dockerfile.lock/js/package.json": "",
+    "group_vars/all/vault.yml": "",
     "src/palette/palette.yml": "",
     "src/palette/palette.json": "",
     "src/palette/palette.css": "",
@@ -43,31 +45,31 @@ TREE = {
 }
 
 DEFAULT_SETS = {
-    "shell": ["./bin/conf", "./bin/run", "./a.sh", "./b.bash"],
-    "docker": ["./Dockerfile", "./x/Dockerfile"],
-    "compose": ["./compose.yml", "./docker-compose.yml", "./x.compose.yml"],
-    "make": ["./Makefile", "./x.mk"],
+    "shell": ["a.sh", "b.bash", "bin/conf", "bin/run"],
+    "docker": ["Dockerfile", "x/Dockerfile"],
+    "compose": ["compose.yml", "docker-compose.yml"],
+    "make": ["Makefile", "x.mk"],
     "yaml": [
-        "./.github/dependabot.yml",
-        "./compose.yml",
-        "./conf/a.yaml",
-        "./docker-compose.yml",
-        "./src/palette/palette.yml",
-        "./x.compose.yml",
+        ".github/dependabot.yml",
+        "compose.yml",
+        "conf/a.yaml",
+        "docker-compose.yml",
+        "src/palette/palette.yml",
+        "x.compose.yml",
     ],
-    "json": ["./a.json"],
-    "toml": ["./a.toml"],
-    "md": ["./.github/prompts/a.prompt.md", "./README.md", "./a.prompt.md"],
-    "dotenv": ["./.env.example", "./x.env.example"],
-    "python": ["./bin/tool", "./a.py"],
-    "js": ["./a.js", "./a.mjs"],
-    "css": ["./a.css"],
-    "html": ["./a.html"],
-    "svg": ["./a.svg"],
-    "xml": ["./a.xml"],
-    "references": ["./a.css", "./a.html"],
-    "render": ["./a.html"],
-    "glyph": ["./a.css", "./a.html", "./a.prompt.md", "./src/palette/palette.css"],
+    "json": ["a.json"],
+    "toml": ["a.toml"],
+    "md": [".github/prompts/a.prompt.md", "README.md", "a.prompt.md"],
+    "dotenv": [".env.example", "x.env.example"],
+    "python": ["a.py", "bin/tool"],
+    "js": ["a.js", "a.mjs"],
+    "css": ["a.css"],
+    "html": ["a.html"],
+    "svg": ["a.svg"],
+    "xml": ["a.xml"],
+    "references": ["a.css", "a.html"],
+    "render": ["a.html"],
+    "glyph": ["a.css", "a.html", "a.prompt.md", "src/palette/palette.css"],
     "workflow": [".github/workflows.new/ci.yml", ".github/workflows/ci.yml"],
 }
 
@@ -101,30 +103,30 @@ class SetsTest(Repository):
             """,
         )
         self.tree({"my sub/a.sh": "", "ext/b/a.sh": "", "ext/a.sh": ""})
-        self.assertEqual(self.sets()["shell"], ["./ext/a.sh"])
+        self.assertEqual(self.sets()["shell"], ["ext/a.sh"])
 
     def test_a_gitmodules_with_no_submodule_skips_only_lib(self):
         self.tree({".gitmodules": "", "a.sh": ""})
-        self.assertEqual(self.sets()["shell"], ["./a.sh"])
+        self.assertEqual(self.sets()["shell"], ["a.sh"])
 
     def test_skip_paths_takes_a_folder_and_a_glob(self):
         self.settings("skip_paths+=(vendor 'src/legacy/*.css')\n")
         self.tree({"vendor/a.css": "", "src/legacy/a.css": "", "src/a.css": ""})
-        self.assertEqual(self.sets()["css"], ["./src/a.css"])
+        self.assertEqual(self.sets()["css"], ["src/a.css"])
 
     def test_a_set_found_again(self):
         self.settings(
-            r"docker_found() { found \( -name Dockerfile -o -name '*.Dockerfile' \); }"
+            "compose_found() { found -name compose.yml -o -name '*.compose.yml'; }"
         )
-        self.tree({"Dockerfile": "", "x.Dockerfile": ""})
-        self.assertEqual(self.sets()["docker"], ["./Dockerfile", "./x.Dockerfile"])
+        self.tree({"compose.yml": "", "x.compose.yml": ""})
+        self.assertEqual(self.sets()["compose"], ["compose.yml", "x.compose.yml"])
 
     def test_a_set_turned_off(self):
         self.settings("xml_found() { :; }\n")
         self.tree({"a.xml": "", "a.svg": ""})
         sets = self.sets()
         self.assertNotIn("xml", sets)
-        self.assertEqual(sets["svg"], ["./a.svg"])
+        self.assertEqual(sets["svg"], ["a.svg"])
 
     def test_a_set_of_the_repository_own_replaces_the_default(self):
         self.settings("md_files() { printf '%s\\0' README.md; }\n")
@@ -134,13 +136,12 @@ class SetsTest(Repository):
     def test_a_file_moved_to_another_set(self):
         self.settings(
             """
-            skip_paths+=(conf/order.yml)
             yaml_unsorted_files() { printf '%s\\0' conf/order.yml; }
             """
         )
         self.tree({"conf/order.yml": "", "conf/a.yml": ""})
         sets = self.sets()
-        self.assertEqual(sets["yaml"], ["./conf/a.yml"])
+        self.assertEqual(sets["yaml"], ["conf/a.yml"])
         self.assertEqual(sets["yaml_unsorted"], ["conf/order.yml"])
 
     def test_a_moved_palette_leaves_its_outputs_out(self):
@@ -153,15 +154,15 @@ class SetsTest(Repository):
             }
         )
         sets = self.sets()
-        self.assertEqual(sets["json"], ["./src/palette/palette.json"])
-        self.assertEqual(sets["css"], ["./src/palette/palette.css"])
+        self.assertEqual(sets["json"], ["src/palette/palette.json"])
+        self.assertEqual(sets["css"], ["src/palette/palette.css"])
 
     def test_settings_reached_through_a_link(self):
         self.write("conf/settings", consumer.SETTINGS_HEAD + "skip_paths+=(vendor)\n")
         (self.root / "bin").mkdir()
         (self.root / "bin" / "settings").symlink_to("../conf/settings")
         self.tree({"vendor/a.css": "", "a.css": ""})
-        self.assertEqual(self.sets()["css"], ["./a.css"])
+        self.assertEqual(self.sets()["css"], ["a.css"])
 
 
 class TemplatesTest(Repository):
