@@ -9,7 +9,7 @@
 # job's if skips has a group of its own, the group repeating that filter, so it
 # takes no place in the queue, which holds 100 runs and cancels any beyond, the
 # run for a push among them (GitHub's Workflow syntax for GitHub Actions, read
-# 2026-12-12).
+# 12 Dec 2026).
 concurrency:
   cancel-in-progress: false
   # One line, the form yq gives an expression.
@@ -17,6 +17,35 @@ concurrency:
   group: ${{ (github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association))) && format('review-{0}', github.event.number || github.event.issue.number) || format('review-skip-{0}', github.run_id) }}
   queue: max
 jobs:
+  # An environment secret hides a repository or organisation secret of the same
+  # name, so a key left at either works in review unseen, while any branch's
+  # workflow can read it and post passing review checks. With no environment,
+  # this job sees only those, and the review app, given no Secrets permission,
+  # cannot see them at all.
+  key:
+    # The review job's, so this runs wherever that does.
+    # One line, the form yq gives an expression.
+    # yamllint disable-line rule:line-length
+    if: github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association))
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
+        name: Refuse a key outside the review environment
+        run: |
+          if [ -n "$KEY" ]; then
+              echo "review: a repository or organisation secret" \
+                  "REVIEW_APP_PRIVATE_KEY exists, which any branch's" \
+                  "workflow can read: delete it, storing a new key in the" \
+                  "review environment where that held the same, and delete" \
+                  "the old key on the review app's settings page once every" \
+                  "repository the app serves holds the new one" \
+                  "(lib-shell-common README, Setting a Repository Up)" >&2
+              exit 1
+          fi
+        shell: bash -Eeuo pipefail -O inherit_errexit -O failglob {0}
+    timeout-minutes: 5
   review:
     # Holds the review app's key, readable only on the default branch, which
     # GitHub checks the environment against for both events.
@@ -29,10 +58,12 @@ jobs:
     # collaborator did, to run it again. Codex's refusal of an account not
     # linked to Codex changes nothing the gate reads, so posting one runs
     # nothing. Codex's app id is its comments' performed_via_github_app.id (read
-    # 2026-12-13).
+    # 13 Dec 2026). success() is written out, since this is meant to be skipped
+    # wherever key is, and to post no check where key fails.
     # One line, the form yq gives an expression.
     # yamllint disable-line rule:line-length
-    if: github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association))
+    if: success() && (github.event.pull_request || github.event.issue.pull_request && (github.event.comment.performed_via_github_app.id == 1144995 && !(github.event.action == 'created' && startsWith(github.event.comment.body, 'To use Codex here, [create a Codex account and connect to github](')) || contains(fromJSON('["COLLABORATOR", "MEMBER", "OWNER"]'), github.event.comment.author_association)))
+    needs: key
     # None for the workflow's own token: the checks are written with the review
     # app's, since GitHub counts a check run towards a required check only from
     # the app the rule names.
@@ -46,7 +77,7 @@ jobs:
         name: Mint review app token
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
         with:
           client-id: ${{ vars.REVIEW_APP_CLIENT_ID }}
           permission-checks: write
@@ -57,7 +88,7 @@ jobs:
       - name: Post review checks
         # A full commit SHA cannot be wrapped.
         # yamllint disable-line rule:line-length
-        uses: TiredPixel/lib-shell-common/github/review@a75c93b6e20a12b951ae0ba1d219deacbe428b3c
+        uses: TiredPixel/lib-shell-common/github/review@8296667f8b3105ee6767e07e5a509e9ccad55cb4
         with:
           token: ${{ steps.token.outputs.token }}
     timeout-minutes: 5
@@ -70,7 +101,7 @@ name: Review
       - edited
   # Runs the default branch's copy, so a pull request cannot change the workflow
   # to take the key; a public repository needs an Actions event policy allowing
-  # this event explicitly (lib-shell-common's README, Setting a repository up).
+  # this event explicitly (lib-shell-common's README, Setting a Repository Up).
   pull_request_target:
     types:
       # Judges the head of one closed unmerged again from the other open pull
