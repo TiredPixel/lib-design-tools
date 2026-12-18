@@ -411,7 +411,7 @@ with `pytest_args` by default:
 -n auto --dist worksteal --strict-config --strict-markers -W error -o xfail_strict=true --no-skips
 ```
 
-`--no-skips`, from `tools/pytest_no_skips.py`, fails a run in which any test skipped, since the image carries every tool a suite looks for. A root `pytest.ini` is also read, but an option `pytest_args` gives wins, and `-W error` over its `filterwarnings` exceptions. A repository's tests import:
+`--no-skips`, from `tools/pytest_no_skips.py`, fails a run in which any test skipped, since the image carries every tool a suite looks for. A test expected to fail, by a mark, `pytest.xfail()`, or unittest's `expectedFailure`, fails it too, so a known failure cannot be parked. A root `pytest.ini` is also read, but an option `pytest_args` gives wins, and `-W error` over its `filterwarnings` exceptions. A repository's tests import:
 
 - `design_colour` – WCAG luminance and contrast, compositing at an opacity over a ground, CIELAB and CIE76 ΔE on opaque colours, and `flatten`, the opaque colour an alpha form shows over a ground.
 - `design_render` – serving a tree, and rendering or taking a screenshot of a page in headless Chromium, the harness under `tools/render-check`.
