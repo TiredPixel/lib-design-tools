@@ -73,7 +73,7 @@ Two sidecars carry what differs per template and per document, each key failing 
 
 ### The image and its services
 
-`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, nested submodules' libraries, Compose overrides and `tmp/` out of it. It installs its Debian packages and its Python and npm tools from the locks in `lib/design-tools/Dockerfile.lock` (lib-shell-common's *Locking distribution packages* and *Locking Python and npm tools*). Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
+`lib/design-tools/Dockerfile` builds `dev`, the toolchain, pandoc and headless Chromium included, run as the unprivileged user `x`, and `test`, which adds a copy of the repository's tree at `/home/x/r`; `lib/design-tools/Dockerfile.dockerignore` keeps dot paths, Compose overrides and `tmp/` out of it. It installs its Debian packages and its Python and npm tools from the locks in `lib/design-tools/Dockerfile.lock` (lib-shell-common's *Locking distribution packages* and *Locking Python and npm tools*). Its `org.opencontainers.image.source` label names the repository that builds it, so building it needs that repository's remote on GitHub (lib-shell-common's *Building and pushing images*).
 
 `consumer.compose.yml` runs each service from `test`, mounting over the copy only what `mounts.yml` gives it:
 

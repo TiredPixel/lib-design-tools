@@ -1,16 +1,12 @@
 # Anchored at the build context: this repository's root for its own build, else
-# the root of a repository taking it. A submodule's own submodules under lib/
-# are left out, save lib/shell-common, which the runners source; first, since a
-# path let back in takes all below it. A repository needing other exclusions
-# builds from its own Dockerfile link and .dockerignore.
-/lib/*/lib/
-!/lib/*/lib/shell-common/
-# Docker reads no global excludes, so every dot path at any depth is kept out, a
-# nested repository's .git with it, and those the image reads are let back in by
-# name: .gitmodules, which names the paths the checks skip, and each config name
-# the tools read. Letting .github in lets in all it holds, so a dot path below
+# the root of a repository taking it. A repository needing other exclusions
+# builds from its own Dockerfile link and .dockerignore. Docker reads no global
+# excludes, so every dot path at any depth is kept out, a nested repository's
+# .git with it, and those the image reads are let back in by name: .gitmodules,
+# which names the paths the checks skip, and each name a tool reads its config
+# from at the root. Letting .github in lets in all it holds, so a dot path below
 # it is kept out again last. Compose overrides and tmp/ are a checkout's, the
-# nested lib-shell-common checkout let back in above included.
+# nested lib-shell-common checkout's included.
 **/.*
 /compose.*.yml
 /docker-compose.*.yml
@@ -22,16 +18,30 @@
 /lib/*/lib/shell-common/docker-compose.*.yml
 /lib/*/lib/shell-common/tmp/
 
+!/.editorconfig
 !/.env.example
 !/.github
 !/.gitignore
 !/.gitmodules
-!**/.editorconfig
-!**/.hadolint.y*ml
-!**/.mdformat.toml
-!**/.prettierrc*
-!**/.ruff.toml
-!**/.shellcheckrc
-!**/.taplo.toml
-!**/.yamllint*
+!/.hadolint.yaml
+!/.hadolint.yml
+!/.mdformat.toml
+!/.prettierrc
+!/.prettierrc.cjs
+!/.prettierrc.cts
+!/.prettierrc.js
+!/.prettierrc.json
+!/.prettierrc.json5
+!/.prettierrc.mjs
+!/.prettierrc.mts
+!/.prettierrc.toml
+!/.prettierrc.ts
+!/.prettierrc.yaml
+!/.prettierrc.yml
+!/.ruff.toml
+!/.shellcheckrc
+!/.taplo.toml
+!/.yamllint
+!/.yamllint.yaml
+!/.yamllint.yml
 /.github/**/.*

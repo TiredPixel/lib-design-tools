@@ -27,6 +27,8 @@ submodules() {
 # its own repository. Each word is a path or a glob pruned with all below it.
 collect skip_paths --may-be-empty submodules
 skip_paths=(lib "${skip_paths[@]}")
+# Debian's pyflakes3 names its command so.
+actionlint_args+=(-pyflakes pyflakes3)
 # shellcheck disable=SC2034 # Read by bin/build-docx.
 docx_render_args=()
 # shellcheck disable=SC2034 # Read by bin/test.
@@ -283,7 +285,7 @@ if [ bin/settings -ef "${BASH_SOURCE[0]}" ]; then
     DOCX_ROOTS='' DOTX_OUT='' DOTX_SOURCES=''
     skip_paths+=(consumer.build.yml)
     workflow_files() {
-        workflow_files_found
+        workflow_found
         printf '%s\0' consumer.build.yml
     }
 elif [ -e bin/settings ]; then
@@ -311,7 +313,7 @@ fi
 # where SET_found finds a file, since lib-shell-common fails a set naming
 # nothing; it prints the list found, so each set is searched once a run.
 for set in shell docker compose make yaml json toml md dotenv python js css \
-    html svg xml references render; do
+    html svg xml references render workflow; do
     if ! defines "${set}_files"; then
         collect files --may-be-empty "${set}_found"
         if [ ${#files[@]} -gt 0 ]; then
