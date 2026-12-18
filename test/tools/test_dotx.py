@@ -1344,12 +1344,13 @@ class Runner(Template, consumer.ConsumerTestCase):
     def setUp(self):
         super().setUp()
         self.settings("")
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
 
     def run_runner(self, *arguments, data=b"", **env):
         return subprocess.run(
             ["lib/design-tools/bin/build-dotx", *arguments],
             cwd=self.root,
-            env={**os.environ, **consumer.MAKE_ENV, **env},
+            env={**os.environ, **self.make, **env},
             input=data,
             capture_output=True,
             check=False,
@@ -1453,7 +1454,7 @@ class RunnerTest(Runner):
                 )
 
     def test_refuses_a_run_with_no_dotx_sources(self):
-        env = {**os.environ, **consumer.MAKE_ENV}
+        env = {**os.environ, **self.make}
         del env["DOTX_SOURCES"]
         result = subprocess.run(
             ["lib/design-tools/bin/build-dotx"],

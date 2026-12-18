@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
 # The gate, from the root of the repository: test_lint, by default the lint
-# beside this file; then, where the document roots hold a *.md and a template is
-# found or a sidecar there names one, every document rendered as an unstamped
-# draft and discarded; then pytest on test_dir, where it exists. So a repository
-# whose template goes missing fails, while a docs/ never rendered, with neither,
-# is left alone. Named tests skip the lint and the render.
+# beside this file; then, where DOCX_ROOTS names a root, every document rendered
+# as an unstamped draft and discarded, so a root that is missing, a run finding
+# no document and a document that fails to render each fail the gate; then
+# pytest on test_dir, where set, a folder that is missing failing the gate.
+# Named tests skip the lint and the render.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -13,49 +13,27 @@ dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 # shellcheck source=SCRIPTDIR/../lib/shell-common/runner/core
 source "$dir/lib/shell-common/runner/core"
 
-# Prints yes where the gate renders the documents, as above.
-render_wanted() (
-    local -a md=() sidecars=() templates
-    local root file
-
-    shopt -s nullglob
-    shopt -u failglob
-    # shellcheck disable=SC2086 # Split and globbed, as make passes patterns.
-    for root in $DOCX_ROOTS; do
-        md+=("$root"/*.md "$root"/*/*.md)
-        sidecars+=("$root"/*.yml)
-        # A translation's, as its folder may hold other YAML.
-        for file in "$root"/*/*.md; do
-            [ ! -e "${file%.md}.yml" ] || sidecars+=("${file%.md}.yml")
-        done
-    done
-    if [ ${#md[@]} -gt 0 ]; then
-        collect templates --may-be-empty docx_templates
-        if [ ${#templates[@]} -gt 0 ] || { [ ${#sidecars[@]} -gt 0 ] &&
-            [ -n "$(yq 'select(has("template")) | filename' "${sidecars[@]}")" ]; }; then
-            echo yes
-        fi
-    fi
-)
-
 # shellcheck disable=SC2154 # Set by bin/settings, which runner/core sources.
-if [ $# -gt 0 ] && [ ! -d "$test_dir" ]; then
-    echo "$prog: $test_dir is not a folder, so there are no tests to name" >&2
+if [ -n "$test_dir" ] && [ ! -d "$test_dir" ]; then
+    echo "$prog: test_dir is $test_dir, which is not a folder" >&2
+    exit 1
+fi
+if [ $# -gt 0 ] && [ -z "$test_dir" ]; then
+    echo "$prog: test_dir is empty, so there are no tests to name" >&2
     exit 1
 fi
 
 if [ $# -eq 0 ]; then
     test_lint
-    # Assigned first, so a failure stops the run rather than reads as no.
-    render=$(render_wanted)
-    if [ -n "$render" ]; then
+    # DOCX_ROOTS unset stops the run.
+    if [ -n "$DOCX_ROOTS" ]; then
         echo "$prog: rendering the documents as drafts" >&2
         check build-docx "$(dirname "$0")/build-docx" --version '' --date '' \
             >/dev/null
     fi
 fi
 
-if [ -d "$test_dir" ]; then
+if [ -n "$test_dir" ]; then
     echo "$prog: running pytest" >&2
     # The fixed options first, so one in pytest_args wins.
     # shellcheck disable=SC2154 # Set by bin/settings, sourced by runner/core.

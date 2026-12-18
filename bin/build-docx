@@ -110,6 +110,10 @@ done
 # DOCX_ROOTS unset stops the run.
 # shellcheck disable=SC2206 # Split and globbed, as make reads its words.
 roots=($DOCX_ROOTS)
+if [ ${#roots[@]} -eq 0 ]; then
+    echo "$prog: DOCX_ROOTS names no document root" >&2
+    exit 1
+fi
 for root in "${roots[@]}"; do
     args+=(--root "$root")
 done

@@ -238,9 +238,13 @@ def listed_names(text):
 def problems(directory):
     """What keeps DIRECTORY from matching its SHA256SUMS.
 
-    That is each line sha256sum -c fails, or its error where it names no line, and each
-    file the list leaves out.
+    That is a directory that is missing or holds no SHA256SUMS, else each line sha256sum
+    -c fails, or its error where it names no line, and each file the list leaves out.
     """
+    if not directory.is_dir():
+        return ["no such directory"]
+    if not (directory / SUMS).is_file():
+        return [f"no {SUMS}"]
     check = subprocess.run(
         ["sha256sum", "--check", "--quiet", "--strict", SUMS],
         cwd=directory,

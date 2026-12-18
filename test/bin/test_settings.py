@@ -87,7 +87,10 @@ class Repository(consumer.ConsumerTestCase):
 
 class SetsTest(Repository):
     def test_each_search_finds_the_files_of_its_kind(self):
-        self.named(*FOUND_SETS)
+        self.named(
+            *FOUND_SETS,
+            text=consumer.READ_BY_RUNNERS + "palette=src/palette/palette.yml\n",
+        )
         self.tree(TREE)
         (self.root / "link.sh").symlink_to("a.sh")
         self.write("lib/x/a.sh", "")
@@ -164,6 +167,7 @@ class SetsTest(Repository):
 
 class TemplatesTest(Repository):
     def test_each_template_found(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write(
             ".gitmodules",
             """
@@ -197,10 +201,32 @@ class TemplatesTest(Repository):
             ["out/House.dotx"],
         )
 
-    def test_none_where_no_source_matches(self):
-        self.assertEqual(self.printed("docx_templates"), [])
+    def test_none_but_the_submodules_where_no_source_is_named(self):
+        self.write(
+            ".gitmodules",
+            """
+            [submodule "house"]
+            \tpath = lib/house
+            \turl = https://example.com/house.git
+            """,
+        )
+        self.tree({"src/House.dotx.yml": "", "lib/house/src/Base.dotx.yml": ""})
+        self.assertEqual(self.printed("docx_templates"), ["lib/house/dist/Base.dotx"])
+
+    def test_refuses_a_word_matching_nothing(self):
+        self.write("src/House.dotx.yml", "")
+        result = self.run_command(
+            "bash",
+            "-c",
+            consumer.PROBE + "collect out --may-be-empty template_sources",
+            "lib/design-tools/bin/x",
+            DOTX_SOURCES="src/*.dotx.yml templates/*.dotx.yml",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no match: templates/*.dotx.yml", result.stderr)
 
     def test_refuses_a_pandoc_that_is_not_a_boolean(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/House.dotx.yml", "pandoc: no\n")
         result = self.run_command(
             "bash", "-c", consumer.PROBE + "docx_templates", "lib/design-tools/bin/x"

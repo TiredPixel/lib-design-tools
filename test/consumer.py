@@ -2,7 +2,7 @@
 
 Its lib/design-tools links to this checkout, and each runner runs as
 lib/design-tools/bin/RUNNER, as make runs it, with the settings make passes in set to
-common.mk's defaults.
+common.mk's defaults, which a test changes in self.make, as the Makefile would.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from child import WAIT_S
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # common.mk's defaults for the settings the image reads.
-MAKE_ENV = {"DOCX_ROOTS": "docs", "DOTX_OUT": "dist", "DOTX_SOURCES": "src/*.dotx.yml"}
+MAKE_ENV = {"DOCX_ROOTS": "", "DOTX_OUT": "dist", "DOTX_SOURCES": "", "FONTS_DIR": ""}
 
 SETTINGS_HEAD = "# shellcheck shell=bash\n"
 # What precedes each assignment bin/settings makes for the runners alone.
@@ -51,6 +51,7 @@ class ConsumerTestCase(temp_tree.TempTreeTestCase):
         super().setUp()
         (self.root / "lib").mkdir()
         (self.root / "lib" / "design-tools").symlink_to(ROOT)
+        self.make = dict(MAKE_ENV)
 
     def write(self, name: str, content: str | bytes) -> pathlib.Path:
         """Write NAME, its text dedented."""
@@ -94,13 +95,13 @@ class ConsumerTestCase(temp_tree.TempTreeTestCase):
     def run_command(
         self, *command: str, **env: str | None
     ) -> subprocess.CompletedProcess[str]:
-        """COMMAND, run from the root with make's settings and ENV, a None unsetting.
+        """COMMAND, run from the root with self.make and ENV, a None unsetting.
 
         Without the caller's PYTEST_ADDOPTS, so a nested pytest reads only the options
         the runner gives it, and with two workers, so its -n auto starts few.
         """
         environ = {k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}
-        environ |= {"PYTEST_XDIST_AUTO_NUM_WORKERS": "2", **MAKE_ENV}
+        environ |= {"PYTEST_XDIST_AUTO_NUM_WORKERS": "2", **self.make}
         for name, value in env.items():
             if value is None:
                 environ.pop(name, None)

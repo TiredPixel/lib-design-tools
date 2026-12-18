@@ -17,10 +17,12 @@ dt_lib := $(DESIGN_TOOLS)/lib/shell-common
 dt_own := build format preview dev dev-push docx dotx upgrade-fonts
 $(foreach t,$(OWN_TARGETS),$(if $(filter $(t),$(dt_own)),,$(error OWN_TARGETS: common.mk has no target $(t) a repository may replace)))
 
-# Read in the image too.
-export DOCX_ROOTS ?= docs
+# Read in the image too. The document roots, template sources and fonts folder
+# are none until the repository names them.
+export DOCX_ROOTS ?=
 export DOTX_OUT ?= dist
-export DOTX_SOURCES ?= src/*.dotx.yml
+export DOTX_SOURCES ?=
+export FONTS_DIR ?=
 # Read by Compose.
 export DOCKERFILE ?= $(DESIGN_TOOLS)/Dockerfile
 DOCX_OUT ?= dist
@@ -28,16 +30,16 @@ DOCX_OUT ?= dist
 # does.
 dt_submodules := $(shell git config -f .gitmodules --get-regexp '\.path$$' | sed 's/^.* //')
 UPGRADE_PIN_ARGS ?= $(wildcard .github/workflows/*.yml .github/workflows/*.yaml)
-# Run in order between upgrade-pre and upgrade-post; dotx last, since it reads
-# the fonts upgrade-fonts moves.
-UPGRADE_STEPS ?= $(if $(wildcard src/fonts/families.toml),upgrade-fonts) $(if $(wildcard $(DOTX_SOURCES)),dotx)
+# Run in order between upgrade-pre and upgrade-post, each where its setting is
+# made; dotx last, since it reads the fonts upgrade-fonts moves.
+UPGRADE_STEPS ?= $(if $(FONTS_DIR),upgrade-fonts) $(if $(DOTX_SOURCES),dotx)
 # Those checked out, which a .git file marks, since upgrade-pre initialises each
 # it lists.
 UPGRADE_SUBMODULES ?= $(foreach p,$(dt_submodules),$(if $(wildcard $(p)/.git),$(p)))
 
 # For a target of the repository's own: the settings the image reads. Each
 # service's mounts are the repository's mounts.yml's.
-design_env = -e DOCX_ROOTS -e DOTX_OUT -e DOTX_SOURCES
+design_env = -e DOCX_ROOTS -e DOTX_OUT -e DOTX_SOURCES -e FONTS_DIR
 # Stops a recipe reading documents where the repository still sets
 # DOCX_RUN_ARGS, which nothing passes now; read as the recipe runs, after the
 # repository's own settings.
@@ -110,8 +112,9 @@ endif
 # Adds what it writes, since upgrade-commit commits only tracked files.
 ifeq ($(filter upgrade-fonts,$(OWN_TARGETS)),)
 upgrade-fonts:
-	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts
-	git add -A -- src/fonts
+	[ -n '$(FONTS_DIR)' ] || { echo 'upgrade-fonts: FONTS_DIR names no fonts folder' >&2; exit 1; }
+	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade '$(FONTS_DIR)'
+	git add -A -- '$(FONTS_DIR)'
 .PHONY: upgrade-fonts
 endif
 

@@ -131,6 +131,7 @@ class DesignPassTest(Repository):
         self.assertPasses(self.run_bin("lint"))
 
     def test_palette(self):
+        self.settings(consumer.READ_BY_RUNNERS + "palette=src/palette/palette.yml\n")
         self.write("src/palette/palette.yml", '---\na: "#000000"\n')
         self.assertPasses(self.run_bin("format"))
         self.assertIn(
@@ -155,11 +156,19 @@ class DesignPassTest(Repository):
         )
         self.assertPasses(self.run_bin("lint"))
 
-    def test_no_palette(self):
-        self.settings("palette=''\n")
+    def test_no_palette_unless_named(self):
         self.write("src/palette/palette.yml", '---\na: "#000000"\n')
         self.assertPasses(self.run_bin("format"))
         self.assertFalse((self.root / "src/palette/palette.css").exists())
+        self.assertNotIn("palette-generate", self.run_bin("lint").stderr)
+
+    def test_a_named_palette_that_is_missing_fails(self):
+        self.settings(consumer.READ_BY_RUNNERS + "palette=design/colours.yml\n")
+        for runner in ("lint", "format"):
+            with self.subTest(runner):
+                result = self.run_bin(runner)
+                self.assertFails(result, "'design/colours.yml'")
+                self.assertRegex(result.stderr, r"failed: (.* )?palette-generate\b")
 
     def test_xml_is_checked_and_never_rewritten(self):
         self.named("xml")
@@ -210,6 +219,7 @@ class DesignPassTest(Repository):
         )
 
     def test_each_template_source_is_checked(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/House.dotx.yml", "design-system: design\ncheck-fonts: f\n")
         self.write("src/word__document.xml", "<a/>\n")
         self.write("docs/A.md", "a\n")
@@ -226,7 +236,18 @@ class DesignPassTest(Repository):
         )
         self.assertNotIn("lint: comparing", result.stderr)
 
+    def test_template_sources_go_unchecked_unless_named(self):
+        self.write("src/House.dotx.yml", "design-system: design\n")
+        result = self.run_bin("lint")
+        self.assertPasses(result)
+        self.assertNotIn("House", result.stderr)
+
+    def test_a_template_source_word_matching_nothing_fails(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
+        self.assertFails(self.run_bin("lint"), "no match: src/*.dotx.yml")
+
     def test_a_template_source_turning_glyphs_off(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
         result = self.run_bin("lint", DOTX_OUT="out")
         self.assertFails(result, "ooxml-check: out/House.dotx: No such file")
@@ -234,6 +255,7 @@ class DesignPassTest(Repository):
         self.assertNotIn("checking the glyphs", result.stderr)
 
     def test_a_template_source_turning_fields_off(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/House.dotx.yml", TEMPLATE_SOURCE)
         self.write("design/tokens.css", ":root {\n}\n")
         self.write("src/word/docProps__core.xml", CORE.format(date="2026-01-02"))
@@ -252,6 +274,7 @@ class DesignPassTest(Repository):
         self.assertNotIn(message, self.run_bin("lint").stderr)
 
     def test_a_built_template_is_what_its_source_builds(self):
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/House.dotx.yml", TEMPLATE_SOURCE)
         self.write("design/tokens.css", ":root {\n}\n")
         self.write("src/word/docProps__core.xml", CORE.format(date="2026-01-02"))
@@ -308,13 +331,15 @@ class DesignPassTest(Repository):
         )
         self.assertNotIn("Older", result.stderr)
         self.assertRegex(result.stderr, r"lint: failed: (.* )?dotx-stale\b")
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         self.write("src/Old.dotx.yml", "design-system: design\n")
         result = self.run_bin("lint")
         self.assertNotIn("no template source builds", result.stderr)
         self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx-stale\b")
 
     def test_page_glyphs(self):
-        self.named("glyph")
+        self.named("glyph", text="summed_fonts() { :; }\n")
+        self.make["FONTS_DIR"] = "src/fonts"
         self.write("src/A.prompt.md", "é\n")
         self.write("src/fonts/A.ttf", face("é"))
         result = self.run_bin("lint")
@@ -330,6 +355,7 @@ class DesignPassTest(Repository):
 
     def test_page_glyphs_against_each_template_source_fonts(self):
         self.named("glyph")
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
         for name, source in (
             ("House", "check-fonts: f"),
             ("Letter", "fonts: f"),
@@ -354,8 +380,9 @@ class DesignPassTest(Repository):
                     result.stderr,
                 )
 
-    def test_page_glyphs_against_src_fonts_before_template_sources(self):
-        self.named("glyph")
+    def test_page_glyphs_against_fonts_dir_before_template_sources(self):
+        self.named("glyph", text="summed_fonts() { :; }\n")
+        self.make |= {"DOTX_SOURCES": "src/*.dotx.yml", "FONTS_DIR": "src/fonts"}
         self.write("src/House.dotx.yml", "design-system: design\nglyphs: false\n")
         self.write("src/A.prompt.md", "é\n")
         self.write("src/fonts/A.ttf", face("éÉ"))
@@ -365,14 +392,17 @@ class DesignPassTest(Repository):
         )
         self.assertNotIn("against design", result.stderr)
 
-    def test_page_glyphs_with_no_fonts_go_unchecked(self):
+    def test_page_glyphs_with_no_fonts_fail(self):
         self.named("glyph")
         self.write("src/A.prompt.md", "é\n")
+        self.write("src/fonts/A.ttf", face("éÉ"))
         result = self.run_bin("lint")
-        self.assertPasses(result)
-        self.assertIn(
-            "lint: no fonts to check the glyphs of 1 file(s) against", result.stderr
+        self.assertFails(
+            result,
+            "lint: no fonts folder to check the glyphs of 1 file(s) against; set "
+            "FONTS_DIR\n",
         )
+        self.assertRegex(result.stderr, r"lint: failed: (.* )?glyph-check\b")
 
     def fonts(self, folder):
         """FOLDER, holding a font listed in its SHA256SUMS."""
@@ -381,6 +411,7 @@ class DesignPassTest(Repository):
         self.write(f"{folder}/SHA256SUMS", font_sums.sums({"A-Regular.ttf": content}))
 
     def test_fonts_against_their_sums(self):
+        self.make["FONTS_DIR"] = "src/fonts"
         self.fonts("src/fonts")
         result = self.run_bin("lint")
         self.assertPasses(result)
@@ -391,14 +422,25 @@ class DesignPassTest(Repository):
             "fonts-check: src/fonts: A-Bold.ttf: not in SHA256SUMS",
         )
 
-    def test_fonts_with_no_sums_go_unchecked(self):
-        self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00regular")
+    def test_fonts_go_unchecked_unless_named(self):
+        self.fonts("src/fonts")
+        self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00edited")
         result = self.run_bin("lint")
         self.assertPasses(result)
         self.assertNotIn("SHA256SUMS", result.stderr)
 
+    def test_named_fonts_missing_or_with_no_sums_fail(self):
+        self.make["FONTS_DIR"] = "src/fonts"
+        self.assertFails(
+            self.run_bin("lint"), "fonts-check: src/fonts: no such directory\n"
+        )
+        self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00regular")
+        self.assertFails(
+            self.run_bin("lint"), "fonts-check: src/fonts: no SHA256SUMS\n"
+        )
+
     def test_moved_fonts_against_their_sums(self):
-        self.settings("summed_fonts() { printf '%s\\0' assets/fonts; }\n")
+        self.make["FONTS_DIR"] = "assets/fonts"
         self.fonts("assets/fonts")
         self.write("assets/fonts/A-Regular.ttf", b"\x00\x01\x00\x00edited")
         self.assertFails(
@@ -407,6 +449,7 @@ class DesignPassTest(Repository):
 
     def test_fonts_left_unchecked(self):
         self.settings("summed_fonts() { :; }\n")
+        self.make["FONTS_DIR"] = "src/fonts"
         self.fonts("src/fonts")
         self.write("src/fonts/A-Regular.ttf", b"\x00\x01\x00\x00edited")
         self.assertPasses(self.run_bin("lint"))
@@ -439,7 +482,7 @@ class GateTest(Repository):
                     self.assertTrue(design_render and helper.OK)
             """,
         )
-        self.named("references")
+        self.named("references", text=consumer.READ_BY_RUNNERS + "test_dir=test\n")
         self.write("test/helper.py", "OK = True\n")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         result = self.run_bin("test", "test/test_a.py")
@@ -450,7 +493,7 @@ class GateTest(Repository):
         self.write(
             "test/test_a.py", PASSING_TEST.replace("pass", 'open("ran", "x").close()')
         )
-        self.named("references")
+        self.named("references", text=consumer.READ_BY_RUNNERS + "test_dir=test\n")
         self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
         self.assertFails(self.run_bin("test"), "gone.css")
         self.assertFalse((self.root / "ran").exists())
@@ -465,11 +508,13 @@ class GateTest(Repository):
 
     def test_a_document_failing_to_render_fails_the_gate(self):
         self.settings("docx_templates() { printf '%s\\0' T.dotx; }\n")
+        self.make["DOCX_ROOTS"] = "docs"
         self.write("docs/A.md", "# A\n")
         self.write("docs/A.yml", "---\nlang: en\n")
         self.assertFails(self.run_bin("test"), "docx-render: docs/A.yml: no title")
 
     def test_a_failing_test_fails_the_gate(self):
+        self.settings(consumer.READ_BY_RUNNERS + "test_dir=test\n")
         self.write("test/test_a.py", PASSING_TEST.replace("pass", 'self.fail("x")'))
         self.assertFails(self.run_bin("test", "test/test_a.py"), "1 failed")
 
@@ -480,46 +525,63 @@ class GateTest(Repository):
                 "import unittest", "import unittest\nimport warnings"
             ).replace("pass", 'warnings.warn("w", UserWarning)'),
         )
+        self.settings(consumer.READ_BY_RUNNERS + "test_dir=test\n")
         self.assertFails(self.run_bin("test", "test/test_a.py"), "1 failed")
-        self.settings("pytest_args+=(-W 'ignore::UserWarning')\n")
+        self.settings("test_dir=test\npytest_args+=(-W 'ignore::UserWarning')\n")
         self.assertPasses(self.run_bin("test", "test/test_a.py"))
 
-    def test_a_moved_test_dir(self):
+    def test_a_test_dir(self):
         self.settings(consumer.READ_BY_RUNNERS + "test_dir=tests\n")
         self.write("tests/test_a.py", PASSING_TEST)
         result = self.run_bin("test")
         self.assertPasses(result)
         self.assertIn("1 passed", result.stdout)
 
+    def test_no_tests_unless_test_dir_names_them(self):
+        self.write("test/test_a.py", PASSING_TEST.replace("pass", 'self.fail("x")'))
+        result = self.run_bin("test")
+        self.assertPasses(result)
+        self.assertNotIn("pytest", result.stderr)
+
+    def test_a_test_dir_that_is_missing_fails(self):
+        self.settings(consumer.READ_BY_RUNNERS + "test_dir=tests\n")
+        self.write("test/test_a.py", PASSING_TEST)
+        for args in ((), ("tests/test_a.py",)):
+            with self.subTest(args):
+                self.assertFails(
+                    self.run_bin("test", *args),
+                    "test: test_dir is tests, which is not a folder",
+                )
+
     def test_naming_tests_without_a_test_dir_fails(self):
-        self.write("tests/test_a.py", PASSING_TEST)
+        self.write("test/test_a.py", PASSING_TEST)
         self.assertFails(
-            self.run_bin("test", "tests/test_a.py"),
-            "test: test is not a folder, so there are no tests to name",
+            self.run_bin("test", "test/test_a.py"),
+            "test: test_dir is empty, so there are no tests to name",
         )
 
-    def test_documents_naming_a_template_are_rendered(self):
+    def test_documents_are_rendered_where_docx_roots_names_them(self):
+        self.make["DOCX_ROOTS"] = "docs"
+        self.write("docs/A.md", "# A\n")
+        self.write("docs/A.yml", "---\ntitle: A\nlang: en\n")
+        result = self.run_bin("test")
+        self.assertFails(
+            result, "docx-render: docs/A.yml: no template to render against"
+        )
+        self.assertIn("test: rendering the documents as drafts", result.stderr)
+        self.assertRegex(result.stderr, r"test: failed: (.* )?build-docx\b")
+
+    def test_a_root_that_is_missing_or_holds_no_document_fails(self):
+        self.make["DOCX_ROOTS"] = "docs"
+        self.assertFails(self.run_bin("test"), "docx-render: docs: no such directory\n")
+        self.write("docs/README.txt", "a\n")
+        self.assertFails(
+            self.run_bin("test"), "docx-render: no documents under: docs\n"
+        )
+
+    def test_documents_are_left_alone_unless_named(self):
         self.write("docs/A.md", "# A\n")
         self.write("docs/A.yml", "---\ntemplate: House\ntitle: A\n")
-        self.assertFails(self.run_bin("test"), "test: failed: build-docx")
-
-    def test_documents_are_rendered_where_a_template_is_found(self):
-        self.settings("docx_templates() { printf '%s\\0' lib/house/out/House.dotx; }\n")
-        self.write("docs/A.md", "# A\n")
-        result = self.run_bin("test")
-        self.assertFails(result, "test: failed: build-docx")
-        self.assertIn("test: rendering the documents as drafts", result.stderr)
-
-    def test_documents_whose_translation_names_a_template_are_rendered(self):
-        self.write("docs/A.md", "# A\n")
-        self.write("docs/A.yml", "---\ntitle: A\n")
-        self.write("docs/A/cs.md", "# A\n")
-        self.write("docs/A/cs.yml", "---\ntemplate: House\ntitle: A\n")
-        self.assertFails(self.run_bin("test"), "test: failed: build-docx")
-
-    def test_documents_with_no_template_are_left_alone(self):
-        self.write("docs/A.md", "# A\n")
-        self.write("docs/A.yml", "---\ntitle: A\n")
         result = self.run_bin("test")
         self.assertPasses(result)
         self.assertNotIn("rendering", result.stderr)

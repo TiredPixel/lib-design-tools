@@ -2,7 +2,7 @@
 
 It runs as lib/design-tools/bin/build-docx from the root of a fabricated repository
 whose lib/design-tools links to this one and whose bin/settings sets docx_templates and
-docx_render_args, with common.mk's defaults in the environment.
+docx_render_args, with common.mk's defaults in the environment and DOCX_ROOTS docs.
 """
 
 import io
@@ -121,12 +121,13 @@ class Repository(consumer.ConsumerTestCase):
     def setUp(self):
         super().setUp()
         self.settings(SETTINGS + "docx_render_args=()\n")
+        self.make["DOCX_ROOTS"] = "docs"
 
     def build(self, *args, **env):
         return subprocess.run(
             ["lib/design-tools/bin/build-docx", *args],
             cwd=self.root,
-            env={**os.environ, **consumer.MAKE_ENV, **env},
+            env={**os.environ, **self.make, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -176,7 +177,7 @@ class RunnerTest(Repository):
         )
 
     def test_refuses_a_run_with_no_docx_roots(self):
-        env = {**os.environ, **consumer.MAKE_ENV}
+        env = {**os.environ, **self.make}
         del env["DOCX_ROOTS"]
         result = subprocess.run(
             ["lib/design-tools/bin/build-docx", *VERSION],
@@ -189,6 +190,13 @@ class RunnerTest(Repository):
         )
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(b"DOCX_ROOTS: unbound variable", result.stderr)
+
+    def test_refuses_a_run_with_no_root(self):
+        result = self.build(*VERSION, DOCX_ROOTS="")
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (1, b"", b"build-docx: DOCX_ROOTS names no document root\n"),
+        )
 
     def test_hands_on_each_root_globbed_in_order(self):
         """Each empty, so docx-render names them all as it refuses to render none."""
