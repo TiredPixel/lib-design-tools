@@ -49,9 +49,9 @@ class ReferencesTestCase(temp_tree.TempTreeTestCase):
 class ClassifyTest(unittest.TestCase):
     def test_kinds(self) -> None:
         cases = {
-            "  ": ("ignore", ""),
-            "#top": ("ignore", ""),
-            "?q=1": ("ignore", ""),
+            "  ": ("same", ""),
+            "#top": ("same", ""),
+            "?q=1": ("same", ""),
             "TEL:123": ("ignore", ""),
             "https://cdn/x.js": ("external", ""),
             "//cdn/x.js": ("external", ""),
@@ -301,6 +301,47 @@ class HtmlTest(ReferencesTestCase):
         self.assertEqual(
             self.html_problems(markup, "--no-external", "--require-integrity"),
             self.html_problems(markup, "--no-external"),
+        )
+
+
+class FragmentTest(ReferencesTestCase):
+    def test_a_fragment_names_an_element_of_its_target(self) -> None:
+        self.write(
+            "site/other.html",
+            '<h2 id="a">a</h2><a name="b"></a><p name="c"></p><p id="é"></p>',
+        )
+        self.write("site/dir/index.html", '<p id="d"></p>')
+        self.write("site/img/s.svg", '<svg><symbol id="e"/></svg>')
+        markup = (
+            '<h1 id="here">h</h1><a href="#here">1</a><a href="#later">2</a>\n'
+            '<a href="#gone">3</a><a href="#">4</a><a href="#TOP">5</a>'
+            '<a href="#:~:text=x">6</a>\n'
+            '<a href="other.html#a">7</a><a href="other.html#b">8</a>'
+            '<a href="/site/other.html?q#%C3%A9">9</a>\n'
+            '<a href="other.html#c">10</a><a href="dir/#d">11</a>'
+            '<a href="dir/#x">12</a>\n'
+            '<svg><use href="img/s.svg#e"/><use href="img/s.svg#top"/></svg>\n'
+            '<img src="img/x.png#gone"><link rel="stylesheet" href="a.css#gone">\n'
+            '<p style="clip-path: url(#gone-clip)" id="later"></p>\n'
+        )
+        self.assertEqual(
+            self.html_problems(markup),
+            [
+                (2, "#gone names no element"),
+                (4, "other.html#c names no element"),
+                (4, "dir/#x names no element"),
+                (5, "img/s.svg#top names no element"),
+                (7, "#gone-clip names no element"),
+            ],
+        )
+
+    def test_a_lone_fragment_in_a_stylesheet_is_not_checked(self) -> None:
+        self.write("site/img/s.svg", '<svg><mask id="m"/></svg>')
+        self.assertEqual(
+            self.css_problems(
+                ".a { mask: url(#gone) }\n.b { mask: url(img/s.svg#gone) }\n"
+            ),
+            [(2, "img/s.svg#gone names no element")],
         )
 
 

@@ -124,6 +124,11 @@ class DescribeErrorTest(unittest.TestCase):
                 "status": 404,
                 "url": "u",
             },
+            "Content Security Policy script-src-elem refused inline": {
+                "kind": "csp",
+                "directive": "script-src-elem",
+                "url": "inline",
+            },
             "not checked: m": {"kind": "unsupported", "message": "m"},
             "uncaught error: m (at a.js:3)": {
                 "kind": "error",
@@ -236,6 +241,42 @@ class ServeTest(FakeChromiumTestCase):
                         self.assert_not_found(base_url + path, method)
             self.assertEqual(self.fetch(base_url + "alias.css")[0], b"a {}")
             self.assertEqual(self.fetch(base_url + "pages/")[0], b"a {}")
+
+
+class MissingIconsTest(temp_tree.TempTreeTestCase):
+    def test_each_icon_on_the_server_is_requested(self) -> None:
+        self.write("icons/a.ico", "")
+        self.write(".hidden.ico", "")
+        self.write("icons/é a.ico", "")
+        dom = (
+            '<html><head><link rel="Shortcut ICON" href=" ../icons/a.ico ">'
+            '<link rel="icon" href="gone.ico"><link rel="icon" href="é b.ico">'
+            '<link rel="icon" href="..\\icons\\é a.ico">'
+            '<link rel="apple-touch-icon" href="x.png">'
+            '<link rel="icon" href="https://cdn.example/x.ico">'
+            '<link rel="icon" href="data:,"><link rel="icon" href="/.hidden.ico">'
+            "</head></html>"
+        )
+        with design_render.serve(self.root) as base_url:
+            self.assertEqual(
+                design_render.missing_icons(dom, base_url + "pages/p.html", base_url),
+                [
+                    f"failed to load icon {base_url}pages/gone.ico (HTTP 404)",
+                    f"failed to load icon {base_url}pages/%C3%A9%20b.ico (HTTP 404)",
+                    f"failed to load icon {base_url}.hidden.ico (HTTP 404)",
+                ],
+            )
+
+    def test_an_icon_resolves_against_the_first_base(self) -> None:
+        self.write("icons/a.ico", "")
+        dom = (
+            '<html><head><base target="_top"><base href="/icons/">'
+            '<base href="/pages/"><link rel="icon" href="a.ico"></head></html>'
+        )
+        with design_render.serve(self.root) as base_url:
+            self.assertEqual(
+                design_render.missing_icons(dom, base_url + "p.html", base_url), []
+            )
 
 
 class ServedPathTest(temp_tree.TempTreeTestCase):
@@ -475,13 +516,40 @@ class RealChromiumTest(temp_tree.TempTreeTestCase):
         )
         self.assertEqual(result.errors, [])
 
-    def test_failed_fetch_is_left_to_the_script(self) -> None:
+    def test_fetch_and_xhr_answered_with_an_error_status(self) -> None:
         result = self.render(
-            "<script>fetch('missing.json').then(function (r) {"
-            " document.body.dataset.status = r.status; });</script>"
+            "<script>fetch('missing.json');"
+            " var request = new XMLHttpRequest();"
+            " request.open('GET', 'missing.txt'); request.send();"
+            " navigator.sendBeacon('missing.beacon');</script>"
         )
-        self.assertEqual(result.errors, [])
-        self.assertIn('data-status="404"', result.dom)
+        self.assertEqual(
+            sorted(
+                (
+                    entry["kind"],
+                    entry["initiator"],
+                    entry["status"],
+                    entry["url"].rsplit("/", 1)[1],
+                )
+                for entry in result.errors
+            ),
+            [
+                ("response", "fetch", 404, "missing.json"),
+                ("response", "xmlhttprequest", 404, "missing.txt"),
+            ],
+        )
+
+    def test_content_security_policy_refusals(self) -> None:
+        result = self.render(
+            "<script>document.body.dataset.ran = 'yes';</script>",
+            head='<meta http-equiv="Content-Security-Policy"'
+            " content=\"script-src 'self'\">",
+        )
+        self.assertEqual(
+            result.errors,
+            [{"kind": "csp", "directive": "script-src-elem", "url": "inline"}],
+        )
+        self.assertNotIn("data-ran", result.dom)
 
     def test_missing_icons_are_not_reported(self) -> None:
         for head in ("", '<link rel="shortcut icon" href="i.ico">'):

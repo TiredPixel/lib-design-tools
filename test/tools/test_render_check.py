@@ -75,6 +75,28 @@ class RenderCheckTest(FakeChromiumTestCase):
             output,
         )
 
+    def test_missing_icon_fails(self) -> None:
+        page = self.write("a.html", "<p>a</p>")
+        self.write("here.ico", "")
+        dom = errors_dom(
+            [], '<link rel="icon" href="here.ico"><link rel="icon" href="gone.ico">'
+        )
+        chromium = self.printing_chromium(dom)
+        status, output = self.run_main(
+            "--root", str(self.root), "--chromium", chromium, str(page)
+        )
+        self.assertEqual(status, 1)
+        self.assertRegex(
+            output,
+            "^"
+            + re.escape(f"render-check: {page}: failed to load icon http://127.0.0.1:")
+            + r"\d+"
+            + re.escape(
+                "/gone.ico (HTTP 404)\nrender-check: checked 1 page(s): 1 problem(s)\n"
+            )
+            + "$",
+        )
+
     def test_marker_ignored_without_option(self) -> None:
         page = self.write("a.html", "<p>a</p>")
         chromium = self.printing_chromium(errors_dom([], '<i class="load-error">'))
