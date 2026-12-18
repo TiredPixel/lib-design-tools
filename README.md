@@ -4,7 +4,7 @@ Tools for a design system, a design built on one, or a repository of documents: 
 
 ## Adding the tools to a repository
 
-The host needs Docker with Compose 2.26 or newer, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 2026-12-11), and Bash 4.4 or newer, for `inherit_errexit` (lib-shell-common's *Adding the Library to a Repository*); `make docx` and `make dotx` also need `tar` and GNU `mv`, `make docx` GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the Library to a Repository* lists for `docker/` and `project/`.
+The host needs Docker with Compose 2.26 or newer, git, GNU make 3.82 or newer, for `.SHELLFLAGS` (GNU make's NEWS, read 11 Dec 2026), and Bash 4.4 or newer, for `inherit_errexit` (lib-shell-common's *Adding the Library to a Repository*); `make docx` and `make dotx` also need `tar` and GNU `mv`, `make docx` GNU `realpath`, and `make upgrade` what lib-shell-common's *Adding the Library to a Repository* lists for `docker/` and `project/`.
 
 ```sh
 git submodule add https://github.com/TiredPixel/lib-design-tools.git lib/design-tools

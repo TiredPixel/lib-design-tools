@@ -44,7 +44,7 @@ CHARACTER_STYLES = (
 
 # A style's base or next style named by its display name rather than its id, as in
 # the FootnoteBlockText of the reference document older pandoc releases carry, such
-# as Debian 13's 3.1.11.1 (packages.debian.org, read 2026-12-02).
+# as Debian 13's 3.1.11.1 (packages.debian.org, read 2 Dec 2026).
 LINK = re.compile(r'(<w:(?:basedOn|next) w:val=")([^"]+)(")')
 STYLE = re.compile(r'w:styleId="([^"]+)"[^>]*>\s*<w:name w:val="([^"]+)"')
 

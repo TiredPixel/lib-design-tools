@@ -196,8 +196,8 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/checkmake /usr/local/bin/checkmake \
         && rm /tmp/checkmake
 
-# dockerfmt publishes no SHA-256 (github.com/reteps/dockerfmt/releases, read
-# 2026-11-20), so the hashes are of the downloads.
+# dockerfmt publishes no SHA-256 (github.com/reteps/dockerfmt/releases, read 20
+# Nov 2026), so the hashes are of the downloads.
 ARG DOCKERFMT_SHA256_AMD64=da0cd8bbb3f1b6cdbe0bc16d4e762ffb2351a69eb259d84a7ddc35bcf156e1f7
 ARG DOCKERFMT_SHA256_ARM64=fb361d10597b998766c72db47c4a70350832860571bb772a8b8cfc780377b7c9
 ARG DOCKERFMT_VERSION=1.0.0
@@ -211,10 +211,10 @@ RUN case $(uname -m) in \
         && rm /tmp/dockerfmt.tar.gz
 
 # check otherwise asks crates.io for a newer release once a day; true alone,
-# since 1 is refused (dotenv-linter's dotenv-cli/src/cli.rs, read 2026-11-20).
+# since 1 is refused (dotenv-linter's dotenv-cli/src/cli.rs, read 20 Nov 2026).
 ENV DOTENV_LINTER_SKIP_UPDATES=true
 # dotenv-linter publishes no SHA-256
-# (github.com/dotenv-linter/dotenv-linter/releases, read 2026-11-20), so the
+# (github.com/dotenv-linter/dotenv-linter/releases, read 20 Nov 2026), so the
 # hashes are of the downloads.
 ARG DOTENV_LINTER_SHA256_AMD64=9e2f1f6eb88a71ac15ef209f78f5a68644db82f132d2677112b4f80ec2bd2127
 ARG DOTENV_LINTER_SHA256_ARM64=c4113aafd35e5f9095b2f757061d07cc8eb5cc0bcd755249877af08b7ffafb9a
@@ -254,10 +254,10 @@ RUN case $(uname -m) in \
 
 # /etc/taplo.toml turns schemas off, which taplo otherwise fetches even under
 # --no-schema (taplo's Configuration File page and
-# crates/taplo-cli/src/commands/lint.rs, read 2026-12-03).
+# crates/taplo-cli/src/commands/lint.rs, read 3 Dec 2026).
 ENV TAPLO_CONFIG=/etc/taplo.toml
-# taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read
-# 2026-11-20), so the hashes are of the downloads.
+# taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read 20 Nov
+# 2026), so the hashes are of the downloads.
 ARG TAPLO_SHA256_AMD64=8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
 ARG TAPLO_SHA256_ARM64=033681d01eec8376c3fd38fa3703c79316f5e14bb013d859943b60a07bccdcc3
 ARG TAPLO_VERSION=0.10.0
@@ -273,7 +273,7 @@ RUN case $(uname -m) in \
         && printf '[schema]\nenabled = false\n' > /etc/taplo.toml
 
 # Debian 13's yq is a Python wrapper around jq, not mikefarah's yq (apt-cache
-# show yq, read 2026-11-20).
+# show yq, read 20 Nov 2026).
 ARG YQ_SHA256_AMD64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
 ARG YQ_SHA256_ARM64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
 ARG YQ_VERSION=4.55.1
@@ -287,7 +287,7 @@ RUN case $(uname -m) in \
         && rm /tmp/yq
 
 # Debian 13's mdformat package carries none of the plugins (apt-cache search
-# mdformat, read 2026-12-12).
+# mdformat, read 12 Dec 2026).
 RUN --network=none \
     --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
     --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \

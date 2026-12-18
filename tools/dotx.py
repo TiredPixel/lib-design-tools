@@ -236,7 +236,7 @@ def token_value(name: str, declared: dict[str, list]) -> list:
 def mix_terms(function) -> tuple[str, list[tuple[list, float | None]]] | None:
     """color-mix()'s colour space and its (colour, percentage) terms, else None.
 
-    As CSS Color 5 (Working Draft of 16 November 2026, read 2026-11-23) has it: the
+    As CSS Color 5 (Working Draft of 16 November 2026, read 23 Nov 2026) has it: the
     space optional, Oklab by default, and one or more terms.
     """
     arguments = comma_separated(function.arguments)
