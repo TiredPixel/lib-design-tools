@@ -43,6 +43,15 @@ class ProblemsTest(temp_tree.TempTreeTestCase):
             design_fonts.problems(self.directory), ["A-Bold.woff2: not in SHA256SUMS"]
         )
 
+    def test_no_directory(self):
+        self.assertEqual(
+            design_fonts.problems(self.directory / "gone"), ["no such directory"]
+        )
+
+    def test_no_list(self):
+        (self.directory / SUMS).unlink()
+        self.assertEqual(design_fonts.problems(self.directory), ["no SHA256SUMS"])
+
     def test_malformed_list(self):
         with (self.directory / SUMS).open("a") as sums:
             sums.write("not a checksum line\n")

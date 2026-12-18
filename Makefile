@@ -1,7 +1,7 @@
 SHELL := bash
 .SHELLFLAGS := -Eeuo pipefail -O inherit_errexit -O failglob -c
 
-UPGRADE_PIN_ARGS = Dockerfile $(wildcard .github/workflows/*.yml) consumer.build.yml
+UPGRADE_PIN_ARGS = Dockerfile $(wildcard .github/workflows/*.yml) consumer.ci.yml
 
 build:
 	lib/shell-common/docker/build-compose --profile test

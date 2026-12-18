@@ -74,6 +74,16 @@ LOGO = (
 SECTION = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>'
 
 
+def field(instruction, result="", separated=True):
+    """A complex field running INSTRUCTION, storing RESULT where SEPARATED."""
+    separator = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' if separated else ""
+    return (
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f"<w:r><w:instrText>{instruction}</w:instrText></w:r>{separator}{result}"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+
+
 def lists(*ids):
     """numbering.xml's abstractNum and num elements for list IDS."""
     return "".join(f'<w:abstractNum w:abstractNumId="{i}"/>' for i in ids) + "".join(
@@ -652,6 +662,158 @@ class BuildTest(Template):
             "<dc:title>Faktura</dc:title>", self.part(variant, "docProps/core.xml")
         )
 
+    def test_fills_the_title_fields(self):
+        self.titled()
+        header = (
+            f"<w:hdr {W}><w:p>"
+            + field(' DOCPROPERTY "Title" ')
+            + field(" docproperty title \\* MERGEFORMAT ", "<w:r><w:t>Old</w:t></w:r>")
+            + field(' DOCPROPERTY "Title" ', "<w:r><w:t>Ol</w:t><w:t/></w:r>")
+            + field(' DOCPROPERTY "Company" ', "<w:r><w:t>Example Ltd</w:t></w:r>")
+            + field(" PAGE ", "<w:r><w:t>1</w:t></w:r>")
+            + '<w:fldSimple w:instr=" DOCPROPERTY Title "/>'
+            + '<w:fldSimple w:instr=" DOCPROPERTY Title "><w:r/></w:fldSimple>'
+            + "</w:p></w:hdr>"
+        )
+        self.write("src/word__header1.xml", header)
+        shown = '<w:t xml:space="preserve">Q&amp;A</w:t>'
+        run = f"<w:r>{shown}</w:r>"
+        self.assertEqual(
+            self.part(self.built(title="Q&A"), "word/header1.xml"),
+            f"<w:hdr {W}><w:p>"
+            + field(' DOCPROPERTY "Title" ', run)
+            + field(" docproperty title \\* MERGEFORMAT ", run)
+            + field(' DOCPROPERTY "Title" ', f"<w:r>{shown}<w:t/></w:r>")
+            + field(' DOCPROPERTY "Company" ', "<w:r><w:t>Example Ltd</w:t></w:r>")
+            + field(" PAGE ", "<w:r><w:t>1</w:t></w:r>")
+            + f'<w:fldSimple w:instr=" DOCPROPERTY Title ">{run}</w:fldSimple>'
+            + f'<w:fldSimple w:instr=" DOCPROPERTY Title "><w:r/>{run}</w:fldSimple>'
+            + "</w:p></w:hdr>",
+        )
+        self.assertEqual(
+            self.part(self.built(), "word/header1.xml"), header, "no title, no change"
+        )
+
+    def test_keeps_a_title_field_already_showing_the_title(self):
+        self.titled()
+        header = (
+            f"<w:hdr {W}><w:p>"
+            + field("DOCPROPERTY Title", "<w:r><w:t>Inv</w:t><w:t>oice</w:t></w:r>")
+            + "</w:p></w:hdr>"
+        )
+        self.write("src/word__header1.xml", header)
+        self.assertEqual(
+            self.part(self.built(title="Invoice"), "word/header1.xml"), header
+        )
+
+    def test_fills_a_title_field_as_its_switches_case_it(self):
+        """Word's \\* switches, whatever their case, case the title a field stores."""
+        self.titled()
+        for switches, text in (
+            ("\\* Upper", "THE ANNUAL REPORT"),
+            ("\\* lower", "the annual report"),
+            ("\\* Caps", "The Annual REPORT"),
+            ("\\* FirstCap", "The annual REPORT"),
+            ("\\* CAPS \\* MERGEFORMAT", "The Annual REPORT"),
+            ("\\* CHARFORMAT", "the annual REPORT"),
+        ):
+            with self.subTest(switches=switches):
+                instruction = f" DOCPROPERTY Title {switches} "
+                old = field(instruction, "<w:r><w:t>Old</w:t></w:r>")
+                header = f"<w:hdr {W}><w:p>{old}</w:p></w:hdr>"
+                self.write("src/word__header1.xml", header)
+                new = field(
+                    instruction, f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+                )
+                built = self.built(title="the annual REPORT")
+                self.assertEqual(
+                    self.part(built, "word/header1.xml"),
+                    f"<w:hdr {W}><w:p>{new}</w:p></w:hdr>",
+                )
+
+    def test_a_title_field_with_an_unsupported_switch(self):
+        self.titled()
+        title = field(" DOCPROPERTY Title \\* Roman ", "<w:r><w:t>Old</w:t></w:r>")
+        self.write("src/word__header1.xml", f"<w:hdr {W}><w:p>{title}</w:p></w:hdr>")
+        self.assertRefused(
+            "word/header1.xml: DOCPROPERTY Title: unsupported switch \\* Roman",
+            title="Invoice",
+        )
+
+    def test_a_title_field_with_no_stored_result(self):
+        """One with no separator, or its separator in its end's run, refused."""
+        self.titled()
+        for fields in (
+            field("DOCPROPERTY Title", separated=False),
+            (
+                '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+                "<w:r><w:instrText>DOCPROPERTY Title</w:instrText></w:r>"
+                '<w:r><w:fldChar w:fldCharType="separate"/>'
+                '<w:fldChar w:fldCharType="end"/></w:r>'
+            ),
+        ):
+            with self.subTest(fields=fields):
+                self.write(
+                    "src/word__header1.xml", f"<w:hdr {W}><w:p>{fields}</w:p></w:hdr>"
+                )
+                self.assertRefused(
+                    "word/header1.xml: a DOCPROPERTY Title field has no stored result "
+                    "to fill, needing a separator in a run before its end's",
+                    title="Invoice",
+                )
+
+    def test_a_property_field_inside_another_fields_result(self):
+        """Refused whatever either names, the inner one's text being the outer's too."""
+        self.titled()
+        old = "<w:r><w:t>Old</w:t></w:r>"
+        title = field("DOCPROPERTY Title", old)
+        simple = f'<w:fldSimple w:instr=" DOCPROPERTY Title ">{old}</w:fldSimple>'
+        for fields, inner, outer in (
+            (field(" DOCPROPERTY  Title ", title), "Title", "DOCPROPERTY Title"),
+            (
+                field("DOCPROPERTY Company \\* MERGEFORMAT", title),
+                "Title",
+                "DOCPROPERTY Company \\* MERGEFORMAT",
+            ),
+            (field("IF 1 = 1 x", title), "Title", "IF 1 = 1 x"),
+            (field("IF 1 = 1 x", simple), "Title", "IF 1 = 1 x"),
+            (f'<w:fldSimple w:instr="PAGE">{title}</w:fldSimple>', "Title", "PAGE"),
+            (
+                field("DOCPROPERTY Title", field("DOCPROPERTY Company", old)),
+                "Company",
+                "DOCPROPERTY Title",
+            ),
+        ):
+            with self.subTest(fields=fields):
+                self.write(
+                    "src/word__header1.xml", f"<w:hdr {W}><w:p>{fields}</w:p></w:hdr>"
+                )
+                self.assertRefused(
+                    f"word/header1.xml: DOCPROPERTY {inner}: unsupported inside the "
+                    f"stored result of {{ {outer} }}",
+                    title="Invoice",
+                )
+
+    def test_fills_a_title_field_inside_another_fields_instruction(self):
+        """Word takes its result as part of that instruction, not of the result."""
+        self.titled()
+        header = (
+            f"<w:hdr {W}><w:p>"
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            '<w:r><w:instrText xml:space="preserve">IF "</w:instrText></w:r>'
+            + field("DOCPROPERTY Title", "<w:r><w:t>Old</w:t></w:r>")
+            + '<w:r><w:instrText xml:space="preserve">" = "" x y</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            "<w:r><w:t>y</w:t></w:r>"
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+            "</w:p></w:hdr>"
+        )
+        self.write("src/word__header1.xml", header)
+        self.assertEqual(
+            self.part(self.built(title="Invoice"), "word/header1.xml"),
+            header.replace("<w:t>Old</w:t>", '<w:t xml:space="preserve">Invoice</w:t>'),
+        )
+
     def test_an_exempt_literal_passes(self):
         self.write(
             "src/word__document.xml",
@@ -1174,6 +1336,7 @@ class SettingsTest(Template):
                 "check-fonts: fonts/check\n"
                 "pandoc: false\n"
                 "glyphs: true\n"
+                "fields: false\n"
             ),
             dotx.Settings(
                 design_system=pathlib.Path("design"),
@@ -1218,6 +1381,7 @@ class SettingsTest(Template):
             (required + "source: [[src]]\n", "source: ['src'] is not text"),
             (required + "pandoc: no\n", "pandoc: no, not one of true, false"),
             (required + "glyphs: 1\n", "glyphs: 1, not one of true, false"),
+            (required + "fields: 1\n", "fields: 1, not one of true, false"),
             (
                 required + "literal: word/document.xml\n",
                 "literal: 'word/document.xml' is not PART=RRGGBB",
@@ -1266,12 +1430,13 @@ class Runner(Template, consumer.ConsumerTestCase):
     def setUp(self):
         super().setUp()
         self.settings("")
+        self.make["DOTX_SOURCES"] = "src/*.dotx.yml"
 
     def run_runner(self, *arguments, data=b"", **env):
         return subprocess.run(
             ["lib/design-tools/bin/build-dotx", *arguments],
             cwd=self.root,
-            env={**os.environ, **consumer.MAKE_ENV, **env},
+            env={**os.environ, **self.make, **env},
             input=data,
             capture_output=True,
             check=False,
@@ -1375,7 +1540,7 @@ class RunnerTest(Runner):
                 )
 
     def test_refuses_a_run_with_no_dotx_sources(self):
-        env = {**os.environ, **consumer.MAKE_ENV}
+        env = {**os.environ, **self.make}
         del env["DOTX_SOURCES"]
         result = subprocess.run(
             ["lib/design-tools/bin/build-dotx"],

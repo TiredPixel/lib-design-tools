@@ -3,16 +3,18 @@
 # TRACK USES actions/upload-artifact@v7
 # TRACK USES docker/login-action@v4
 # A repository taking lib-design-tools copies this file to
-# .github/workflows/build.yml. One rendering no documents drops the Render and
+# .github/workflows/ci.yml. One rendering no documents drops the Render and
 # Upload steps and the upload-artifact TRACK line, which would otherwise match
 # nothing and stop make upgrade. The upload paths follow DOCX_OUT and DOTX_OUT,
-# and the lib/design-tools paths the submodule. The pull_request branches,
-# runner, timeouts, LFS and upload may be edited, and the workflows job dropped,
-# as may the tags trigger and Check tag where tags release nothing. Each job's
-# permissions, persist-credentials: false and the cache job's if: are the
-# token's limits and stay as they are, as do the push branches, the default
-# branch alone, so only it writes the cache later builds take layers from; a job
-# the repository adds sets its own.
+# and the lib/design-tools paths the submodule. The branch Check the library's
+# pin fetches may be edited to match one .gitmodules names for lib/design-tools.
+# The pull_request branches, runner, timeouts, LFS and upload may be edited, and
+# the workflows and lfs jobs dropped, as may the tags trigger and Check tag
+# where tags release nothing; the lfs job serves only where .gitattributes route
+# files to Git LFS. Each job's permissions, persist-credentials: false and the
+# cache job's if: are the token's limits and stay as they are, as do the push
+# branches, the default branch alone, so only it writes the cache later builds
+# take layers from; a job the repository adds sets its own.
 concurrency:
   cancel-in-progress: true
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,7 +22,17 @@ defaults:
   run:
     shell: bash -Eeuo pipefail -O inherit_errexit -O failglob {0}
 jobs:
+  # Waits for cache, so a push to the default branch builds from the layers
+  # cache has just pushed, and runs where cache is skipped, as on a pull request
+  # or a tag; with no status check function, if: would skip it there. Where
+  # cache fails, the run fails on it and build is skipped. A repository may drop
+  # both keys, so build runs beside cache from the layers an earlier push left,
+  # and drops them with the cache job.
   build:
+    if: |-
+      !cancelled() &&
+      (needs.cache.result == 'success' || needs.cache.result == 'skipped')
+    needs: cache
     permissions:
       contents: read
       packages: read
@@ -68,13 +80,9 @@ jobs:
             dist/*.docx
             dist/*.dotx
     timeout-minutes: 15
-  # Only on a person's push to a branch: an app's push would otherwise run its
-  # tree here with packages write, and a tag's dev image is never read. An app's
-  # commit on latest still runs here at a person's next push.
+  # Only on a push to a branch, since a tag's dev image is never read.
   cache:
-    if: |-
-      github.event_name == 'push' && github.ref_type == 'branch' &&
-      github.event.sender.type == 'User'
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     permissions:
       contents: read
       packages: write
@@ -96,6 +104,47 @@ jobs:
         run: |
           make dev-push
     timeout-minutes: 15
+  # Fails where a new commit stores a raw file at a path .gitattributes route to
+  # Git LFS (lib-shell-common's Checking Files Stay in Git LFS). The check reads
+  # pointers alone, so the checkout takes no LFS content.
+  lfs:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: recursive
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        name: Check files stay in Git LFS
+        run: |
+          base=$PR_BASE
+          if [ -z "$base" ]; then
+              workflow=${GITHUB_WORKFLOW_REF%"@$GITHUB_REF"}
+              workflow=${workflow##*/}
+              base=$(gh api -X GET \
+                  "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs" \
+                  -f branch="$GITHUB_REF_NAME" -f event=push -f status=success \
+                  -F per_page=1 --jq '.workflow_runs[0].head_sha // empty')
+              if [ -z "$base" ] ||
+                  ! git rev-parse -q --verify "$base^{commit}" >/dev/null; then
+                  default=$(gh api "repos/$GITHUB_REPOSITORY" \
+                      --jq .default_branch)
+                  if [ "$GITHUB_REF" = "refs/heads/$default" ]; then
+                      base=0000000000000000000000000000000000000000
+                  else
+                      base=origin/$default
+                  fi
+              fi
+          fi
+          lib/design-tools/lib/shell-common/github/lfs-pointers "$base"
+    timeout-minutes: 5
   pins:
     permissions:
       contents: read

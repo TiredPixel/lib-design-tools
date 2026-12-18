@@ -11,15 +11,18 @@ SHELL := bash
 # This file's folder, wherever the submodule sits; Compose reads it.
 export DESIGN_TOOLS := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 dt_lib := $(DESIGN_TOOLS)/lib/shell-common
-# lint and test are not here: CI runs test as the gate, so a check changes in
-# bin/settings and a step goes before either as a prerequisite.
+# lint and test are not here: CI runs test as the gate, so a check, or test's
+# lint through test_lint, changes in bin/settings and a step goes before either
+# as a prerequisite.
 dt_own := build format preview dev dev-push docx dotx upgrade-fonts
 $(foreach t,$(OWN_TARGETS),$(if $(filter $(t),$(dt_own)),,$(error OWN_TARGETS: common.mk has no target $(t) a repository may replace)))
 
-# Read in the image too.
-export DOCX_ROOTS ?= docs
+# Read in the image too. The document roots, template sources and fonts folder
+# are none until the repository names them.
+export DOCX_ROOTS ?=
 export DOTX_OUT ?= dist
-export DOTX_SOURCES ?= src/*.dotx.yml
+export DOTX_SOURCES ?=
+export FONTS_DIR ?=
 # Read by Compose.
 export DOCKERFILE ?= $(DESIGN_TOOLS)/Dockerfile
 DOCX_OUT ?= dist
@@ -27,16 +30,16 @@ DOCX_OUT ?= dist
 # does.
 dt_submodules := $(shell git config -f .gitmodules --get-regexp '\.path$$' | sed 's/^.* //')
 UPGRADE_PIN_ARGS ?= $(wildcard .github/workflows/*.yml .github/workflows/*.yaml)
-# Run in order between upgrade-pre and upgrade-post; dotx last, since it reads
-# the fonts upgrade-fonts moves.
-UPGRADE_STEPS ?= $(if $(wildcard src/fonts/families.toml),upgrade-fonts) $(if $(wildcard $(DOTX_SOURCES)),dotx)
+# Run in order between upgrade-pre and upgrade-post, each where its setting is
+# made; dotx last, since it reads the fonts upgrade-fonts moves.
+UPGRADE_STEPS ?= $(if $(FONTS_DIR),upgrade-fonts) $(if $(DOTX_SOURCES),dotx)
 # Those checked out, which a .git file marks, since upgrade-pre initialises each
 # it lists.
 UPGRADE_SUBMODULES ?= $(foreach p,$(dt_submodules),$(if $(wildcard $(p)/.git),$(p)))
 
 # For a target of the repository's own: the settings the image reads. Each
 # service's mounts are the repository's mounts.yml's.
-design_env = -e DOCX_ROOTS -e DOTX_OUT -e DOTX_SOURCES
+design_env = -e DOCX_ROOTS -e DOTX_OUT -e DOTX_SOURCES -e FONTS_DIR
 # Stops a recipe reading documents where the repository still sets
 # DOCX_RUN_ARGS, which nothing passes now; read as the recipe runs, after the
 # repository's own settings.
@@ -78,12 +81,11 @@ endif
 
 # Read on the host, since the image holds no .git; the commit's date, so one
 # version carries one date; less the -dirty that the documents the last render
-# wrote add, since --check-tree refuses any other change. DOCX_DRAFT stamps
-# nothing and checks nothing. Built first, since run --build writes progress to
-# stdout; through stdout as a tar and a partial file, so a run cut short writes
-# no document.
-dt_commit_version = $(patsubst %-dirty,%,$(shell $(dt_lib)/project/version))
-DOCX_VERSION ?= $(dt_commit_version)
+# wrote add, since --check-tree refuses any other change. A stamped render, of
+# whatever version, needs a clean tree; DOCX_DRAFT stamps nothing and checks
+# nothing. Built first, since run --build writes progress to stdout; through
+# stdout as a tar and a partial file, so a run cut short writes no document.
+DOCX_VERSION ?= $(patsubst %-dirty,%,$(shell $(dt_lib)/project/version))
 DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
 DOCX_DRAFT ?=
 # Where make dotx writes to the same folder, its *.dotx are dotx's; each folder
@@ -92,7 +94,7 @@ dt_where = $(or $(realpath $(1)),$(abspath $(1)))
 dt_keep = $(if $(filter $(call dt_where,$(DOCX_OUT)),$(call dt_where,$(DOTX_OUT))),--keep-dotx)
 ifeq ($(filter docx,$(OWN_TARGETS)),)
 docx:
-	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(dt_commit_version)' ] || $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
+	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
 	mkdir -p tmp && docker compose --profile test build tooling_test
 	$(dt_doc_mounts)docker compose --profile test run --rm -T $(design_env) tooling_test $(DESIGN_TOOLS)/bin/build-docx --version '$(if $(DOCX_DRAFT),,$(DOCX_VERSION))' --date '$(if $(DOCX_DRAFT),,$(DOCX_DATE))' > tmp/docx.partial
 	$(DESIGN_TOOLS)/bin/build-docx --extract '$(DOCX_OUT)' $(dt_keep) < tmp/docx.partial && rm tmp/docx.partial
@@ -110,12 +112,13 @@ endif
 # Adds what it writes, since upgrade-commit commits only tracked files.
 ifeq ($(filter upgrade-fonts,$(OWN_TARGETS)),)
 upgrade-fonts:
-	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade src/fonts
-	git add -A -- src/fonts
+	[ -n '$(FONTS_DIR)' ] || { echo 'upgrade-fonts: FONTS_DIR names no fonts folder' >&2; exit 1; }
+	docker compose --profile test run --rm --build -T -e GH_TOKEN -e GITHUB_TOKEN tooling_upgrade $(DESIGN_TOOLS)/tools/fonts-upgrade '$(FONTS_DIR)'
+	git add -A -- '$(FONTS_DIR)'
 .PHONY: upgrade-fonts
 endif
 
-# lib-shell-common's Upgrading the library; OWN_TARGETS refuses these names.
+# lib-shell-common's Upgrading the Library; OWN_TARGETS refuses these names.
 # Checks the library out on a fresh clone, since make first runs the rule for an
 # included file that is missing. The -c settings refuse to fetch it unencrypted,
 # as the library's own scripts do. Under make -B, which runs it every time, the

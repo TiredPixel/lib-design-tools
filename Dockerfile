@@ -26,18 +26,19 @@
 # TRACK ARG YQ_VERSION github:mikefarah/yq
 # python3-psutil is left out, so xdist's -n auto counts the CPUs the container
 # may use.
-# TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:python3 debian:python3-babel debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
+# TRACK LOCK dev debian:ca-certificates debian:chromium debian:curl debian:diffutils debian:docker-compose debian:expat debian:git debian:jq debian:npm debian:pandoc debian:pyflakes3 debian:python3 debian:python3-babel debian:python3-pytest debian:python3-pytest-subtests debian:python3-pytest-xdist debian:python3-tinycss2 debian:python3-venv debian:python3-yaml debian:shellcheck debian:shfmt debian:yamllint
 # TRACK LOCK js npm:@prettier/plugin-xml npm:prettier npm:semistandard
 # TRACK LOCK mdformat pypi:mdformat pypi:mdformat-footnote pypi:mdformat-frontmatter pypi:mdformat-gfm pypi:mdformat-gfm-alerts
 # TRACK LOCK npm debian:npm
 # TRACK LOCK wheels debian:python3-pip
+# TRACK LOCK zizmor pypi:zizmor
 #===============================================================================
 # The lock alone, so the stages mounting it match whether the context is this
 # repository or one taking it, the folder given by DESIGN_TOOLS.
 FROM scratch AS lock
 
 ARG DESIGN_TOOLS=.
-COPY ${DESIGN_TOOLS}/Dockerfile.lock /
+COPY ${DESIGN_TOOLS}/Dockerfile.lock /Dockerfile.lock
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS wheels-debs
 
@@ -50,7 +51,7 @@ WORKDIR /debs
 # ca-certificates, from the image's own sources over Debian's signed http, so
 # the rest comes over https; nothing installed here reaches the image.
 # hadolint ignore=DL3008
-RUN --mount=type=bind,from=lock,source=/wheels,target=/lock \
+RUN --mount=type=bind,from=lock,source=/Dockerfile.lock/wheels,target=/lock \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -72,7 +73,7 @@ WORKDIR /debs
 # ca-certificates, from the image's own sources over Debian's signed http, so
 # the rest comes over https; nothing installed here reaches the image.
 # hadolint ignore=DL3008
-RUN --mount=type=bind,from=lock,source=/npm,target=/lock \
+RUN --mount=type=bind,from=lock,source=/Dockerfile.lock/npm,target=/lock \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -94,7 +95,7 @@ WORKDIR /debs
 # ca-certificates, from the image's own sources over Debian's signed http, so
 # the rest comes over https; nothing installed here reaches the image.
 # hadolint ignore=DL3008
-RUN --mount=type=bind,from=lock,source=/dev,target=/lock \
+RUN --mount=type=bind,from=lock,source=/Dockerfile.lock/dev,target=/lock \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -113,7 +114,7 @@ ARG TARGETARCH
 
 RUN --network=none \
     --mount=type=bind,from=wheels-debs,source=/debs,target=/debs \
-    --mount=type=bind,from=lock,source=/wheels,target=/lock \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock/wheels,target=/lock \
     sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
         !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
         { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
@@ -121,10 +122,10 @@ RUN --network=none \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         /debs/*.deb
 
-RUN --mount=type=bind,from=lock,target=/lock \
+RUN --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \
     python3 -m pip download --disable-pip-version-check --require-hashes \
     --no-deps --only-binary=:all: -d /wheels \
-    -r /lock/mdformat/requirements.txt
+    -r /lock/mdformat/requirements.txt -r /lock/zizmor/requirements.txt
 #===============================================================================
 FROM docker.io/library/debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 AS npm
 
@@ -134,7 +135,7 @@ ARG TARGETARCH
 
 RUN --network=none \
     --mount=type=bind,from=npm-debs,source=/debs,target=/debs \
-    --mount=type=bind,from=lock,source=/npm,target=/lock \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock/npm,target=/lock \
     sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
         !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
         { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
@@ -144,7 +145,7 @@ RUN --network=none \
 
 # The lock is linked in, since npm ci installs beside it and the mount is
 # read-only.
-RUN --mount=type=bind,from=lock,target=/lock \
+RUN --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \
     mkdir /tmp/js \
     && ln -s /lock/js/package.json /lock/js/package-lock.json /tmp/js/ \
     && npm ci --prefix /tmp/js --cache /npm --ignore-scripts --no-audit \
@@ -158,7 +159,7 @@ ARG TARGETARCH
 
 RUN --network=none \
     --mount=type=bind,from=dev-debs,source=/debs,target=/debs \
-    --mount=type=bind,from=lock,source=/dev,target=/lock \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock/dev,target=/lock \
     sha256sum /debs/*.deb | awk 'NR == FNR { want[$2]; n++; next } \
         !($1 in want) || seen[$1]++ { print "not in the lock: " $2; bad = 1; next } \
         { got++ } END { if (got != n) print n " locked, " got + 0 " here"; exit bad || got != n }' \
@@ -195,8 +196,8 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/checkmake /usr/local/bin/checkmake \
         && rm /tmp/checkmake
 
-# dockerfmt publishes no SHA-256 (github.com/reteps/dockerfmt/releases, read
-# 2026-11-20), so the hashes are of the downloads.
+# dockerfmt publishes no SHA-256 (github.com/reteps/dockerfmt/releases, read 20
+# Nov 2026), so the hashes are of the downloads.
 ARG DOCKERFMT_SHA256_AMD64=da0cd8bbb3f1b6cdbe0bc16d4e762ffb2351a69eb259d84a7ddc35bcf156e1f7
 ARG DOCKERFMT_SHA256_ARM64=fb361d10597b998766c72db47c4a70350832860571bb772a8b8cfc780377b7c9
 ARG DOCKERFMT_VERSION=1.0.0
@@ -210,10 +211,10 @@ RUN case $(uname -m) in \
         && rm /tmp/dockerfmt.tar.gz
 
 # check otherwise asks crates.io for a newer release once a day; true alone,
-# since 1 is refused (dotenv-linter's dotenv-cli/src/cli.rs, read 2026-11-20).
+# since 1 is refused (dotenv-linter's dotenv-cli/src/cli.rs, read 20 Nov 2026).
 ENV DOTENV_LINTER_SKIP_UPDATES=true
 # dotenv-linter publishes no SHA-256
-# (github.com/dotenv-linter/dotenv-linter/releases, read 2026-11-20), so the
+# (github.com/dotenv-linter/dotenv-linter/releases, read 20 Nov 2026), so the
 # hashes are of the downloads.
 ARG DOTENV_LINTER_SHA256_AMD64=9e2f1f6eb88a71ac15ef209f78f5a68644db82f132d2677112b4f80ec2bd2127
 ARG DOTENV_LINTER_SHA256_ARM64=c4113aafd35e5f9095b2f757061d07cc8eb5cc0bcd755249877af08b7ffafb9a
@@ -227,9 +228,9 @@ RUN case $(uname -m) in \
         && tar -xzf /tmp/dotenv-linter.tar.gz -C /usr/local/bin dotenv-linter \
         && rm /tmp/dotenv-linter.tar.gz
 
-ARG HADOLINT_SHA256_AMD64=a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
-ARG HADOLINT_SHA256_ARM64=1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e
-ARG HADOLINT_VERSION=2.16.1
+ARG HADOLINT_SHA256_AMD64=f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3
+ARG HADOLINT_SHA256_ARM64=10253e832d05a2a0abeae267260d2b046517b7e6249340f55672b6eb300f6ecf
+ARG HADOLINT_VERSION=2.17.0
 RUN case $(uname -m) in \
         aarch64) arch=arm64 sha256=${HADOLINT_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${HADOLINT_SHA256_AMD64} ;; \
@@ -239,9 +240,9 @@ RUN case $(uname -m) in \
         && install -m 755 /tmp/hadolint /usr/local/bin/hadolint \
         && rm /tmp/hadolint
 
-ARG RUFF_SHA256_AMD64=1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf
-ARG RUFF_SHA256_ARM64=e89128ab7eee13d3d641b40098146ad7d4171f70bbb11a358838dc019a9dede3
-ARG RUFF_VERSION=0.17.7
+ARG RUFF_SHA256_AMD64=eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5
+ARG RUFF_SHA256_ARM64=331d7d3e4a1c2f2faf54336f796c5b77f31befd57fab370b9eeec02b29c46e19
+ARG RUFF_VERSION=0.17.8
 RUN case $(uname -m) in \
         aarch64) arch=aarch64 sha256=${RUFF_SHA256_ARM64} ;; \
         x86_64) arch=x86_64 sha256=${RUFF_SHA256_AMD64} ;; \
@@ -253,10 +254,10 @@ RUN case $(uname -m) in \
 
 # /etc/taplo.toml turns schemas off, which taplo otherwise fetches even under
 # --no-schema (taplo's Configuration File page and
-# crates/taplo-cli/src/commands/lint.rs, read 2026-12-03).
+# crates/taplo-cli/src/commands/lint.rs, read 3 Dec 2026).
 ENV TAPLO_CONFIG=/etc/taplo.toml
-# taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read
-# 2026-11-20), so the hashes are of the downloads.
+# taplo publishes no SHA-256 (github.com/tamasfe/taplo/releases, read 20 Nov
+# 2026), so the hashes are of the downloads.
 ARG TAPLO_SHA256_AMD64=8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
 ARG TAPLO_SHA256_ARM64=033681d01eec8376c3fd38fa3703c79316f5e14bb013d859943b60a07bccdcc3
 ARG TAPLO_VERSION=0.10.0
@@ -272,7 +273,7 @@ RUN case $(uname -m) in \
         && printf '[schema]\nenabled = false\n' > /etc/taplo.toml
 
 # Debian 13's yq is a Python wrapper around jq, not mikefarah's yq (apt-cache
-# show yq, read 2026-11-20).
+# show yq, read 20 Nov 2026).
 ARG YQ_SHA256_AMD64=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
 ARG YQ_SHA256_ARM64=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9
 ARG YQ_VERSION=4.55.1
@@ -286,20 +287,29 @@ RUN case $(uname -m) in \
         && rm /tmp/yq
 
 # Debian 13's mdformat package carries none of the plugins (apt-cache search
-# mdformat, read 2026-12-12).
+# mdformat, read 12 Dec 2026).
 RUN --network=none \
     --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
-    --mount=type=bind,from=lock,target=/lock \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \
     python3 -m venv /opt/mdformat \
     && /opt/mdformat/bin/python -m pip install --disable-pip-version-check \
         --no-index --find-links=/wheels -r /lock/mdformat/requirements.txt \
     && ln -s /opt/mdformat/bin/mdformat /usr/local/bin/
 
+# Debian 13 carries no zizmor (apt-cache policy zizmor, read 18 Dec 2026).
+RUN --network=none \
+    --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \
+    python3 -m venv /opt/zizmor \
+    && /opt/zizmor/bin/python -m pip install --disable-pip-version-check \
+        --no-index --find-links=/wheels -r /lock/zizmor/requirements.txt \
+    && ln -s /opt/zizmor/bin/zizmor /usr/local/bin/
+
 # From the npm stage's cache, with no network, so npm takes only what that
 # stage checked; the lock is linked in, as there.
 RUN --network=none \
     --mount=type=bind,from=npm,source=/npm,target=/npm \
-    --mount=type=bind,from=lock,target=/lock \
+    --mount=type=bind,from=lock,source=/Dockerfile.lock,target=/lock \
     mkdir /opt/js \
     && ln -s /lock/js/package.json /lock/js/package-lock.json /opt/js/ \
     && npm ci --prefix /opt/js --cache /npm --offline --engine-strict \
@@ -333,10 +343,7 @@ FROM dev AS test
 ARG DESIGN_TOOLS=.
 # The tool configs, in the tree's parent, where each tool finds them for a tree
 # holding none of its own.
-COPY ${DESIGN_TOOLS}/.mdformat.toml \
-    ${DESIGN_TOOLS}/.shellcheckrc \
-    ${DESIGN_TOOLS}/.yamllint.yaml \
-    ${DESIGN_TOOLS}/checkmake.ini \
+COPY ${DESIGN_TOOLS}/checkmake.ini \
     ${DESIGN_TOOLS}/ruff.toml \
     /home/x/
 # The runners by bare name.

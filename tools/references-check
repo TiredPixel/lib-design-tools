@@ -3,7 +3,9 @@
 
 HTML is read by element and attribute, never by pattern, so no ``data-*`` attribute is
 taken for a reference. CSS is read by its own syntax, so text in a string or a comment
-names nothing.
+names nothing. A fragment resolves where it names an id, or an ``<a>``'s name, in the
+HTML file it targets, the referring HTML file where it is alone, or an id in the SVG
+file it targets; one on any other file, or alone in a CSS file, is not checked.
 """
 
 from __future__ import annotations
@@ -203,14 +205,15 @@ def css_references(css: str) -> list[tuple[int, str]]:
 
 
 def classify(reference: str) -> tuple[str, str]:
-    """Return ``('ignore'|'external'|'local', path)`` for a reference.
+    """Return ``('ignore'|'same'|'external'|'local', path)`` for a reference.
 
-    The path is decoded, without query or fragment, and empty unless local. A ``\\``
-    reads as ``/``, as in the http(s) URL of every served page.
+    ``same`` names only the referring file, as a lone fragment or query does. The path
+    is decoded, without query or fragment, and empty unless local. A ``\\`` reads as
+    ``/``, as in the http(s) URL of every served page.
     """
     reference = reference.strip()
     if not reference or reference.startswith("#"):
-        return "ignore", ""
+        return "same", ""
     parts = urllib.parse.urlsplit(reference.replace("\\", "/"))
     scheme = parts.scheme.lower()
     if scheme in IGNORED_SCHEMES:
@@ -219,7 +222,7 @@ def classify(reference: str) -> tuple[str, str]:
         return "external", ""
     path = urllib.parse.unquote(parts.path)
     if not path:
-        return "ignore", ""
+        return "same", ""
     return "local", path
 
 
@@ -242,6 +245,50 @@ def root_key(
     return normal
 
 
+class _Anchors(html.parser.HTMLParser):
+    """Collect the ids in a document and, where it is HTML, each ``<a>``'s name."""
+
+    def __init__(self, names: bool) -> None:
+        super().__init__(convert_charrefs=True)
+        self._names = names
+        self.found: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # The HTML tokeniser drops a repeated attribute, keeping the first.
+        attributes: dict[str, str | None] = {}
+        for attribute, value in attrs:
+            attributes.setdefault(attribute, value)
+        for name in ("id", "name") if self._names and tag == "a" else ("id",):
+            if attributes.get(name):
+                self.found.add(attributes[name])
+
+
+def _fragment_problem(
+    shown: str, fragment: str, target: pathlib.Path, arguments: argparse.Namespace
+) -> str | None:
+    """Return why ``fragment`` names nothing in ``target``, else None.
+
+    The fragment is matched as written and decoded, as a browser matches it, with a
+    fragment directive, from ``:~:``, left out.
+    """
+    fragment = fragment.split(":~:", 1)[0]
+    is_html = target.suffix.lower() in design_render.HTML_SUFFIXES
+    if not fragment or not (is_html or target.suffix.lower() == ".svg"):
+        return None
+    decoded = urllib.parse.unquote(fragment)
+    # HTML takes a top it finds no element for as the top of the document.
+    if is_html and decoded.lower() == "top":
+        return None
+    if target not in arguments.anchors:
+        parser = _Anchors(is_html)
+        parser.feed(target.read_text(encoding="utf-8"))
+        parser.close()
+        arguments.anchors[target] = frozenset(parser.found)
+    if {fragment, decoded} & arguments.anchors[target]:
+        return None
+    return f"{shown}#{fragment} names no element"
+
+
 def _problem(
     reference: str, referrer: pathlib.Path, arguments: argparse.Namespace, loads: bool
 ) -> str | None:
@@ -249,6 +296,11 @@ def _problem(
     kind, path = classify(reference)
     if kind == "external" and arguments.no_external and loads:
         return f"external {reference}, which --no-external refuses"
+    fragment = reference.strip().partition("#")[2]
+    # A lone fragment in a stylesheet names an element of whichever page uses it, so
+    # only one in HTML is checked.
+    if kind == "same" and referrer.suffix.lower() in design_render.HTML_SUFFIXES:
+        return _fragment_problem("", fragment, referrer, arguments)
     if kind != "local":
         return None
     # A NUL is shown encoded, as it was written, so that no message holds the byte.
@@ -268,17 +320,19 @@ def _problem(
     if not target.is_relative_to(root.resolve()):
         return f"{shown} resolves outside --root"
     if target.is_dir():
-        if not any((target / name).is_file() for name in design_render.INDEX_PAGES):
+        pages = (target / name for name in design_render.INDEX_PAGES)
+        index = next((page for page in pages if page.is_file()), None)
+        if index is None:
             indexes = " or ".join(design_render.INDEX_PAGES)
             return f"{shown} is a directory with no {indexes}"
-        return None
-    if not target.is_file():
+        target = index
+    elif not target.is_file():
         return f"{shown} does not exist"
     # A static server answers 404 for a file whose URL ends in a slash, as one does once
     # a last segment of . or .. is resolved.
-    if path.endswith("/") or posixpath.basename(path) in (".", ".."):
+    elif path.endswith("/") or posixpath.basename(path) in (".", ".."):
         return f"{shown} ends in a slash, but is a file"
-    return None
+    return _fragment_problem(shown, fragment, target, arguments)
 
 
 def _relations(attributes: dict[str, str | None]) -> list[str]:
@@ -500,6 +554,8 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
             parser.error(f"--unresolved {given} resolves outside --root")
         exempt.add(key)
     arguments.exempt = frozenset(exempt)
+    # The ids and names of each file a fragment targets, read once.
+    arguments.anchors = {}
     return arguments
 
 

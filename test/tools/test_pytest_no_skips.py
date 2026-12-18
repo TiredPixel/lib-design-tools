@@ -14,14 +14,12 @@ from child import WAIT_S
 SUITE = """
     import unittest
 
+    import pytest
+
 
     class T(unittest.TestCase):
         def test_passes(self):
             pass
-
-        @unittest.expectedFailure
-        def test_xfails(self):
-            self.fail()
 """
 
 SKIPPING = (
@@ -32,6 +30,25 @@ SKIPPING = (
 """
 )
 
+EXPECTED_FAILURES = (
+    SUITE
+    + """
+        @pytest.mark.xfail
+        def test_marked(self):
+            self.fail()
+
+        @pytest.mark.xfail
+        def test_marked_passes(self):
+            pass
+
+        def test_calls_xfail(self):
+            pytest.xfail("known")
+
+        @unittest.expectedFailure
+        def test_unittest_expected(self):
+            self.fail()
+"""
+)
 
 INTERRUPTING = (
     SKIPPING
@@ -45,7 +62,7 @@ INTERRUPTING = (
 # an internal error.
 FAILING_HOOK = """
     def pytest_runtest_logfinish(nodeid, location):
-        if nodeid.endswith("test_xfails"):
+        if nodeid.endswith("test_skips"):
             raise RuntimeError("hook fails")
 """
 
@@ -95,10 +112,28 @@ class NoSkipsTest(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_pytest(SKIPPING, "--no-skips", *args)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("skipped, which --no-skips fails", result.stdout)
+                self.assertIn(
+                    "skipped or expected to fail, which --no-skips fails", result.stdout
+                )
                 self.assertIn("test_suite.py::T::test_skips", result.stdout)
 
-    def test_no_skip_passes_and_an_expected_failure_is_not_a_skip(self):
+    def test_an_expected_failure_fails_the_run(self):
+        for args in ([], ["-n", "2"]):
+            with self.subTest(args=args):
+                result = self.run_pytest(EXPECTED_FAILURES, "--no-skips", *args)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                for name in (
+                    "test_marked",
+                    "test_marked_passes",
+                    "test_calls_xfail",
+                    "test_unittest_expected",
+                ):
+                    self.assertIn(
+                        f"test_suite.py::T::{name} (expected to fail)", result.stdout
+                    )
+                self.assertNotIn("test_suite.py::T::test_passes", result.stdout)
+
+    def test_a_run_without_skips_passes(self):
         for args in ([], ["-n", "2"]):
             with self.subTest(args=args):
                 result = self.run_pytest(SUITE, "--no-skips", *args)
@@ -114,7 +149,9 @@ class NoSkipsTest(unittest.TestCase):
             with self.subTest(args=args):
                 result = self.run_pytest(skipping_module, "--no-skips", *args)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn("skipped, which --no-skips fails", result.stdout)
+                self.assertIn(
+                    "skipped or expected to fail, which --no-skips fails", result.stdout
+                )
                 self.assertIn("test_suite.py", result.stdout)
 
     def test_a_second_run_in_one_process_does_not_inherit_skips(self):

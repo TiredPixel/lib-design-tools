@@ -2,7 +2,7 @@
 
 It runs as lib/design-tools/bin/build-docx from the root of a fabricated repository
 whose lib/design-tools links to this one and whose bin/settings sets docx_templates and
-docx_render_args, with common.mk's defaults in the environment.
+docx_render_args, with common.mk's defaults in the environment and DOCX_ROOTS docs.
 """
 
 import io
@@ -44,7 +44,7 @@ CHARACTER_STYLES = (
 
 # A style's base or next style named by its display name rather than its id, as in
 # the FootnoteBlockText of the reference document older pandoc releases carry, such
-# as Debian 13's 3.1.11.1 (packages.debian.org, read 2026-12-02).
+# as Debian 13's 3.1.11.1 (packages.debian.org, read 2 Dec 2026).
 LINK = re.compile(r'(<w:(?:basedOn|next) w:val=")([^"]+)(")')
 STYLE = re.compile(r'w:styleId="([^"]+)"[^>]*>\s*<w:name w:val="([^"]+)"')
 
@@ -121,12 +121,13 @@ class Repository(consumer.ConsumerTestCase):
     def setUp(self):
         super().setUp()
         self.settings(SETTINGS + "docx_render_args=()\n")
+        self.make["DOCX_ROOTS"] = "docs"
 
     def build(self, *args, **env):
         return subprocess.run(
             ["lib/design-tools/bin/build-docx", *args],
             cwd=self.root,
-            env={**os.environ, **consumer.MAKE_ENV, **env},
+            env={**os.environ, **self.make, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
@@ -176,7 +177,7 @@ class RunnerTest(Repository):
         )
 
     def test_refuses_a_run_with_no_docx_roots(self):
-        env = {**os.environ, **consumer.MAKE_ENV}
+        env = {**os.environ, **self.make}
         del env["DOCX_ROOTS"]
         result = subprocess.run(
             ["lib/design-tools/bin/build-docx", *VERSION],
@@ -189,6 +190,13 @@ class RunnerTest(Repository):
         )
         self.assertEqual((result.returncode, result.stdout), (1, b""))
         self.assertIn(b"DOCX_ROOTS: unbound variable", result.stderr)
+
+    def test_refuses_a_run_with_no_root(self):
+        result = self.build(*VERSION, DOCX_ROOTS="")
+        self.assertEqual(
+            (result.returncode, result.stdout, result.stderr),
+            (1, b"", b"build-docx: DOCX_ROOTS names no document root\n"),
+        )
 
     def test_hands_on_each_root_globbed_in_order(self):
         """Each empty, so docx-render names them all as it refuses to render none."""
@@ -530,9 +538,8 @@ class CheckTreeTest(Repository):
     """--check-tree, run on the host before a stamped render."""
 
     HINT = (
-        "build-docx: the tree has changes; commit them, stamp another version with "
-        "make docx DOCX_VERSION=VERSION, or render a draft with make docx "
-        "DOCX_DRAFT=1\n"
+        "build-docx: the tree has changes; commit them, or render a draft with "
+        "make docx DOCX_DRAFT=1\n"
     )
 
     def setUp(self):
@@ -1019,13 +1026,14 @@ class EndToEndTest(Repository):
         )
 
     def test_writes_a_link_to_another_document_as_its_text(self):
+        self.write("setup.md", "# Setup\n")
         self.write(
-            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](Example-Setup.md).\n"
+            "docs/Example-Guide.md", DOCUMENT + "\nSee [the setup](../setup.md).\n"
         )
         result = self.build(*VERSION)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertIn(
-            "docx-render: docs/Example-Guide.md: a link to Example-Setup.md, another "
+            "docx-render: docs/Example-Guide.md: a link to ../setup.md, another "
             "document, written as text\n",
             result.stderr.decode(),
         )
@@ -1058,17 +1066,19 @@ class EndToEndTest(Repository):
         [para] = [p for p in body.iter(f"{W}p") if self.text(p) == "Set apart."]
         self.assertEqual(self.style(para), "BlockText")
 
-    def test_renders_typographic_marks_and_whole_numbers_where_asked(self):
+    def test_renders_typographic_marks_unasked_and_whole_numbers_where_asked(self):
         self.write(
             "docs/Example-Guide.yml",
-            "category: Example\ntitle: Guide\nlang: en-GB\nsmart: true\n"
-            "nbsp-digit-groups: true\n",
+            "category: Example\ntitle: Guide\nlang: en-GB\n"
+            "nbsp-digit-groups: true\nsubtitle: \"'So' -- 1 000... 5'10\\\" 5''\"\n",
         )
         self.write(
             "docs/Example-Guide.md",
             DOCUMENT
             + "\n## Before -- after\n\n[As GitHub links it](#before----after).\n"
-            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n',
+            + '\n"Plain" it\'s \'so\' -- 2018--2020... `"x" -- 1 000` 260 000.\n'
+            + '\n5\'10", "6\'2", 12"x10", 12"X10", 5\'\'x3\'\', 5"Xylophone'
+            + " and the 1990's.\n",
         )
         path = self.render(*VERSION)
         with zipfile.ZipFile(path) as z:
@@ -1078,6 +1088,17 @@ class EndToEndTest(Repository):
             '"x" -- 1 000 260\u00a0000.',
             text,
         )
+        self.assertIn(
+            "5\u203210\u2033, \u201c6\u20322\u2033, 12\u2033x10\u2033, "
+            "12\u2033X10\u2033, 5\u2033x3\u2033, 5\u201cXylophone and the 1990\u2019s.",
+            text,
+        )
+        # As the sidecar's subtitle shows on the cover and in the properties.
+        subtitle = "\u2018So\u2019 \u2013 1\u00a0000\u2026 5\u203210\u2033 5\u2033"
+        self.assertIn(("Subtitle", subtitle), self.cover(path))
+        with zipfile.ZipFile(path) as z:
+            core = ET.fromstring(z.read("docProps/core.xml"))
+        self.assertEqual(core.find(f"{DC}subject").text, subtitle)
 
     def test_renders_html_comments_as_nothing(self):
         self.write(

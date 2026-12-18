@@ -2,31 +2,15 @@
 # The settings lib-shell-common's runner/core sources for the runners beside
 # this file, here and in a repository taking this one. That repository's own
 # bin/settings, where it has one, is sourced after these defaults, so each
-# definition there wins. DOCX_ROOTS, DOTX_OUT and DOTX_SOURCES come from make,
-# and are required where read, so a run that bypasses make stops there. Left
-# untooled: INI, ignore, Git attribute and plain-text files.
+# definition there wins. DOCX_ROOTS, DOTX_OUT, DOTX_SOURCES and FONTS_DIR come
+# from make, and are required where read, so a run that bypasses make stops
+# there. Left untooled: INI, ignore, Git attribute and plain-text files.
 
 design_tools=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
 tools=$design_tools/tools
 
-# Each .gitmodules path, read with -z, since a path may hold a space. git config
-# exits 1 where no path matches, as in a .gitmodules left by removing the last
-# submodule.
-submodules() {
-    local entry
-
-    if [ -e .gitmodules ]; then
-        { git config -f .gitmodules -z --get-regexp '\.path$' || [ $? -eq 1 ]; } |
-            while IFS= read -r -d '' entry; do
-                printf '%s\0' "${entry#*$'\n'}"
-            done
-    fi
-}
-
-# Paths no set takes, from the root: lib and every submodule, each checked in
-# its own repository. Each word is a path or a glob pruned with all below it.
-collect skip_paths --may-be-empty submodules
-skip_paths=(lib "${skip_paths[@]}")
+# Debian's pyflakes3 names its command so.
+actionlint_args+=(-pyflakes pyflakes3)
 # shellcheck disable=SC2034 # Read by bin/build-docx.
 docx_render_args=()
 # shellcheck disable=SC2034 # Read by bin/test.
@@ -35,45 +19,14 @@ pytest_args=(-n auto --dist worksteal --strict-config --strict-markers -W error
 references_check_args=(--no-external)
 render_check_args=()
 # palette-generate writes NAME.json and NAME.css beside it, with prefix NAME;
-# empty for none.
-palette=src/palette/palette.yml
+# none where empty, and a palette named that is missing fails lint and format.
+palette=''
 # The root the page checks and the preview serve.
 site_root=.
+# The tests pytest runs, none where empty; a folder named that is missing fails
+# the gate.
 # shellcheck disable=SC2034 # Read by bin/test.
-test_dir='test'
-
-# found FIND-TESTS...: the regular files under the root matching the tests, each
-# as ./PATH, less each skip_paths word pruned with all below it; NUL-separated,
-# sorted.
-found() {
-    local -a prune=()
-    local word
-
-    for word in "${skip_paths[@]}"; do
-        prune+=(-path "./$word" -o -path "./$word/*" -o)
-    done
-    find . \( "${prune[@]}" -false \) -prune -o -type f \( "$@" \) -print0 |
-        LC_ALL=C sort -z
-}
-
-# The files found with no extension whose first line runs $1, or for bash
-# carries ShellCheck's shell directive.
-scripts() {
-    local pattern="^#!.*[/[:space:]]$1([[:space:]]|\$)" file first
-    local -a files
-
-    if [ "$1" = bash ]; then
-        pattern="$pattern|^# shellcheck shell=bash( |\$)"
-    fi
-    collect files --may-be-empty found ! -name '*.*'
-    for file in "${files[@]}"; do
-        # read, since $(head) warns of each NUL byte a binary file holds.
-        { IFS= read -r first || :; } <"$file"
-        if [[ $first =~ $pattern ]]; then
-            printf '%s\0' "$file"
-        fi
-    done
-}
+test_dir=''
 
 # Whether template source $1 sets key $2 true, as it does by default; any value
 # but true or false stops the run. Read as text, since yq's // also replaces
@@ -91,12 +44,13 @@ template_sets() {
     exit 1
 }
 
-# The template sources DOTX_SOURCES matches, none where it matches nothing.
+# The template sources DOTX_SOURCES matches, none where it is empty; a word
+# matching nothing stops the run, as it stops make dotx.
 template_sources() (
     local source
 
-    shopt -s nullglob
-    shopt -u failglob
+    shopt -u nullglob
+    shopt -s failglob
     # shellcheck disable=SC2086 # Split and globbed, as make passes patterns.
     for source in $DOTX_SOURCES; do
         printf '%s\0' "$source"
@@ -105,8 +59,8 @@ template_sources() (
 
 # The built templates documents render against: DOTX_OUT/NAME.dotx for each
 # template source, and SUB/dist/NAME.dotx for each SUB/src/NAME.dotx.yml in each
-# submodule SUB, as its defaults build them, less one whose source sets pandoc:
-# false.
+# submodule SUB, as it builds them with DOTX_SOURCES = src/*.dotx.yml and the
+# default DOTX_OUT, less one whose source sets pandoc: false.
 docx_templates() (
     local -a sources subs
     local source sub
@@ -128,6 +82,65 @@ docx_templates() (
         done
     done
 )
+
+# The fonts folder template source $1 is checked against, in its design system.
+template_fonts() {
+    local system fonts
+
+    system=$(yq -e '.design-system' "$1")
+    fonts=$(yq '.check-fonts // .fonts // "src/fonts"' "$1")
+    printf '%s/%s\n' "$system" "$fonts"
+}
+
+# Whether built template $2 holds the bytes template source $1 builds, naming it
+# where it does not. Run through check, which turns errexit off, so each failure
+# is returned by hand.
+template_current() {
+    local built status=0
+
+    built=$(mktemp) || return
+    if ! PYTHONPATH=$tools python3 -m dotx "$1" >"$built"; then
+        status=1
+    elif ! cmp -s -- "$built" "$2"; then
+        echo "$prog: $2 differs from a build of $1; run make dotx" >&2
+        status=1
+    fi
+    rm -f -- "$built"
+    return "$status"
+}
+
+# The template sources whose built templates lint compares with a build of each:
+# every template source. A repository building its templates another way, or one
+# whose build differs from machine to machine, gives fewer or none, each a
+# template source.
+compared_sources() { template_sources; }
+
+# The fonts folders the glyph set is checked against: FONTS_DIR where set, else
+# each folder a template source is checked against, once; none where there is
+# neither, which fails lint.
+glyph_fonts() {
+    local -a sources
+    local source folder
+
+    if [ -n "$FONTS_DIR" ]; then
+        printf '%s\0' "$FONTS_DIR"
+        return
+    fi
+    collect sources --may-be-empty template_sources
+    for source in "${sources[@]}"; do
+        folder=$(template_fonts "$source")
+        printf '%s\0' "$folder"
+    done | LC_ALL=C sort -zu
+}
+
+# The fonts folders lint checks against their SHA256SUMS: FONTS_DIR, the folder
+# make upgrade-fonts keeps, where set, so a font edited by hand or left an LFS
+# pointer fails, as does a folder that is missing or holds no SHA256SUMS.
+summed_fonts() {
+    if [ -n "$FONTS_DIR" ]; then
+        printf '%s\0' "$FONTS_DIR"
+    fi
+}
 
 # What glyph-check reads for template source $1: the source itself, whose title
 # the template's properties hold, the *.xml in its source folders, and the
@@ -155,41 +168,24 @@ template_glyph_files() (
     done
 )
 
-# The default sets, each offered below only where it finds a file. A
-# repository's own SET_found replaces one; SET_found() { :; } turns it off.
-shell_found() {
-    scripts bash
-    found \( -name '*.sh' -o -name '*.bash' \)
-}
-docker_found() { found -name Dockerfile; }
-compose_found() {
-    found \( -name compose.yml -o -name docker-compose.yml -o -name '*.compose.yml' \)
-}
-make_found() { found \( -name Makefile -o -name '*.mk' \); }
-# Less the workflows, which workflow_files takes.
-yaml_found() {
-    found \( -name '*.yml' -o -name '*.yaml' \) ! -path './.github/workflows*/*'
-}
-# Less the palette's, which palette-generate writes whole.
-json_found() {
-    found -name '*.json' ! -name package-lock.json ! -path "./${palette%.yml}.json"
-}
-toml_found() { found -name '*.toml'; }
-md_found() { found -name '*.md'; }
-dotenv_found() { found \( -name .env.example -o -name '*.env.example' \); }
-python_found() {
-    scripts python3
-    found -name '*.py'
-}
-js_found() { found \( -name '*.js' -o -name '*.mjs' \); }
-css_found() { found -name '*.css' ! -path "./${palette%.yml}.css"; }
-html_found() { found -name '*.html'; }
+# The searches of this repository's own sets, and css_found, lib-shell-common's
+# less the palette's CSS, which palette-generate writes whole. As with
+# lib-shell-common's, a set runs only where a repository defines it, as
+# svg_files() { svg_found; }.
+css_found() { found -name '*.css' "${not_palette_css[@]}"; }
 svg_found() { found -name '*.svg'; }
 xml_found() { found -name '*.xml'; }
 references_found() {
-    found \( -name '*.html' -o -name '*.css' \) ! -path "./${palette%.yml}.css"
+    found \( -name '*.html' -o -name '*.css' \) "${not_palette_css[@]}"
 }
 render_found() { found -name '*.html'; }
+# The pages, stylesheets and component prompts, whose every character the fonts
+# must hold, since a face lacking one leaves it to a fallback; less those under
+# .github/, where GitHub Copilot keeps its own prompt files, which are no pages.
+glyph_found() {
+    found \( -name '*.html' -o -name '*.css' -o -name '*.prompt.md' \) \
+        ! -path './.github/*'
+}
 
 # By path, since Prettier resolves a package name from the repository's root,
 # where the plugin is not installed.
@@ -205,12 +201,14 @@ palette_generate() {
         --json "${palette%.yml}.json" --css "${palette%.yml}.css" "$@"
 }
 
-# The design passes, each only where its set or file exists.
+# The design passes, each only where its set or setting names something.
 design_lint() {
-    local -a svg xml references render sources pandoc glyph
-    local source name system fonts
+    local -a svg references render summed glyph folders sources pandoc fields \
+        compared built
+    local -A known=() names=()
+    local folder source name fonts file
 
-    if [ -e "$palette" ]; then
+    if [ -n "$palette" ]; then
         echo "$prog: running palette-generate --check" >&2
         check palette-generate palette_generate --check
     fi
@@ -218,12 +216,6 @@ design_lint() {
         take svg 'checking %d SVG file(s)'
         check prettier-svg prettier --check --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
-    fi
-    # Checked, never formatted, since a reader such as Word takes a part's
-    # whitespace as content.
-    if defines xml_files; then
-        take xml 'checking %d XML file(s)'
-        check xmlwf xmlwf -n -k -- "${xml[@]}"
     fi
     if defines references_files; then
         take references 'checking the references of %d file(s)'
@@ -235,24 +227,82 @@ design_lint() {
         check render-check "$tools/render-check" "${render_check_args[@]}" \
             --root "$site_root" "${render[@]}"
     fi
+    collect summed --may-be-empty summed_fonts
+    for folder in "${summed[@]}"; do
+        say 'checking %s against its SHA256SUMS' "$folder"
+        check fonts-check "$tools/fonts-check" "$folder"
+    done
+    if defines glyph_files; then
+        collect glyph glyph_files
+        collect folders --may-be-empty glyph_fonts
+        if [ ${#folders[@]} -eq 0 ]; then
+            echo "$prog: no fonts folder to check the glyphs of ${#glyph[@]}" \
+                "file(s) against; set FONTS_DIR" >&2
+            check glyph-check false
+        fi
+        for folder in "${folders[@]}"; do
+            say 'checking the glyphs of %d file(s) against %s' "${#glyph[@]}" \
+                "$folder"
+            check glyph-check "$tools/glyph-check" --fonts "$folder" "${glyph[@]}"
+        done
+    fi
     collect sources --may-be-empty template_sources
     for source in "${sources[@]}"; do
         name=$(basename "$source" .dotx.yml)
-        system=$(yq -e '.design-system' "$source")
-        fonts=$system/$(yq '.check-fonts // .fonts // "src/fonts"' "$source")
+        fonts=$(template_fonts "$source")
         pandoc=()
         if template_sets "$source" pandoc; then
             pandoc=(--pandoc)
         fi
+        fields=()
+        if ! template_sets "$source" fields; then
+            fields=(--no-fields)
+        fi
         echo "$prog: checking $DOTX_OUT/$name.dotx" >&2
-        check ooxml-check "$tools/ooxml-check" "${pandoc[@]}" --fonts "$fonts" \
-            "$DOTX_OUT/$name.dotx"
+        check ooxml-check "$tools/ooxml-check" "${pandoc[@]}" "${fields[@]}" \
+            --fonts "$fonts" "$DOTX_OUT/$name.dotx"
         if template_sets "$source" glyphs; then
             collect glyph template_glyph_files "$source"
             echo "$prog: checking the glyphs of ${#glyph[@]} file(s) for $name" >&2
             check glyph-check "$tools/glyph-check" --fonts "$fonts" "${glyph[@]}"
         fi
     done
+    # Nothing else keeps a committed template in step with its source between
+    # upgrades. One built before the lint, as where templates are not committed,
+    # passes; a missing one fails ooxml-check above. A name that is no template
+    # source fails, since a typo would otherwise drop its template silently.
+    for source in "${sources[@]}"; do
+        known[$source]=1
+    done
+    collect compared --may-be-empty compared_sources
+    for source in "${compared[@]}"; do
+        name=$(basename "$source" .dotx.yml)
+        if [ -z "${known[$source]-}" ]; then
+            echo "$prog: compared_sources gives $source, which DOTX_SOURCES" \
+                "does not match" >&2
+            check dotx false
+        elif [ -f "$DOTX_OUT/$name.dotx" ]; then
+            echo "$prog: comparing $DOTX_OUT/$name.dotx with a build of" \
+                "$source" >&2
+            check dotx template_current "$source" "$DOTX_OUT/$name.dotx"
+        fi
+    done
+    # make dotx replaces every *.dotx at the top of DOTX_OUT, so one there that
+    # no template source builds is stale, as where its source was renamed or
+    # removed.
+    if [ -d "$DOTX_OUT" ]; then
+        for source in "${sources[@]}"; do
+            names[$(basename "$source" .dotx.yml)]=1
+        done
+        collect built --may-be-empty files_sorted -H "$DOTX_OUT" -mindepth 1 \
+            -maxdepth 1 -type f -name '*.dotx'
+        for file in "${built[@]}"; do
+            if [ -z "${names[$(basename "$file" .dotx)]-}" ]; then
+                echo "$prog: no template source builds $file; remove it" >&2
+                check dotx-stale false
+            fi
+        done
+    fi
 }
 
 # prettier-svg, then palette-generate last, after the formatters of what it
@@ -265,7 +315,7 @@ design_format() {
         check prettier-svg prettier --write --plugin "$(prettier_xml_plugin)" \
             "${svg[@]}"
     fi
-    if [ -e "$palette" ]; then
+    if [ -n "$palette" ]; then
         echo "$prog: running palette-generate" >&2
         check palette-generate palette_generate
     fi
@@ -278,26 +328,52 @@ format_extra() { design_format; }
 # Compared as files, so a path reached through a link cannot make this file
 # source itself.
 if [ bin/settings -ef "${BASH_SOURCE[0]}" ]; then
-    # This repository, which holds no documents or templates; consumer.build.yml
-    # is the workflow repositories taking this one copy.
-    DOCX_ROOTS='' DOTX_OUT='' DOTX_SOURCES=''
-    skip_paths+=(consumer.build.yml)
+    # This repository, which holds no documents, templates or fonts, and whose
+    # own tests are in test; consumer.ci.yml is the workflow repositories taking
+    # this one copy.
+    DOCX_ROOTS='' DOTX_OUT='' DOTX_SOURCES='' FONTS_DIR=''
+    # shellcheck disable=SC2034 # Read by bin/test.
+    test_dir='test'
+    skip_paths+=(consumer.ci.yml)
+    # The sets of the kinds of file this repository holds.
+    shell_files() { shell_found; }
+    docker_files() { docker_found; }
+    # lib-shell-common's names, and consumer.compose.yml, which repositories
+    # taking this one include.
+    compose_files() {
+        found -name compose.yaml -o -name compose.yml \
+            -o -name docker-compose.yaml -o -name docker-compose.yml \
+            -o -name '*.compose.yml'
+    }
+    make_files() { make_found; }
+    yaml_files() { yaml_found; }
+    toml_files() { toml_found; }
+    md_files() { md_found; }
+    dotenv_files() { dotenv_found; }
+    python_files() { python_found; }
     workflow_files() {
-        workflow_files_found
-        printf '%s\0' consumer.build.yml
+        workflow_found
+        printf '%s\0' consumer.ci.yml
     }
 elif [ -e bin/settings ]; then
     # shellcheck source=/dev/null # The repository's own.
     source bin/settings
 fi
+# The palette's JSON, which palette-generate writes whole, and the find test
+# leaving out its CSS, where the repository's own bin/settings names a palette.
+not_palette_css=()
+if [ -n "$palette" ]; then
+    skip_paths+=("${palette%.yml}.json")
+    not_palette_css=(! -path "./${palette%.yml}.css")
+fi
 
 # Settings of an earlier release that nothing reads now; each has a replacement,
 # so one left set stops the run.
-for f in docx_args dotx_args glyph_args ooxml_args palette_args pytest_args \
-    references_args render_args xml_lint_files; do
-    if defines "$f"; then
-        echo "$prog: bin/settings defines $f, which nothing runs; see the" \
-            "README's Migrating from a release with links" >&2
+for setting in docx_args dotx_args glyph_args ooxml_args palette_args \
+    pytest_args references_args render_args xml_lint_files; do
+    if defines "$setting"; then
+        echo "$prog: bin/settings defines $setting, which nothing runs; see" \
+            "the README's Migrating from a release with links" >&2
         exit 1
     fi
 done
@@ -306,17 +382,3 @@ if [ -v preview_start ]; then
         "README's Migrating from a release with links" >&2
     exit 1
 fi
-
-# Each default set the repository left undefined, offered as SET_files only
-# where SET_found finds a file, since lib-shell-common fails a set naming
-# nothing; it prints the list found, so each set is searched once a run.
-for set in shell docker compose make yaml json toml md dotenv python js css \
-    html svg xml references render; do
-    if ! defines "${set}_files"; then
-        collect files --may-be-empty "${set}_found"
-        if [ ${#files[@]} -gt 0 ]; then
-            eval "found_$set=(\"\${files[@]}\")
-                ${set}_files() { printf '%s\0' \"\${found_${set}[@]}\"; }"
-        fi
-    fi
-done

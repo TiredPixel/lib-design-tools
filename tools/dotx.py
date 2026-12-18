@@ -76,13 +76,22 @@ LANGUAGE_ELEMENTS = {
 DC_LANGUAGE = "http://purl.org/dc/elements/1.1/}language"
 DC_TITLE = "http://purl.org/dc/elements/1.1/}title"
 DEFAULT_LANGUAGE = [f"{W[1:]}{name}" for name in ("docDefaults", "rPrDefault", "rPr")]
+# A DOCPROPERTY field's instruction, naming its property quoted or bare, which Word
+# reads whatever its case.
+DOCPROPERTY = re.compile(r'\s*DOCPROPERTY\s+(?:"([^"]*)"|([^\s"\\]+))', re.IGNORECASE)
+# A field's general format switch, \*, and the name it gives.
+FORMAT_SWITCH = re.compile(r"\\\*\s*([^\s\\]*)")
+# The first character of each word, which Word's \* Caps and \* FirstCap upper-case.
+_WORD_START = re.compile(r"(?<!\S)\S")
+# An element's namespace prefix, with its colon, as written in its start tag.
+_PREFIX = re.compile(rb"<((?:[^\s/>:]+:)?)")
 
 # A template source's keys: those the build reads, taking a list or one value, then one
 # value; then those lint alone reads, of which the switches take true or false.
 LISTS = ("source", "tokens", "literal")
 SINGLES = ("design-system", "logo", "fonts", "lang", "title")
-LINT = ("check-fonts", "pandoc", "glyphs")
-SWITCHES = ("pandoc", "glyphs")
+LINT = ("check-fonts", "pandoc", "glyphs", "fields")
+SWITCHES = ("pandoc", "glyphs", "fields")
 
 
 class BuildError(Exception):
@@ -231,7 +240,7 @@ def token_value(name: str, declared: dict[str, list]) -> list:
 def mix_terms(function) -> tuple[str, list[tuple[list, float | None]]] | None:
     """color-mix()'s colour space and its (colour, percentage) terms, else None.
 
-    As CSS Color 5 (Working Draft of 16 November 2026, read 2026-11-23) has it: the
+    As CSS Color 5 (Working Draft of 16 November 2026, read 23 Nov 2026) has it: the
     space optional, Oklab by default, and one or more terms.
     """
     arguments = comma_separated(function.arguments)
@@ -1046,6 +1055,221 @@ def set_title(core: bytes, title: str) -> bytes:
     return b"".join(pieces)
 
 
+@dataclasses.dataclass
+class PropertyField:
+    """A DOCPROPERTY field in a part: the property it names, as written, and its result.
+
+    ``switches`` is the name each \\* switch after the property's name gives, as
+    written, in order. ``texts`` is each w:t of its stored result, as its byte span and
+    prefix, and ``shown`` their text. ``insert`` is where a run goes in a result holding
+    no w:t, as the span it replaces and the bytes in its place, ``%b`` standing for the
+    run, or None where no run can go, the field having no separator or one in its end's
+    run. ``inside`` is the instruction of the innermost field whose stored result holds
+    it, its whitespace collapsed, or None.
+    """
+
+    name: str
+    prefix: bytes
+    switches: list[str]
+    shown: str = ""
+    texts: list[tuple[int, int, bytes]] = dataclasses.field(default_factory=list)
+    insert: tuple[int, int, bytes] | None = None
+    inside: str | None = None
+
+
+def property_field(instruction: str, prefix: bytes) -> PropertyField | None:
+    """The field ``instruction`` gives, its elements' prefix ``prefix``, or None.
+
+    None where it is no DOCPROPERTY field.
+    """
+    found = DOCPROPERTY.match(instruction)
+    if found is None:
+        return None
+    name = found.group(2) if found.group(1) is None else found.group(1)
+    return PropertyField(name, prefix, FORMAT_SWITCH.findall(instruction, found.end()))
+
+
+def _upper_first(match: re.Match[str]) -> str:
+    return match[0].upper()
+
+
+# What each \* switch a field showing a property, as DOCPROPERTY, may take makes of the
+# property's text, by the switch's name lowercased, as Word reads it whatever its case.
+# MERGEFORMAT and CHARFORMAT set how a result is formatted, not its text.
+FORMATS = {
+    "upper": str.upper,
+    "lower": str.lower,
+    "caps": lambda text: _WORD_START.sub(_upper_first, text),
+    "firstcap": lambda text: _WORD_START.sub(_upper_first, text, count=1),
+    "mergeformat": lambda text: text,
+    "charformat": lambda text: text,
+}
+
+
+def shown_text(switches: list[str], value: str) -> str:
+    """The text a field shows once Word updates it, its \\* switches ``switches``.
+
+    ``value`` is the text it shows, as its property's, before its switches apply in
+    turn, and one FORMATS lacks fails, naming it, rather than a guess at its text being
+    stored.
+    """
+    for switch in switches:
+        format_text = FORMATS.get(switch.lower())
+        if format_text is None:
+            raise BuildError(f"unsupported switch \\* {switch}")
+        value = format_text(value)
+    return value
+
+
+def property_fields(source: bytes) -> list[PropertyField]:
+    """Each DOCPROPERTY field in the part ``source``, simple or complex, or nested.
+
+    A complex field's instruction is each w:instrText of its own before its separator,
+    and its stored result each w:t between its separator and its end, a field nested in
+    it included, as a simple field's is each w:t it holds. A field nested in another's
+    instruction is not inside it, its result being part of that instruction.
+    """
+    found = []
+    # Each complex field open, as its instruction's text, its field once its separator
+    # is reached, and the start of the separator's run, None until then.
+    complex_open = []
+    # Each field open whose stored result is being read, innermost last, as its
+    # instruction and its field, None where it is no DOCPROPERTY field: a complex one
+    # from its separator to its end and a simple one throughout.
+    results = []
+    # The last run's start, the w:instrText being read and the w:t being read.
+    state = {"run": 0, "instruction": None, "text": None}
+    parser = expat.ParserCreate(namespace_separator="}")
+
+    def opened(instruction: str, prefix: bytes) -> PropertyField | None:
+        field = property_field(instruction, prefix)
+        if field is not None and results:
+            field.inside = " ".join(results[-1][0].split())
+        return field
+
+    def start_element(name: str, attributes: dict[str, str]) -> None:
+        begin = parser.CurrentByteIndex
+        end = _START_TAG.match(source, begin).end()
+        empty = source.startswith(b"/>", end - 2)
+        prefix = _PREFIX.match(source, begin).group(1)
+        if name == f"{W[1:]}r":
+            state["run"] = begin
+        elif name == f"{W[1:]}fldChar":
+            kind = attributes.get(f"{W[1:]}fldCharType")
+            if kind == "begin":
+                complex_open.append([[], None, None])
+            elif kind == "separate" and complex_open and complex_open[-1][2] is None:
+                field = complex_open[-1]
+                instruction = "".join(field[0])
+                field[1:] = opened(instruction, prefix), state["run"]
+                results.append((instruction, field[1]))
+            elif kind == "end" and complex_open:
+                instruction, field, separator = complex_open.pop()
+                if separator is None:
+                    field = opened("".join(instruction), prefix)
+                else:
+                    results.pop()
+                    # A run put before the end's would come before the separator where
+                    # one run holds both.
+                    if field is not None and state["run"] != separator:
+                        field.insert = state["run"], state["run"], b"%b"
+                if field is not None:
+                    found.append(field)
+        elif (
+            name == f"{W[1:]}instrText" and complex_open and complex_open[-1][2] is None
+        ):
+            state["instruction"] = complex_open[-1][0]
+        elif name == f"{W[1:]}t":
+            state["text"] = begin, end if empty else None, prefix, []
+        elif name == f"{W[1:]}fldSimple":
+            instruction = attributes.get(f"{W[1:]}instr", "")
+            field = opened(instruction, prefix)
+            if field is not None and empty:
+                field.insert = end - 2, end, b">%b</" + prefix + b"fldSimple>"
+            results.append((instruction, field))
+
+    def end_element(name: str) -> None:
+        if name == f"{W[1:]}instrText":
+            state["instruction"] = None
+        elif name == f"{W[1:]}t":
+            begin, end, prefix, chunks = state["text"]
+            state["text"] = None
+            if end is None:
+                end = source.index(b">", parser.CurrentByteIndex) + 1
+            for field in (f for _, f in results if f is not None):
+                field.texts.append((begin, end, prefix))
+                field.shown += "".join(chunks)
+        elif name == f"{W[1:]}fldSimple":
+            field = results.pop()[1]
+            if field is not None:
+                if field.insert is None:
+                    at = parser.CurrentByteIndex
+                    field.insert = at, at, b"%b"
+                found.append(field)
+
+    def character_data(data: str) -> None:
+        if state["instruction"] is not None:
+            state["instruction"].append(data)
+        if state["text"] is not None:
+            state["text"][3].append(data)
+
+    parser.StartElementHandler = start_element
+    parser.EndElementHandler = end_element
+    parser.CharacterDataHandler = character_data
+    parser.Parse(source, True)
+    return found
+
+
+def fill_fields(path: str, part: bytes, name: str, value: str) -> bytes:
+    """``part``, at ``path``, its DOCPROPERTY fields naming ``name`` storing ``value``.
+
+    Each such field stores the text shown_text makes of ``value``, failing the build
+    where that fails. The first w:t of its result takes the text and any other is
+    emptied; a result holding none takes a run of its own before its end's; and a field
+    with neither, having no separator or one in its end's run, fails the build. So does
+    any DOCPROPERTY field inside another field's stored result, whatever it names, as
+    its text is the outer field's too, which filling either would overwrite.
+    """
+    edits = []
+    for field in property_fields(part):
+        if field.inside is not None:
+            raise BuildError(
+                f"{path}: DOCPROPERTY {field.name}: unsupported inside the stored "
+                f"result of {{ {field.inside} }}"
+            )
+        if field.name.lower() != name.lower():
+            continue
+        try:
+            wanted = shown_text(field.switches, value)
+        except BuildError as error:
+            raise BuildError(f"{path}: DOCPROPERTY {field.name}: {error}") from None
+        if field.shown == wanted:
+            continue
+        text = escape(wanted).encode()
+        if field.texts:
+            (begin, end, prefix), *rest = field.texts
+            shown = b'<%bt xml:space="preserve">%b</%bt>' % (prefix, text, prefix)
+            edits.append((begin, end, shown))
+            edits += [(b, e, b"<%bt/>" % p) for b, e, p in rest]
+        elif field.insert is None:
+            raise BuildError(
+                f"{path}: a DOCPROPERTY {field.name} field has no stored result to "
+                "fill, needing a separator in a run before its end's"
+            )
+        else:
+            begin, end, around = field.insert
+            p = field.prefix
+            run = b'<%br><%bt xml:space="preserve">%b</%bt></%br>' % (p, p, text, p, p)
+            edits.append((begin, end, around % run))
+    pieces = []
+    position = 0
+    for begin, end, replacement in sorted(edits):
+        pieces += [part[position:begin], replacement]
+        position = end
+    pieces.append(part[position:])
+    return b"".join(pieces)
+
+
 def sources(layers: list[pathlib.Path]) -> dict[str, bytes]:
     """Each source part, by path, a later layer's replacing or merging into the last."""
     found = {}
@@ -1076,9 +1300,9 @@ def parts(
     """Every part of the package, by path, in package order, ``logo`` as (SVG, PNG).
 
     ``fonts`` is the directory of TrueType files a multiple line's face is read from,
-    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title,
-    each where given, the title set once tokens are resolved, so a {--name} in it stays
-    text.
+    ``lang`` the language tag the parts name and ``title`` docProps/core.xml's dc:title
+    and, as each shows it, the stored result of each DOCPROPERTY Title field, each where
+    given, the title set once tokens are resolved, so a {--name} in it stays text.
     """
     built = {}
     written_literals = {}
@@ -1097,6 +1321,9 @@ def parts(
         raise BuildError(f"unused literal {', '.join(unused)}")
     if title is not None:
         built["docProps/core.xml"] = set_title(built["docProps/core.xml"], title)
+        for path, part in built.items():
+            if path.startswith("word/") and path.endswith(".xml"):
+                built[path] = fill_fields(path, part, "Title", title)
     if GLOSSARY_DOCUMENT in built:
         for twin in GLOSSARY_TWINS:
             built[f"word/glossary/{twin}"] = built[f"word/{twin}"]

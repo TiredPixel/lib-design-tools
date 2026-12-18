@@ -63,9 +63,8 @@ if [ "${1-}" = --check-tree ]; then
         --ignore-submodules=none -- "${exclude[@]}")
     if [ -n "$changes" ]; then
         printf '%s\n' "$changes" >&2
-        echo "$prog: the tree has changes; commit them, stamp another version" \
-            "with make docx DOCX_VERSION=VERSION, or render a draft with make" \
-            "docx DOCX_DRAFT=1" >&2
+        echo "$prog: the tree has changes; commit them, or render a draft" \
+            "with make docx DOCX_DRAFT=1" >&2
         exit 1
     fi
     exit 0
@@ -111,6 +110,10 @@ done
 # DOCX_ROOTS unset stops the run.
 # shellcheck disable=SC2206 # Split and globbed, as make reads its words.
 roots=($DOCX_ROOTS)
+if [ ${#roots[@]} -eq 0 ]; then
+    echo "$prog: DOCX_ROOTS names no document root" >&2
+    exit 1
+fi
 for root in "${roots[@]}"; do
     args+=(--root "$root")
 done

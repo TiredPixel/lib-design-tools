@@ -4,6 +4,22 @@
 Word refuses a package with a part it has no content type for or a relationship to a
 part that is not there, and quietly drops a reference to a missing style, list or font.
 
+Each DOCPROPERTY field, simple or complex, must store as its result the text of the
+property it names, whatever its case, since Word shows that result until it updates the
+field: a core property by Word's name for it, as Title or Author, an element of
+docProps/app.xml, as Company, or a custom property, cased as a \\* Upper, Lower, Caps or
+FirstCap switch after its name sets it. A field naming a property the package does not
+set fails too, since its stored text then matches nothing the package holds and a
+misspelt name shows as an error once Word updates it. A field with any other \\* switch
+but MERGEFORMAT and CHARFORMAT, which change no text, fails as well, since the text it
+makes is not known here. So does a field inside the stored result of another field, of
+any kind, as that text is the outer field's too, which filling either would overwrite;
+one in another's instruction, which takes its result, is checked as any other. Word's
+dates, as CreateTime, are not read, so a field naming one fails; CREATEDATE and SAVEDATE
+show them. --no-fields leaves the fields unchecked, as tools/docx-render does for a
+rendered document, whose fields show the template's text unless tools/docx-finish fills
+them.
+
 Exit status: 0 when every template passes, 1 when any check fails, and 2 on a usage
 error.
 """
@@ -31,6 +47,9 @@ CT = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+CP = "{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}"
+CUSTOM = "{http://schemas.openxmlformats.org/officeDocument/2006/custom-properties}"
 
 # A Default of plain XML types no WordprocessingML or package part, so each XML part it
 # would cover needs an Override of its own.
@@ -60,6 +79,18 @@ SCRIPTS = (
 # The slot a style may leave unnamed, since a template need not carry East Asian text.
 # A theme attribute, such as w:eastAsiaTheme, names no face here.
 OPTIONAL_SLOTS = frozenset({"eastAsia"})
+
+# Each core property holding text, by the name a DOCPROPERTY field gives it, lowercased,
+# as Word reads them whatever their case.
+CORE_PROPERTIES = {
+    "author": f"{DC}creator",
+    "category": f"{CP}category",
+    "comments": f"{DC}description",
+    "keywords": f"{CP}keywords",
+    "lastsavedby": f"{CP}lastModifiedBy",
+    "subject": f"{DC}subject",
+    "title": f"{DC}title",
+}
 
 # The style ids pandoc's docx writer looks up.
 PANDOC = {
@@ -363,6 +394,57 @@ def font_problems(template):
                 yield path, f"names font {font}, which fontTable.xml does not declare"
 
 
+def properties(template):
+    """Each property the package sets, by its name lowercased, as its text.
+
+    A custom property named as a core or app one is not read.
+    """
+    found = {}
+    if "docProps/core.xml" in template.data:
+        core = template.roots["docProps/core.xml"]
+        for name, tag in CORE_PROPERTIES.items():
+            if (element := core.find(tag)) is not None:
+                found[name] = element.text or ""
+    if "docProps/app.xml" in template.data:
+        for element in template.roots["docProps/app.xml"]:
+            if not len(element):
+                name = element.tag.rpartition("}")[2].lower()
+                found.setdefault(name, element.text or "")
+    if "docProps/custom.xml" in template.data:
+        # A property's value is its one child, as vt:lpwstr, read alone so that the
+        # indentation around it is not taken for its text.
+        for prop in template.roots["docProps/custom.xml"].iter(f"{CUSTOM}property"):
+            found.setdefault(prop.get("name", "").lower(), prop[0].text or "")
+    return found
+
+
+def field_problems(template):
+    values = properties(template)
+    for path in (p for p in template.parts if p.endswith(".xml")):
+        for field in dotx.property_fields(template.data[path]):
+            if field.inside is not None:
+                inside = f"unsupported inside the stored result of {{ {field.inside} }}"
+                yield path, f"DOCPROPERTY {field.name}: {inside}"
+                continue
+            value = values.get(field.name.lower())
+            if value is None:
+                yield (
+                    path,
+                    f"DOCPROPERTY {field.name}: the package sets no such property",
+                )
+                continue
+            try:
+                value = dotx.shown_text(field.switches, value)
+            except dotx.BuildError as error:
+                yield path, f"DOCPROPERTY {field.name}: {error}"
+                continue
+            if field.shown != value:
+                yield (
+                    path,
+                    f"DOCPROPERTY {field.name} shows {field.shown!r}, not {value!r}",
+                )
+
+
 def shipped_faces(directory):
     """Every (family, bold, italic) the TrueType files in DIRECTORY give Word."""
     # Listed first, as a glob finds no file in a directory it cannot list.
@@ -400,7 +482,7 @@ def styles_face_problems(path, root, faces):
     by_id = {s.get(W + "styleId"): s for s in root.iter(W + "style")}
 
     # The nearest setting, conditional formatting first, wins, a toggle such as w:b
-    # included, as Word for Mac showed on 2026-11-23. Given an attribute, only an
+    # included, as Word for Mac showed on 23 Nov 2026. Given an attribute, only an
     # element carrying it counts, as each of rFonts' attributes is inherited on its own.
     def setting(style, tag, condition, attribute=None):
         ancestors = dotx.based_chain(by_id, style)
@@ -455,6 +537,7 @@ def main(argv=None):
     )
     parser.add_argument("--fonts", type=pathlib.Path, metavar="DIR")
     parser.add_argument("--pandoc", action="store_true")
+    parser.add_argument("--no-fields", action="store_true")
     parser.add_argument("templates", nargs="+", type=pathlib.Path, metavar="TEMPLATE")
     arguments = parser.parse_args(argv)
     failures = 0
@@ -479,6 +562,8 @@ def main(argv=None):
         ]
         if arguments.pandoc:
             checks.append(pandoc_problems)
+        if not arguments.no_fields:
+            checks.append(field_problems)
         for check in checks:
             for part, message in check(template):
                 problem = cli.escaped(f"ooxml-check: {path}: {part}: {message}")

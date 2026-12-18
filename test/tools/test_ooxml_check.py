@@ -86,6 +86,44 @@ PARTS = {
 }
 
 
+# The package's properties: a core one, an app one, one of Word's statistics, an
+# app element holding others, which names no property, and custom ones, the first
+# indented, as a hand-written layer may be.
+PROPERTIES = {
+    "docProps/core.xml": (
+        '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/'
+        'metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        "<dc:title>Q&amp;A</dc:title><dc:creator/></cp:coreProperties>"
+    ),
+    "docProps/app.xml": (
+        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'extended-properties"><Company>Example Ltd</Company><Pages>2</Pages>'
+        "<HeadingPairs><x>y</x></HeadingPairs></Properties>"
+    ),
+    "docProps/custom.xml": (
+        '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/'
+        'custom-properties" xmlns:vt="http://schemas.openxmlformats.org/'
+        'officeDocument/2006/docPropsVTypes"><property name="Version">\n    '
+        '<vt:lpwstr>1.0</vt:lpwstr>\n  </property><property name="Summary">'
+        "<vt:lpwstr>the annual REPORT</vt:lpwstr></property></Properties>"
+    ),
+}
+
+
+def field(instruction, result="", separated=True):
+    """A complex field running INSTRUCTION, storing RESULT where SEPARATED."""
+    separator = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' if separated else ""
+    return (
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f"<w:r><w:instrText>{instruction}</w:instrText></w:r>{separator}{result}"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+
+
+def shown(*texts):
+    return "<w:r>" + "".join(f"<w:t>{t}</w:t>" for t in texts) + "</w:r>"
+
+
 def font(family, subfamily):
     """A TrueType file holding only a name table naming FAMILY and SUBFAMILY."""
     return ttf_fixture.font(
@@ -642,3 +680,142 @@ class OoxmlCheckTest(temp_tree.TempTreeTestCase):
             lines[0].startswith(f"ooxml-check: {fonts / 'B.ttf'}: not a TrueType font"),
             lines[0],
         )
+
+    def fields(self, *fields):
+        """The template with PROPERTIES, its body's first paragraph ending on FIELDS."""
+        overrides = "".join(
+            f'<Override PartName="/{part}" ContentType="application/x"/>'
+            for part in PROPERTIES
+        )
+        document = DOCUMENT.replace("</w:p>", "".join(fields) + "</w:p>")
+        return self.package(
+            **PROPERTIES,
+            **{
+                TYPES: PARTS[TYPES].replace("</Types>", overrides + "</Types>"),
+                "word/document.xml": document,
+            },
+        )
+
+    def test_each_property_field_shows_its_property(self):
+        self.assertProblems(
+            self.fields(
+                field(' DOCPROPERTY "Title" ', shown("Q&amp;", "A")),
+                field(" docproperty company \\* MERGEFORMAT ", shown("Example Ltd")),
+                field("DOCPROPERTY Pages", shown("2")),
+                field('DOCPROPERTY "Author"'),
+                field(" PAGE ", shown("1")),
+                '<w:fldSimple w:instr=" DOCPROPERTY Version ">'
+                f"{shown('1.0')}</w:fldSimple>",
+            )
+        )
+
+    def test_a_property_field_showing_another_value(self):
+        self.assertProblems(
+            self.fields(
+                field('DOCPROPERTY "Title"', shown("Old")),
+                field("DOCPROPERTY Company", separated=False),
+                field("DOCPROPERTY Author", shown("Someone")),
+                '<w:fldSimple w:instr="DOCPROPERTY Version"/>',
+            ),
+            "word/document.xml: DOCPROPERTY Title shows 'Old', not 'Q&A'",
+            "word/document.xml: DOCPROPERTY Company shows '', not 'Example Ltd'",
+            "word/document.xml: DOCPROPERTY Author shows 'Someone', not ''",
+            "word/document.xml: DOCPROPERTY Version shows '', not '1.0'",
+        )
+
+    def test_a_property_field_cased_by_its_switches(self):
+        """Each shows its value as Word's \\* switches case it, whatever their case."""
+        self.assertProblems(
+            self.fields(
+                field("DOCPROPERTY Summary \\* Upper", shown("THE ANNUAL REPORT")),
+                field('DOCPROPERTY "Summary" \\* Upper', shown("THE ANNUAL REPORT")),
+                field("DOCPROPERTY Summary \\* lower", shown("the annual report")),
+                field("DOCPROPERTY Summary \\* Caps", shown("The Annual REPORT")),
+                field("DOCPROPERTY Summary \\* FirstCap", shown("The annual REPORT")),
+                field(
+                    "DOCPROPERTY Summary \\* CAPS \\* MERGEFORMAT",
+                    shown("The Annual REPORT"),
+                ),
+                field("DOCPROPERTY Summary \\* CHARFORMAT", shown("the annual REPORT")),
+            )
+        )
+        self.assertProblems(
+            self.fields(
+                field("DOCPROPERTY Summary \\* Upper", shown("the annual REPORT")),
+                field("DOCPROPERTY Summary \\* Caps", shown("The annual REPORT")),
+            ),
+            "word/document.xml: DOCPROPERTY Summary shows 'the annual REPORT', not "
+            "'THE ANNUAL REPORT'",
+            "word/document.xml: DOCPROPERTY Summary shows 'The annual REPORT', not "
+            "'The Annual REPORT'",
+        )
+
+    def test_a_property_field_with_an_unsupported_switch(self):
+        self.assertProblems(
+            self.fields(field("DOCPROPERTY Pages \\* Roman", shown("II"))),
+            "word/document.xml: DOCPROPERTY Pages: unsupported switch \\* Roman",
+        )
+
+    def test_a_property_field_the_package_sets_no_property_for(self):
+        self.assertProblems(
+            self.fields(
+                field("DOCPROPERTY Verison", shown("1.0")),
+                field("DOCPROPERTY HeadingPairs", shown("y")),
+                field("DOCPROPERTY Manager"),
+            ),
+            "word/document.xml: DOCPROPERTY Verison: the package sets no such property",
+            "word/document.xml: DOCPROPERTY HeadingPairs: the package sets no such "
+            "property",
+            "word/document.xml: DOCPROPERTY Manager: the package sets no such property",
+        )
+
+    def test_a_property_field_inside_another_fields_result(self):
+        """Refused whatever the outer field, the inner one's text being its too."""
+        title = field("DOCPROPERTY Title", shown("Q&amp;A"))
+        nested = (
+            "word/document.xml: DOCPROPERTY {}: unsupported inside the stored result "
+            "of {{ {} }}"
+        )
+        self.assertProblems(
+            self.fields(field(" DOCPROPERTY  Title ", title)),
+            nested.format("Title", "DOCPROPERTY Title"),
+        )
+        self.assertProblems(
+            self.fields(field("DOCPROPERTY Company", title)),
+            nested.format("Title", "DOCPROPERTY Company"),
+            "word/document.xml: DOCPROPERTY Company shows 'Q&A', not 'Example Ltd'",
+        )
+        self.assertProblems(
+            self.fields(
+                field("IF 1 = 1 x", title),
+                f'<w:fldSimple w:instr="PAGE">{title}</w:fldSimple>',
+                field("PAGE", '<w:fldSimple w:instr="DOCPROPERTY Pages"/>'),
+            ),
+            nested.format("Title", "IF 1 = 1 x"),
+            nested.format("Title", "PAGE"),
+            nested.format("Pages", "PAGE"),
+        )
+
+    def test_a_property_field_inside_another_fields_instruction(self):
+        """Checked as any other, Word taking its result as part of that instruction."""
+        instruction = '<w:r><w:instrText xml:space="preserve">{}</w:instrText></w:r>'
+        outer = (
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            + instruction.format('IF "')
+            + "{}"
+            + instruction.format('" = "" x y')
+            + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            + shown("y")
+            + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+        self.assertProblems(
+            self.fields(outer.format(field("DOCPROPERTY Title", shown("Q&amp;A"))))
+        )
+        self.assertProblems(
+            self.fields(outer.format(field("DOCPROPERTY Title", shown("Old")))),
+            "word/document.xml: DOCPROPERTY Title shows 'Old', not 'Q&A'",
+        )
+
+    def test_property_fields_go_unchecked_with_no_fields(self):
+        path = self.fields(field("DOCPROPERTY Title", shown("Old")))
+        self.assertProblems(path, arguments=("--no-fields",))

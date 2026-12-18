@@ -2,11 +2,12 @@
 
 Each case runs the real script, from a repository holding only what the script reads,
 with stand-ins first on PATH for pandoc, which records how it was called and, writing,
-the SOURCE_DATE_EPOCH it was given, reads each document as a fixed AST and writes a
-fixed DOCX, and for python3, which the finisher and the checker start through env: given
+the SOURCE_DATE_EPOCH it was given, reads each document as a fixed AST, leaves a read of
+stdin, the sidecar's text the document shows, to the real pandoc, and writes a fixed
+DOCX, and for python3, which the finisher and the checker start through env: given
 either, it records how it was called in its place, and it runs the real python3 for
-anything else, as for the script itself. bin/build-docx, the real pandoc, finisher and
-checker are left to test/bin/test_build_docx.py.
+anything else, as for the script itself. bin/build-docx, and the real pandoc, finisher
+and checker on a document, are left to test/bin/test_build_docx.py.
 """
 
 import json
@@ -28,6 +29,9 @@ CHECKER = tools_loader.TOOLS / "ooxml-check"
 PYTHON3 = shutil.which("python3")
 if PYTHON3 is None:
     raise RuntimeError("no python3 on PATH for the stand-in to run")
+PANDOC_REAL = shutil.which("pandoc")
+if PANDOC_REAL is None:
+    raise RuntimeError("no pandoc on PATH for the stand-in to run")
 # An argparse usage error, ending with what was wrong.
 USAGE = re.compile(r"\AUsage: docx-render .*\n(.*\n)*docx-render: error: (.+)\n\Z")
 
@@ -52,6 +56,9 @@ printf '%s\\0' "$@" > "{record}/{tool}.$n"
 """
 
 PANDOC = """\
+if [ "${{!#}}" = - ]; then
+    exec {pandoc} "$@"
+fi
 for arg; do
     if [ "$arg" = --to=json ]; then
 {read}        cat -- "{ast}"
@@ -157,6 +164,7 @@ class Case(temp_tree.TempTreeTestCase):
             + PANDOC.format(
                 read=RECORD.format(record=self.record, tool="read"),
                 write=RECORD.format(record=self.record, tool="pandoc"),
+                pandoc=shlex.quote(PANDOC_REAL),
                 ast=self.root / "ast.json",
                 record=self.record,
                 rendered=self.root / "rendered.docx",
@@ -382,8 +390,7 @@ class TestNamed(Case):
         result = self.docx("Manual", roots=("docs", "engine/docs"))
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, self.wrote("Manual"))
-        [read] = self.calls("read")
-        self.assertEqual(read[-1], src)
+        self.assertEqual([read[-1] for read in self.calls("read")], [src, src])
         [call] = self.calls("pandoc")
         self.assertIn("--resource-path=.", call)
         self.assertEqual(self.folder(), "engine/docs")
@@ -466,7 +473,7 @@ class TestPlacing(Case):
         self.assertEqual(rendered.name, "Guide.docx")
         self.assertTrue(rendered.is_absolute())
         self.assertEqual(self.calls("finish")[0][0], f"--input={rendered}")
-        self.assertEqual(self.calls("check"), [[str(rendered)]])
+        self.assertEqual(self.calls("check"), [["--no-fields", str(rendered)]])
         self.assertEqual(
             (self.repo / "dist" / "Guide.docx").read_bytes(),
             (self.root / "rendered.docx").read_bytes(),
@@ -547,6 +554,49 @@ class TestImages(Case):
                 result = self.docx()
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(result.stderr, self.wrote("Guide") + self.built(1))
+
+
+class TestLinks(Case):
+    """Links to other Markdown documents, which become their text."""
+
+    def setUp(self):
+        super().setUp()
+        self.document("docs", title="Guide")
+        self.write("repo/a b.md", "# Other\n")
+
+    def links(self, *targets):
+        """Have the stand-in pandoc read a paragraph linking each of `targets`."""
+        self.read(
+            {
+                "t": "Para",
+                "c": [
+                    {"t": "Link", "c": [["", [], []], [WORD], [target, ""]]}
+                    for target in targets
+                ],
+            }
+        )
+
+    def test_writes_a_link_to_a_document_that_exists_as_text(self):
+        self.links("../a%20b.md#part", "/x/Other.md")
+        result = self.docx()
+        notes = "".join(
+            f"docx-render: docs/Guide.md: a link to {target}, another document, "
+            "written as text\n"
+            for target in ("../a%20b.md#part", "/x/Other.md")
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, notes + self.wrote("Guide") + self.built(1))
+
+    def test_refuses_a_link_to_a_document_that_does_not_exist(self):
+        """Its path taken from its own folder, not the repository's."""
+        self.links("../a%20b.md", "a%20b.md", "../Other.md#part")
+        result = self.docx()
+        message = "".join(
+            f"docx-render: docs/Guide.md: a link to {target}, which does not exist\n"
+            for target in ("a%20b.md", "../Other.md#part")
+        )
+        self.assertEqual((result.returncode, result.stderr), (1, message))
+        self.assertEqual(self.calls("pandoc"), [])
 
 
 class TestSidecar(Case):
@@ -646,6 +696,47 @@ class TestSidecar(Case):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(
             result.stderr, self.wrote("Example-Engine-User-Manual") + self.built(1)
+        )
+
+    def test_names_a_document_less_each_backslash_escaping_a_mark(self):
+        """Whatever smart, one before anything else staying."""
+        name = r"Pages-1--2-'A'-...-a\-b-\x"
+        for smart in ("true", "false"):
+            with self.subTest(smart=smart):
+                self.document(
+                    "docs",
+                    title=r"Pages 1\--2 \'A\' \... a\-b \x",
+                    name=name,
+                    smart=smart,
+                )
+                result = self.docx()
+                self.assertEqual(
+                    (result.returncode, result.stderr),
+                    (0, self.wrote(name) + self.built(1)),
+                )
+
+    def test_refuses_a_name_keeping_a_backslash_escaping_a_mark(self):
+        src = self.document("docs", title=r"Pages 1\--2", name=r"Pages-1\--2")
+        result = self.docx()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(
+            result.stderr,
+            f"docx-render: name mismatch: {src} declares 'Pages 1\\--2', so it must "
+            "be named Pages-1--2.md\n",
+        )
+
+    def test_finds_a_translation_s_source_named_less_escaping_backslashes(self):
+        self.document("docs", title=r"Pages 1\--2", name="Pages-1--2")
+        self.document("docs", title="Stránky", lang="cs-CZ", name="Pages-1--2/cs-CZ")
+        result = self.docx()
+        self.assertEqual(
+            (result.returncode, result.stderr),
+            (
+                0,
+                self.wrote("Pages-1--2")
+                + self.wrote("Pages-1--2.cs-CZ")
+                + self.built(2),
+            ),
         )
 
     def test_renders_a_translation_in_its_source_folder_after_each_source(self):
@@ -1107,7 +1198,7 @@ class TestCharacterStyles(Case):
 
 
 class TestTypography(Case):
-    """--smart and --nbsp-digit-groups, each overridden by its sidecar key."""
+    """--no-smart and --nbsp-digit-groups, each overridden by its sidecar key."""
 
     def setUp(self):
         super().setUp()
@@ -1117,15 +1208,11 @@ class TestTypography(Case):
         """The --from of each read of the document."""
         return [call[1] for call in self.calls("read")]
 
-    def test_reads_plain_gfm_unasked(self):
-        self.document("docs", title="Guide")
-        self.assertEqual(self.docx().returncode, 0)
-        self.assertEqual(self.read_from(), ["--from=gfm"])
-
-    def test_reads_smart_gfm_from_its_option_or_key(self):
+    def test_reads_smart_gfm_unless_turned_off(self):
         for case, (args, key) in {
+            "unasked": ([], None),
             "option": (["--smart"], None),
-            "key": ([], "true"),
+            "key over the option": (["--no-smart"], "true"),
         }.items():
             with self.subTest(case):
                 self.document("docs", title="Guide", smart=key)
@@ -1135,10 +1222,18 @@ class TestTypography(Case):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.read_from(), ["--from=gfm", "--from=gfm+smart"])
 
-    def test_reads_plain_gfm_where_its_key_turns_the_option_off(self):
-        self.document("docs", title="Guide", smart="false")
-        self.assertEqual(self.docx("--smart").returncode, 0)
-        self.assertEqual(self.read_from(), ["--from=gfm"])
+    def test_reads_plain_gfm_from_its_option_or_key(self):
+        for case, (args, key) in {
+            "option": (["--no-smart"], None),
+            "key": ([], "false"),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", title="Guide", smart=key)
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read_from(), ["--from=gfm"])
 
     def test_leaves_the_space_between_digit_groups_unasked(self):
         self.document("docs", title="Guide")
@@ -1163,6 +1258,113 @@ class TestTypography(Case):
         self.document("docs", title="Guide", **{"nbsp-digit-groups": "false"})
         self.assertEqual(self.docx("--nbsp-digit-groups").returncode, 0)
         self.assertEqual(self.handed(), [GROUPS])
+
+    def test_makes_a_mark_after_a_digit_a_prime_unless_smart_is_off(self):
+        for case, (args, expected) in {
+            "smart": ([], "5\u203210\u2033"),
+            "off": (["--no-smart"], "5\u201910\u201c"),
+        }.items():
+            with self.subTest(case):
+                self.read({"t": "Para", "c": [{"t": "Str", "c": "5\u201910\u201c"}]})
+                self.document("docs", title="Guide")
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.handed(), [{"t": "Para", "c": [{"t": "Str", "c": expected}]}]
+                )
+
+    def test_converts_the_text_the_document_shows_as_its_body(self):
+        """Each line alone, any other Markdown character as written.
+
+        The name is checked against the text as typed.
+        """
+        name = "2018--2020-Guide..."
+        self.document("docs", name=name)
+        self.write(
+            f"repo/docs/{name}.yml",
+            "category: 2018--2020\ntitle: Guide...\nlang: en\nsubtitle: |-\n"
+            "  \"Plain\" it's -- 1 000  *x* \\ www.example.com\n  'so'\n"
+            "  5'10\" \"6'2\" 1990's \"Mar 2018\" 12\"x10\" 5''x3''\n",
+        )
+        typed = (
+            "\"Plain\" it's -- 1 000  *x* \\ www.example.com\n'so'\n"
+            "5'10\" \"6'2\" 1990's \"Mar 2018\" 12\"x10\" 5''x3''"
+        )
+        smart = (
+            "\u201cPlain\u201d it\u2019s \u2013 1 000 *x* \\ www.example.com\n"
+            "\u2018so\u2019\n5\u203210\u2033 \u201c6\u20322\u2033 1990\u2019s "
+            "\u201cMar 2018\u201d 12\u2033x10\u2033 5\u2033x3\u2033"
+        )
+        for case, (args, fields) in {
+            "neither": (["--no-smart"], ("2018--2020", "Guide...", typed)),
+            "smart": (
+                [],
+                ("2018\u20132020", "Guide\u2026", smart),
+            ),
+            "nbsp-digit-groups": (
+                ["--no-smart", "--nbsp-digit-groups"],
+                (
+                    "2018--2020",
+                    "Guide...",
+                    typed.replace("1 000  ", "1\u00a0000 "),
+                ),
+            ),
+            "both": (
+                ["--nbsp-digit-groups"],
+                (
+                    "2018\u20132020",
+                    "Guide\u2026",
+                    smart.replace("1 000", "1\u00a0000"),
+                ),
+            ),
+        }.items():
+            with self.subTest(case):
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                category, title, subtitle = fields
+                self.assertEqual(
+                    self.defaults(),
+                    {
+                        "category": category,
+                        "title": title,
+                        "subject": subtitle,
+                        "lang": "en",
+                        "Version": "1.2",
+                    },
+                )
+                self.assertEqual(
+                    self.finish_call(name)[1:4],
+                    [
+                        f"--category={category}",
+                        f"--title={title}",
+                        f"--subtitle={subtitle}",
+                    ],
+                )
+
+    def test_takes_a_backslash_escaping_a_mark_as_in_the_body_under_smart(self):
+        """One before anything else stays as typed, as without smart."""
+        typed = r"\-- -\- \--- \... .\.. \"a\" \'b\' a\-b \.. \* \\-- \x 5\'10\" 5\'\'"
+        for case, (switches, expected) in {
+            "smart": (
+                {"smart": "true"},
+                "-- -- -\u2013 ... ... \"a\" 'b' a\\-b \\.. \\* \\-- \\x 5'10\" 5''",
+            ),
+            "nbsp-digit-groups": (
+                {"smart": "false", "nbsp-digit-groups": "true"},
+                typed,
+            ),
+        }.items():
+            with self.subTest(case):
+                self.document("docs", subtitle=typed, **switches)
+                shutil.rmtree(self.record)
+                self.record.mkdir()
+                result = self.docx()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.defaults()["subject"], expected)
 
 
 class TestCustomStyle(Case):
@@ -1330,7 +1532,11 @@ class TestCalls(Case):
         )
         self.assertEqual(self.docx().returncode, 0)
         self.assertEqual(
-            self.calls("read"), [["--fail-if-warnings", "--from=gfm", "--to=json", src]]
+            self.calls("read"),
+            [
+                ["--fail-if-warnings", f"--from={reader}", "--to=json", src]
+                for reader in ("gfm", "gfm+smart")
+            ],
         )
         [call] = self.calls("pandoc")
         defaults = call[5]
@@ -1381,7 +1587,7 @@ class TestCalls(Case):
             f"repo/{pathlib.PurePath(source).with_suffix('.yml')}",
             "title: 'A \"B\" \\ C'\nsubtitle: 'say \"hi\" 🚀'\nlang: en\n",
         )
-        self.assertEqual(self.docx(version='1.10"\\').returncode, 0)
+        self.assertEqual(self.docx("--no-smart", version='1.10"\\').returncode, 0)
         self.assertEqual(
             self.defaults(),
             {

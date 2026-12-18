@@ -4,9 +4,10 @@ A page is served from a local root over HTTP, so that root-relative references, 
 scripts and ``fetch`` behave as they do when deployed, rather than under ``file://``.
 Every page requested by an ``.html`` or ``.htm`` path gets a capture script injected as
 the first child of ``<head>``, ahead of anything the page loads, which records failed
-resource loads, uncaught errors, unhandled rejections and ``console.error`` calls into a
-``data-render-errors`` attribute on ``<html>``. Chromium's ``--dump-dom`` then hands
-back the DOM after scripts have run, attribute included.
+resource loads, fetches and XMLHttpRequests answered with an error status, Content
+Security Policy refusals, uncaught errors, unhandled rejections and ``console.error``
+calls into a ``data-render-errors`` attribute on ``<html>``. Chromium's ``--dump-dom``
+then hands back the DOM after scripts have run, attribute included.
 """
 
 import contextlib
@@ -19,11 +20,14 @@ import os
 import pathlib
 import re
 import signal
+import string
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from collections.abc import Iterator
 
 ERRORS_ATTRIBUTE = "data-render-errors"
@@ -36,12 +40,14 @@ GROUP_EXIT_TIMEOUT_S = 10
 # The `error` listener captures, since a failed <link>, <script> or <img> load fires a
 # non-bubbling `error` at the element. The attribute starts as `[]`, so its absence
 # proves the script never ran. Loads a stylesheet starts, such as fonts, background
-# images and @import, fire no event at an element, so their failures are read from
-# Resource Timing, which skips initiators an `error` event or the page's own script
-# already reports, and beacons. A failed @import's `error` at a <style> carries no URL,
-# so it is left to Resource Timing. A browser without `responseStatus` is recorded as
-# unable to check. The icon headless Chromium fetches reaches Resource Timing before or
-# after the DOM is dumped, varying by run, so it is skipped.
+# images and @import, fire no event at an element, and a fetch or XMLHttpRequest
+# answered with an error status fires no event at all, so their failures are read from
+# Resource Timing, which skips initiators an `error` event already reports, and beacons.
+# A failed @import's `error` at a <style> carries no URL, so it is left to Resource
+# Timing. A browser without `responseStatus` is recorded as unable to check. The icon
+# headless Chromium fetches reaches Resource Timing before or after the DOM is dumped,
+# varying by run, so it is skipped there, and `missing_icons` requests each icon a
+# <link> names instead.
 CAPTURE_SCRIPT = """<script>(function () {
   var root = document.documentElement;
   var errors = [];
@@ -71,18 +77,22 @@ CAPTURE_SCRIPT = """<script>(function () {
   window.addEventListener('unhandledrejection', function (event) {
     record({kind: 'unhandledrejection', message: text(event.reason)});
   });
+  document.addEventListener('securitypolicyviolation', function (event) {
+    record({kind: 'csp', directive: event.effectiveDirective,
+            url: event.blockedURI});
+  });
   var consoleError = console.error;
   console.error = function () {
     record({kind: 'console.error',
             message: Array.prototype.map.call(arguments, text).join(' ')});
     return consoleError.apply(console, arguments);
   };
-  var reportedElsewhere = {img: true, link: true, script: true,
-                           fetch: true, xmlhttprequest: true, beacon: true};
+  var reportedElsewhere = {img: true, link: true, script: true, beacon: true};
   if (!('responseStatus' in PerformanceResourceTiming.prototype)) {
     record({kind: 'unsupported',
             message: 'no PerformanceResourceTiming.responseStatus, so failed ' +
-                     'loads started from CSS cannot be seen'});
+                     'loads started from CSS, fetch or XMLHttpRequest cannot be ' +
+                     'seen'});
     return;
   }
   function browserIcon(entry) {
@@ -205,6 +215,7 @@ def parse_render_errors(dom: str) -> list[dict]:
 _DESCRIPTIONS = {
     "resource": "failed to load <{tag}> {url}",
     "response": "failed to load {url} (HTTP {status}, started by {initiator})",
+    "csp": "Content Security Policy {directive} refused {url}",
     "unsupported": "not checked: {message}",
     "unhandledrejection": "unhandledrejection: {message}",
     "console.error": "console.error: {message}",
@@ -252,6 +263,54 @@ def find_marked(dom: str, class_name: str) -> list[tuple[str, int]]:
     finder.feed(dom)
     finder.close()
     return finder.matches
+
+
+class _Icons(html.parser.HTMLParser):
+    """Collect the first ``<base>`` href and each icon ``<link>``'s href."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base: str | None = None
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        # A backslash reads as a slash, as in the http(s) URL of every served page.
+        href = (attributes.get("href") or "").strip(" \t\n\r\f").replace("\\", "/")
+        if tag == "base" and self.base is None and "href" in attributes:
+            self.base = href
+        relations = (attributes.get("rel") or "").lower().split()
+        if tag == "link" and "icon" in relations and href:
+            self.hrefs.append(href)
+
+
+def missing_icons(dom: str, url: str, base_url: str) -> list[str]:
+    """Return a description of each icon in a dumped DOM that the server fails.
+
+    ``url`` is the page's, and ``base_url`` the server's, so an icon elsewhere goes
+    unchecked.
+    """
+    finder = _Icons()
+    finder.feed(dom)
+    finder.close()
+    base = urllib.parse.urljoin(url, finder.base or "")
+    # The server is on the loopback, so the request goes direct, as Chromium's go,
+    # whatever proxy the environment names.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    missing = []
+    for href in finder.hrefs:
+        # Sent as a browser sends it, with each character outside printable ASCII
+        # percent-encoded in UTF-8.
+        icon = urllib.parse.quote(urllib.parse.urljoin(base, href), string.punctuation)
+        if not icon.startswith(base_url):
+            continue
+        request = urllib.request.Request(icon, method="HEAD")
+        try:
+            opener.open(request, timeout=DEFAULT_TIMEOUT_S).close()
+        except urllib.error.HTTPError as error:
+            error.close()
+            missing.append(f"failed to load icon {icon} (HTTP {error.code})")
+    return missing
 
 
 def refused(directory: str, url: str, path: str) -> bool:
