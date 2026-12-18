@@ -298,6 +298,21 @@ class DesignPassTest(Repository):
         self.assertNotIn("lint: comparing", result.stderr)
         self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx\b")
 
+    def test_a_built_template_no_source_builds_fails(self):
+        self.write("dist/Old.dotx", b"")
+        self.write("dist/sub/Older.dotx", b"")
+        result = self.run_bin("lint")
+        self.assertFails(
+            result,
+            "lint: no template source builds dist/Old.dotx; remove it\n",
+        )
+        self.assertNotIn("Older", result.stderr)
+        self.assertRegex(result.stderr, r"lint: failed: (.* )?dotx-stale\b")
+        self.write("src/Old.dotx.yml", "design-system: design\n")
+        result = self.run_bin("lint")
+        self.assertNotIn("no template source builds", result.stderr)
+        self.assertNotRegex(result.stderr, r"lint: failed: (.* )?dotx-stale\b")
+
     def test_page_glyphs(self):
         self.named("glyph")
         self.write("src/A.prompt.md", "é\n")

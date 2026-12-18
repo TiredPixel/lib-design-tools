@@ -201,9 +201,9 @@ palette_generate() {
 # The design passes, each only where its set or file exists.
 design_lint() {
     local -a svg references render summed glyph folders sources pandoc fields \
-        compared
-    local -A known=()
-    local folder source name fonts
+        compared built
+    local -A known=() names=()
+    local folder source name fonts file
 
     if [ -e "$palette" ]; then
         echo "$prog: running palette-generate --check" >&2
@@ -282,6 +282,22 @@ design_lint() {
             check dotx template_current "$source" "$DOTX_OUT/$name.dotx"
         fi
     done
+    # make dotx replaces every *.dotx at the top of DOTX_OUT, so one there that
+    # no template source builds is stale, as where its source was renamed or
+    # removed.
+    if [ -d "$DOTX_OUT" ]; then
+        for source in "${sources[@]}"; do
+            names[$(basename "$source" .dotx.yml)]=1
+        done
+        collect built --may-be-empty files_sorted -H "$DOTX_OUT" -mindepth 1 \
+            -maxdepth 1 -type f -name '*.dotx'
+        for file in "${built[@]}"; do
+            if [ -z "${names[$(basename "$file" .dotx)]-}" ]; then
+                echo "$prog: no template source builds $file; remove it" >&2
+                check dotx-stale false
+            fi
+        done
+    fi
 }
 
 # prettier-svg, then palette-generate last, after the formatters of what it
