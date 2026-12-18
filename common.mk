@@ -11,8 +11,9 @@ SHELL := bash
 # This file's folder, wherever the submodule sits; Compose reads it.
 export DESIGN_TOOLS := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 dt_lib := $(DESIGN_TOOLS)/lib/shell-common
-# lint and test are not here: CI runs test as the gate, so a check changes in
-# bin/settings and a step goes before either as a prerequisite.
+# lint and test are not here: CI runs test as the gate, so a check, or test's
+# lint through test_lint, changes in bin/settings and a step goes before either
+# as a prerequisite.
 dt_own := build format preview dev dev-push docx dotx upgrade-fonts
 $(foreach t,$(OWN_TARGETS),$(if $(filter $(t),$(dt_own)),,$(error OWN_TARGETS: common.mk has no target $(t) a repository may replace)))
 

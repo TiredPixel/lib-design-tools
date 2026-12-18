@@ -415,6 +415,11 @@ class GateTest(Repository):
         self.assertPasses(self.run_bin("test"))
         self.assertTrue((self.root / "ran").exists())
 
+    def test_bin_settings_may_define_test_lint_again(self):
+        self.settings("test_lint() { :; }\n")
+        self.write("a.html", '<link rel="stylesheet" href="gone.css" />\n')
+        self.assertPasses(self.run_bin("test"))
+
     def test_a_document_failing_to_render_fails_the_gate(self):
         self.settings("docx_templates() { printf '%s\\0' T.dotx; }\n")
         self.write("docs/A.md", "# A\n")

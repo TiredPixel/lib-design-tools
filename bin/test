@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# The gate, from the root of the repository: the lint beside this file; then,
-# where the document roots hold a *.md and a template is found or a sidecar
-# there names one, every document rendered as an unstamped draft and discarded;
-# then pytest on test_dir, where it exists. So a repository whose template goes
-# missing fails, while a docs/ never rendered, with neither, is left alone.
-# Named tests skip the lint and the render.
+# The gate, from the root of the repository: test_lint, by default the lint
+# beside this file; then, where the document roots hold a *.md and a template is
+# found or a sidecar there names one, every document rendered as an unstamped
+# draft and discarded; then pytest on test_dir, where it exists. So a repository
+# whose template goes missing fails, while a docs/ never rendered, with neither,
+# is left alone. Named tests skip the lint and the render.
 set -Eeuo pipefail
 shopt -s inherit_errexit failglob
 
@@ -45,7 +45,7 @@ if [ $# -gt 0 ] && [ ! -d "$test_dir" ]; then
 fi
 
 if [ $# -eq 0 ]; then
-    "$(dirname "$0")/lint"
+    test_lint
     # Assigned first, so a failure stops the run rather than reads as no.
     render=$(render_wanted)
     if [ -n "$render" ]; then

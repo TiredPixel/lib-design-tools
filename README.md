@@ -169,7 +169,7 @@ These defaults guard the repository's secrets, token and tree. A repository keep
 
 - **The review gate** (`review.yml`, copied whole, and its `review` environment): keeps an unreviewed pull request from running with the repository's secrets.
 - **`ci.yml`'s token limits** (each of its jobs' `permissions`, `persist-credentials: false`, the `cache` job's `if:`): keep a pull request's or an app's code from writing with the token. A job the repository adds sets its own, on the same pattern.
-- **`make lint` and `make test`:** CI runs `make test` as the gate; a check changes in `bin/settings`, and a step goes before either. `OWN_TARGETS` takes neither name, so a repository wanting another gate copies what it needs of `common.mk` in place of the `include`.
+- **`make lint` and `make test`:** CI runs `make test` as the gate; a check changes in `bin/settings`, as does the gate's lint, defining `test_lint` again as lib-shell-common's README gives, and a step goes before either. `OWN_TARGETS` takes neither name, so a repository wanting another gate copies what it needs of `common.mk` in place of the `include`.
 - **`make upgrade`'s refusals and commit:** it commits every tracked change and runs the library's code, so it refuses to start on any change, staged or untracked, or a changed library checkout, and commits tracked files only, with each new file `git add -N` marks, as `docker/upgrade` does each lock it writes, as `Upgrade pins`.
 - **The image's layout:** its tree at `/home/x/r` and user `x`, which a repository changes only by building an image of its own; `tmp/` for working files; `make format` writing to the tree through `tooling`'s mounts, which `skip_paths` narrows.
 
@@ -404,7 +404,7 @@ DOCX_OUT = out
 
 ## Testing a design in Python
 
-`make test` runs `bin/test`, the gate: `make lint`'s checks; then, where the document roots hold a `*.md` and a template is found or a sidecar there sets `template`, every document rendered as an unstamped draft and discarded, so documents that lose their template fail; then pytest on `test_dir`, `test` by default, where it exists. `make test TESTS='test/test_a.py'` runs only the tests named, skipping the checks and the render. pytest runs with `tools/` on `PYTHONPATH` as:
+`make test` runs `bin/test`, the gate: `test_lint`, by default `make lint`'s checks, which `bin/settings` may define again (lib-shell-common's README); then, where the document roots hold a `*.md` and a template is found or a sidecar there sets `template`, every document rendered as an unstamped draft and discarded, so documents that lose their template fail; then pytest on `test_dir`, `test` by default, where it exists. `make test TESTS='test/test_a.py'` runs only the tests named, skipping the checks and the render. pytest runs with `tools/` on `PYTHONPATH` as:
 
 ```sh
 pytest -p pytest_no_skips -o testpaths=test -o pythonpath=test "${pytest_args[@]}"
