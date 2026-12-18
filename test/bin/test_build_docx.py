@@ -530,9 +530,8 @@ class CheckTreeTest(Repository):
     """--check-tree, run on the host before a stamped render."""
 
     HINT = (
-        "build-docx: the tree has changes; commit them, stamp another version with "
-        "make docx DOCX_VERSION=VERSION, or render a draft with make docx "
-        "DOCX_DRAFT=1\n"
+        "build-docx: the tree has changes; commit them, or render a draft with "
+        "make docx DOCX_DRAFT=1\n"
     )
 
     def setUp(self):

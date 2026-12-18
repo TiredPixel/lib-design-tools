@@ -79,12 +79,11 @@ endif
 
 # Read on the host, since the image holds no .git; the commit's date, so one
 # version carries one date; less the -dirty that the documents the last render
-# wrote add, since --check-tree refuses any other change. DOCX_DRAFT stamps
-# nothing and checks nothing. Built first, since run --build writes progress to
-# stdout; through stdout as a tar and a partial file, so a run cut short writes
-# no document.
-dt_commit_version = $(patsubst %-dirty,%,$(shell $(dt_lib)/project/version))
-DOCX_VERSION ?= $(dt_commit_version)
+# wrote add, since --check-tree refuses any other change. A stamped render, of
+# whatever version, needs a clean tree; DOCX_DRAFT stamps nothing and checks
+# nothing. Built first, since run --build writes progress to stdout; through
+# stdout as a tar and a partial file, so a run cut short writes no document.
+DOCX_VERSION ?= $(patsubst %-dirty,%,$(shell $(dt_lib)/project/version))
 DOCX_DATE ?= $(shell git log -1 --no-show-signature --format=%cs)
 DOCX_DRAFT ?=
 # Where make dotx writes to the same folder, its *.dotx are dotx's; each folder
@@ -93,7 +92,7 @@ dt_where = $(or $(realpath $(1)),$(abspath $(1)))
 dt_keep = $(if $(filter $(call dt_where,$(DOCX_OUT)),$(call dt_where,$(DOTX_OUT))),--keep-dotx)
 ifeq ($(filter docx,$(OWN_TARGETS)),)
 docx:
-	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; [ '$(DOCX_VERSION)' != '$(dt_commit_version)' ] || $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
+	$(if $(DOCX_DRAFT),,[ -n '$(DOCX_VERSION)' ] || { echo 'docx: no version to stamp' >&2; exit 1; }; [ -n '$(DOCX_DATE)' ] || { echo 'docx: no date to stamp' >&2; exit 1; }; $(DESIGN_TOOLS)/bin/build-docx --check-tree '$(DOCX_OUT)' $(dt_keep))
 	mkdir -p tmp && docker compose --profile test build tooling_test
 	$(dt_doc_mounts)docker compose --profile test run --rm -T $(design_env) tooling_test $(DESIGN_TOOLS)/bin/build-docx --version '$(if $(DOCX_DRAFT),,$(DOCX_VERSION))' --date '$(if $(DOCX_DRAFT),,$(DOCX_DATE))' > tmp/docx.partial
 	$(DESIGN_TOOLS)/bin/build-docx --extract '$(DOCX_OUT)' $(dt_keep) < tmp/docx.partial && rm tmp/docx.partial

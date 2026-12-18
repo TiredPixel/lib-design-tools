@@ -380,9 +380,9 @@ services:
 
 ### Stamping and drafts
 
-`make docx` stamps each cover with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date, so the same sources, template, version and date give the same bytes. It refuses where it can read no version or date, and, under the commit's version, where `git status` shows any change but the files it writes, a change inside a submodule included whatever its `ignore` setting, since the stamp would name a commit not holding what was rendered. Only the repository's own tree is checked, so documents bound from elsewhere take the commit's version and date whatever their state.
+`make docx` stamps each cover with the commit's version, as lib-shell-common's `project/version` prints it less any `-dirty`, which needs a tag in reach, and the commit's date, so the same sources, template, version and date give the same bytes. It refuses where it can read no version or date, and, whatever the version, where `git status` shows any change but the files it writes, a change inside a submodule included whatever its `ignore` setting, since the stamp would name a commit not holding what was rendered. Only the repository's own tree is checked, so documents bound from elsewhere take the commit's version and date whatever their state.
 
-- `make docx DOCX_VERSION=2.0 DOCX_DATE=2026-01-31` stamps those instead; a version other than the commit's skips the check on changes.
+- `make docx DOCX_VERSION=2.0 DOCX_DATE=2026-01-31` stamps those instead, on a clean tree all the same; a changed tree renders only as a draft.
 - `make docx DOCX_DRAFT=1` stamps nothing and checks nothing, each document dated as it renders.
 
 `make test` renders every document as a draft and discards it, so one that fails to render fails the gate. A repository building a Word template tests it the same way: a sample document in its document roots renders against the template it builds.

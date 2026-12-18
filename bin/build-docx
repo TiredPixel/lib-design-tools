@@ -63,9 +63,8 @@ if [ "${1-}" = --check-tree ]; then
         --ignore-submodules=none -- "${exclude[@]}")
     if [ -n "$changes" ]; then
         printf '%s\n' "$changes" >&2
-        echo "$prog: the tree has changes; commit them, stamp another version" \
-            "with make docx DOCX_VERSION=VERSION, or render a draft with make" \
-            "docx DOCX_DRAFT=1" >&2
+        echo "$prog: the tree has changes; commit them, or render a draft" \
+            "with make docx DOCX_DRAFT=1" >&2
         exit 1
     fi
     exit 0
