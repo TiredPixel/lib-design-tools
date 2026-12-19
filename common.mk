@@ -18,13 +18,16 @@ dt_own := build format preview dev dev-push docx dotx upgrade-fonts
 $(foreach t,$(OWN_TARGETS),$(if $(filter $(t),$(dt_own)),,$(error OWN_TARGETS: common.mk has no target $(t) a repository may replace)))
 
 # Read in the image too. The document roots, template sources and fonts folder
-# are none until the repository names them.
-export DOCX_ROOTS ?=
-export DOTX_OUT ?= dist
-export DOTX_SOURCES ?=
-export FONTS_DIR ?=
+# are none until the repository names them. These and DOCKERFILE are exported,
+# so a sub-make, such as each step of make upgrade, finds its parent's in the
+# environment; = rather than ?= sets this file's own default over that, and over
+# any value set before the include.
+export DOCX_ROOTS =
+export DOTX_OUT = dist
+export DOTX_SOURCES =
+export FONTS_DIR =
 # Read by Compose.
-export DOCKERFILE ?= $(DESIGN_TOOLS)/Dockerfile
+export DOCKERFILE = $(DESIGN_TOOLS)/Dockerfile
 DOCX_OUT ?= dist
 # The key holds the name, which may hold a space; make cannot hold a path that
 # does.
